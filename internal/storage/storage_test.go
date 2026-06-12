@@ -183,6 +183,40 @@ func TestUpdateVideoStatus(t *testing.T) {
 	}
 }
 
+func TestGetVideoByID(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4"); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	video, err := db.GetVideoByID("vid-1")
+	if err != nil {
+		t.Fatalf("GetVideoByID: %v", err)
+	}
+	if video == nil {
+		t.Fatal("expected video, got nil")
+	}
+	if video.ConversationID != "conv-1" {
+		t.Errorf("expected conversation conv-1, got %q", video.ConversationID)
+	}
+}
+
+func TestGetVideoByID_NotFound(t *testing.T) {
+	db := newTestDB(t)
+
+	video, err := db.GetVideoByID("missing")
+	if err != nil {
+		t.Fatalf("GetVideoByID: %v", err)
+	}
+	if video != nil {
+		t.Fatalf("expected nil, got %+v", video)
+	}
+}
+
 func TestGetVideosEmpty(t *testing.T) {
 	db := newTestDB(t)
 

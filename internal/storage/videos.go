@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"database/sql"
 	"fmt"
 	"time"
 )
@@ -34,6 +35,23 @@ func (db *DB) UpdateVideoStatus(id, status string) error {
 		return fmt.Errorf("update video status: %w", err)
 	}
 	return nil
+}
+
+func (db *DB) GetVideoByID(id string) (*Video, error) {
+	row := db.QueryRow(`
+		SELECT id, conversation_id, uploader, filename, status, uploaded_at
+		FROM videos
+		WHERE id = ?
+	`, id)
+
+	v := &Video{}
+	if err := row.Scan(&v.ID, &v.ConversationID, &v.Uploader, &v.Filename, &v.Status, &v.UploadedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get video by id: %w", err)
+	}
+	return v, nil
 }
 
 func (db *DB) GetVideosByConversation(conversationID string) ([]Video, error) {
