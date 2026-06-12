@@ -2,7 +2,7 @@
 
 ## Checklist
 
-- [ ] Add authenticated video streaming/playback.
+- [x] Add authenticated video streaming/playback.
 - [ ] Redesign frontend around mobile conversation cards and feed.
 - [ ] Add PWA manifest, service worker, icons, and iOS meta tags.
 - [ ] Add `/api/me`, persistent sessions, logout, and secure cookie config.
@@ -19,4 +19,7 @@
 ### 2026-06-12
 
 - Created the implementation tracker.
-- Starting with authenticated video streaming/playback because videos are currently listed but cannot be watched.
+- Added authenticated video streaming via `/api/videos/{id}/stream`.
+- Added backend tests for ready-video range playback, forbidden non-member access, pending video conflicts, and stream URLs in video listings.
+- Added simple frontend playback for ready videos.
+- Next: improve the mobile-first conversation/feed flow.
