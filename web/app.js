@@ -1,4 +1,5 @@
 let currentUser = null;
+let selectedConversation = null;
 
 document.addEventListener('DOMContentLoaded', restoreSession);
 
@@ -94,16 +95,44 @@ function renderConversations(conversations) {
     conversationsList.innerHTML = '';
 
     conversations.forEach(conv => {
-        const div = document.createElement('div');
-        div.textContent = `${conv.name} (${conv.id})`;
-        conversationsList.appendChild(div);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'conversation-card';
+        button.dataset.conversationId = conv.id;
+        if (selectedConversation && selectedConversation.id === conv.id) {
+            button.classList.add('active');
+        }
+        button.textContent = `${conv.name} · Invite: ${conv.invite_code}`;
+        button.onclick = () => selectConversation(conv);
+        conversationsList.appendChild(button);
     });
+
+    if (!selectedConversation && conversations.length > 0) {
+        selectConversation(conversations[0]);
+    }
+}
+
+function selectConversation(conversation) {
+    selectedConversation = conversation;
+    document.getElementById('selected-conversation-title').textContent = conversation.name;
+    document.getElementById('invite-code-display').textContent = `Invite code: ${conversation.invite_code}`;
+    document.getElementById('upload-button').disabled = false;
+
+    document.querySelectorAll('.conversation-card').forEach(card => {
+        card.classList.toggle('active', card.dataset.conversationId === conversation.id);
+    });
+
+    loadVideos(conversation.id);
 }
 
 async function uploadVideo() {
     const fileInput = document.getElementById('video-file');
-    const conversationId = document.getElementById('conversation-id').value;
+    const conversationId = selectedConversation && selectedConversation.id;
     
+    if (!conversationId) {
+        alert('Please select a conversation');
+        return;
+    }
     if (fileInput.files.length === 0) {
         alert('Please select a video file');
         return;

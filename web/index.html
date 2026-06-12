@@ -38,10 +38,24 @@
             width: 100%;
             box-sizing: border-box;
         }
+        .conversation-list,
         .video-list {
             display: flex;
             flex-direction: column;
             gap: 10px;
+        }
+        .conversation-card {
+            width: 100%;
+            padding: 12px;
+            text-align: left;
+            background: #f7f7f7;
+            color: #222;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+        }
+        .conversation-card.active {
+            border-color: #4CAF50;
+            background: #eef9ef;
         }
         .video-item {
             border: 1px solid #eee;
@@ -75,14 +89,16 @@
     
     <div id="app-section" class="section hidden">
         <h2>Your Conversations</h2>
-        <div id="conversations-list"></div>
+        <div id="conversations-list" class="conversation-list"></div>
         
-        <h2>Upload Video</h2>
+        <h2 id="selected-conversation-title">Select a Conversation</h2>
+        <p id="invite-code-display"></p>
+
+        <h3>Upload Video</h3>
         <input type="file" id="video-file" accept="video/*">
-        <input type="text" id="conversation-id" placeholder="Conversation ID">
-        <button onclick="uploadVideo()">Upload</button>
+        <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
         
-        <h2>Videos</h2>
+        <h3>Videos</h3>
         <div id="videos-list" class="video-list"></div>
     </div>
     
