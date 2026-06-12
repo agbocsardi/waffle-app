@@ -235,3 +235,130 @@ func TestList_NonMemberForbidden(t *testing.T) {
 		t.Errorf("expected 403, got %d", rr.Code)
 	}
 }
+
+func TestList_IncludesStreamURLForReadyVideos(t *testing.T) {
+	db, sessions, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", filepath.Join(dir, "vid-1.mp4")); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if err := db.UpdateVideoStatus("vid-1", "ready"); err != nil {
+		t.Fatalf("UpdateVideoStatus: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos?conversation_id=conv-1", nil, "")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, dir)
+	h.List(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp []struct {
+		StreamURL string `json:"stream_url"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp) != 1 || resp[0].StreamURL != "/api/videos/vid-1/stream" {
+		t.Fatalf("unexpected stream URL response: %+v", resp)
+	}
+}
+
+func TestStream_ReadyVideoSupportsRanges(t *testing.T) {
+	db, sessions, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember: %v", err)
+	}
+	videoPath := filepath.Join(dir, "vid-1.mp4")
+	if err := os.WriteFile(videoPath, []byte("fake video content"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", videoPath); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if err := db.UpdateVideoStatus("vid-1", "ready"); err != nil {
+		t.Fatalf("UpdateVideoStatus: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/stream", nil, "")
+	req.SetPathValue("id", "vid-1")
+	req.Header.Set("Range", "bytes=0-3")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, dir)
+	h.Stream(rr, req)
+
+	if rr.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if rr.Body.String() != "fake" {
+		t.Fatalf("expected range body fake, got %q", rr.Body.String())
+	}
+}
+
+func TestStream_NonMemberForbidden(t *testing.T) {
+	db, sessions, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	videoPath := filepath.Join(dir, "vid-1.mp4")
+	if err := os.WriteFile(videoPath, []byte("fake video content"), 0644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "bob", videoPath); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if err := db.UpdateVideoStatus("vid-1", "ready"); err != nil {
+		t.Fatalf("UpdateVideoStatus: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/stream", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, dir)
+	h.Stream(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestStream_PendingVideoNotReady(t *testing.T) {
+	db, sessions, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", filepath.Join(dir, "vid-1.mp4")); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/stream", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, dir)
+	h.Stream(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d", rr.Code)
+	}
+}

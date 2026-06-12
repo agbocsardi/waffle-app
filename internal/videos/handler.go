@@ -170,20 +170,69 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		ID         string `json:"id"`
 		Uploader   string `json:"uploader"`
 		Status     string `json:"status"`
+		StreamURL  string `json:"stream_url,omitempty"`
 		UploadedAt string `json:"uploaded_at"`
 	}
 	result := make([]response, 0, len(videos))
 	for _, v := range videos {
-		result = append(result, response{
+		item := response{
 			ID:         v.ID,
 			Uploader:   v.Uploader,
 			Status:     v.Status,
 			UploadedAt: v.UploadedAt.Format(time.RFC3339),
-		})
+		}
+		if v.Status == "ready" {
+			item.StreamURL = "/api/videos/" + v.ID + "/stream"
+		}
+		result = append(result, item)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
+}
+
+// GET /api/videos/{id}/stream
+func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	videoID := r.PathValue("id")
+	if videoID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return
+	}
+
+	video, err := h.DB.GetVideoByID(videoID)
+	if err != nil {
+		slog.Error("failed to get video", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if video == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	isMember, err := h.DB.IsMember(video.ConversationID, session.Username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if video.Status != "ready" {
+		http.Error(w, "video is not ready", http.StatusConflict)
+		return
+	}
+
+	w.Header().Set("Content-Type", "video/mp4")
+	http.ServeFile(w, r, video.Filename)
 }
 
 func (h *Handler) transcode(videoID, inputPath, outputPath string) {

@@ -53,6 +53,7 @@ func main() {
 	mux.HandleFunc("GET /api/conversations", convHandler.List)
 	mux.HandleFunc("POST /api/upload", videoHandler.Upload)
 	mux.HandleFunc("GET /api/videos", videoHandler.List)
+	mux.HandleFunc("GET /api/videos/{id}/stream", videoHandler.Stream)
 
 	// Serve static files
 	mux.Handle("/", http.FileServer(http.Dir("web")))
