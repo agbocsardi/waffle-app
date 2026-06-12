@@ -3,8 +3,8 @@
 ## Checklist
 
 - [x] Add authenticated video streaming/playback.
-- [ ] Redesign frontend around mobile conversation cards and feed.
-- [ ] Add PWA manifest, service worker, icons, and iOS meta tags.
+- [x] Redesign frontend around mobile conversation cards and feed.
+- [x] Add PWA manifest, service worker, icons, and iOS meta tags.
 - [ ] Add `/api/me`, persistent sessions, logout, and secure cookie config.
 - [ ] Add upload progress and transcoding status polling.
 - [ ] Improve FFmpeg output for iPhone/Safari.
@@ -22,4 +22,8 @@
 - Added authenticated video streaming via `/api/videos/{id}/stream`.
 - Added backend tests for ready-video range playback, forbidden non-member access, pending video conflicts, and stream URLs in video listings.
 - Added simple frontend playback for ready videos.
-- Next: improve the mobile-first conversation/feed flow.
+- Added `/api/me` for reload state.
+- Fixed first-time conversation creation so a new user can create a group without already being logged in.
+- Replaced manual conversation ID entry with tappable conversation cards and selected-conversation upload.
+- Added basic PWA manifest, service worker, and iOS app metadata/icons.
+- Next: upload progress/status polling and stronger session/security work.
