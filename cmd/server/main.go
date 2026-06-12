@@ -5,15 +5,10 @@ import (
 	"net/http"
 	"os"
 	"waffle-app/internal/auth"
+	"waffle-app/internal/config"
 	"waffle-app/internal/conversations"
 	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
-)
-
-const (
-	addr      = ":8080"
-	dbPath    = "./waffle.db"
-	videosDir = "./videos"
 )
 
 func main() {
@@ -23,16 +18,19 @@ func main() {
 	}))
 	slog.SetDefault(logger)
 
-	slog.Info("starting waffle server", "addr", addr)
+	cfg := config.Load()
+	cookieConfig := auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge}
+
+	slog.Info("starting waffle server", "addr", cfg.Addr)
 
 	// Create videos directory
-	if err := os.MkdirAll(videosDir, 0755); err != nil {
+	if err := os.MkdirAll(cfg.VideosDir, 0755); err != nil {
 		slog.Error("failed to create videos directory", "error", err)
 		os.Exit(1)
 	}
 
 	// Initialize database
-	db, err := storage.New(dbPath)
+	db, err := storage.New(cfg.DBPath)
 	if err != nil {
 		slog.Error("failed to initialize database", "error", err)
 		os.Exit(1)
@@ -44,7 +42,8 @@ func main() {
 
 	// Initialize handlers
 	convHandler := conversations.NewHandler(db, sessions)
-	videoHandler := videos.NewHandler(db, sessions, videosDir)
+	convHandler.CookieConfig = cookieConfig
+	videoHandler := videos.NewHandler(db, sessions, cfg.VideosDir)
 
 	// Routes
 	mux := http.NewServeMux()
@@ -59,8 +58,8 @@ func main() {
 	// Serve static files
 	mux.Handle("/", http.FileServer(http.Dir("web")))
 
-	slog.Info("server listening", "addr", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	slog.Info("server listening", "addr", cfg.Addr)
+	if err := http.ListenAndServe(cfg.Addr, mux); err != nil {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}
