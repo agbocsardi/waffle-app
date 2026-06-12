@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"waffle-app/internal/auth"
 	"waffle-app/internal/storage"
 )
@@ -24,16 +25,30 @@ func NewHandler(db *storage.DB, sessions *auth.Store) *Handler {
 // Body: { "name": "College Friends" }
 // Response: { "id": "...", "invite_code": "..." }
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
-	session, ok := h.requireSession(w, r)
-	if !ok {
+	var body struct {
+		Name     string `json:"name"`
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
 
-	var body struct {
-		Name string `json:"name"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Name == "" {
+	body.Name = strings.TrimSpace(body.Name)
+	body.Username = strings.TrimSpace(body.Username)
+	if body.Name == "" {
 		http.Error(w, "invalid body: 'name' is required", http.StatusBadRequest)
+		return
+	}
+
+	username := body.Username
+	authenticated := false
+	if session, ok := h.sessionFromRequest(r); ok {
+		username = session.Username
+		authenticated = true
+	}
+	if username == "" {
+		http.Error(w, "invalid body: 'username' is required when creating your first conversation", http.StatusBadRequest)
 		return
 	}
 
@@ -58,13 +73,23 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Creator automatically joins the conversation
-	if err := h.DB.AddMember(id, session.Username); err != nil {
+	if err := h.DB.AddMember(id, username); err != nil {
 		slog.Error("failed to add creator as member", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	slog.Info("conversation created", "id", id, "name", body.Name, "creator", session.Username)
+	if !authenticated {
+		token, err := h.Sessions.Create(username)
+		if err != nil {
+			slog.Error("failed to create session", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		auth.SetCookie(w, token)
+	}
+
+	slog.Info("conversation created", "id", id, "name", body.Name, "creator", username)
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
@@ -183,17 +208,20 @@ func (h *Handler) Join(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request) (*auth.Session, bool) {
-	token, ok := auth.FromRequest(r)
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return nil, false
-	}
-	session, ok := h.Sessions.Get(token)
+	session, ok := h.sessionFromRequest(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return nil, false
 	}
 	return session, true
+}
+
+func (h *Handler) sessionFromRequest(r *http.Request) (*auth.Session, bool) {
+	token, ok := auth.FromRequest(r)
+	if !ok {
+		return nil, false
+	}
+	return h.Sessions.Get(token)
 }
 
 func generateID() (string, error) {

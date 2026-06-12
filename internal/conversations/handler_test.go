@@ -1,6 +1,7 @@
 package conversations_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +45,49 @@ func authenticatedRequest(t *testing.T, sessions *auth.Store, username, method, 
 	}
 	req.AddCookie(&http.Cookie{Name: "waffle_session", Value: token})
 	return req
+}
+
+func TestCreate_WithoutSessionCreatesConversationAndSession(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	body := bytes.NewBufferString(`{"name":"College Friends","username":"alice"}`)
+	req, _ := http.NewRequest("POST", "/api/conversations", body)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Create(rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if len(rr.Result().Cookies()) == 0 {
+		t.Fatal("expected a session cookie")
+	}
+
+	convs, err := db.GetConversationsByUsername("alice")
+	if err != nil {
+		t.Fatalf("GetConversationsByUsername: %v", err)
+	}
+	if len(convs) != 1 || convs[0].Name != "College Friends" {
+		t.Fatalf("unexpected conversations: %+v", convs)
+	}
+}
+
+func TestCreate_WithoutSessionRequiresUsername(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	body := bytes.NewBufferString(`{"name":"College Friends"}`)
+	req, _ := http.NewRequest("POST", "/api/conversations", body)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Create(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rr.Code)
+	}
 }
 
 func TestMe_Unauthenticated(t *testing.T) {
