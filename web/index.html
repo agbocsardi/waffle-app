@@ -103,18 +103,28 @@
     <div id="app-section" class="section hidden">
         <h2>Your Conversations</h2>
         <div id="conversations-list" class="conversation-list"></div>
-        
-        <h2 id="selected-conversation-title">Select a Conversation</h2>
-        <p id="invite-code-display"></p>
-        <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
 
-        <h3>Upload Video</h3>
-        <input type="file" id="video-file" accept="video/*">
-        <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
-        <p id="upload-status" role="status"></p>
-        
-        <h3>Videos</h3>
-        <div id="videos-list" class="video-list"></div>
+        <div class="section">
+            <h3>Create New Conversation</h3>
+            <input type="text" id="app-conversation-name" placeholder="Conversation Name">
+            <button onclick="createConversationFromApp()">Create</button>
+        </div>
+
+        <div id="conversation-detail" class="hidden">
+            <button type="button" onclick="showHome()">← Home</button>
+
+            <h2 id="selected-conversation-title">Select a Conversation</h2>
+            <p id="invite-code-display"></p>
+            <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
+
+            <h3>Upload Video</h3>
+            <input type="file" id="video-file" accept="video/*">
+            <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
+            <p id="upload-status" role="status"></p>
+            
+            <h3>Videos</h3>
+            <div id="videos-list" class="video-list"></div>
+        </div>
     </div>
     
     <script src="app.js"></script>

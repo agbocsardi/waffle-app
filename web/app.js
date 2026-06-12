@@ -71,6 +71,16 @@ async function joinConversation() {
 async function createConversation() {
     const name = document.getElementById('conversation-name').value;
     const username = document.getElementById('username').value;
+    await createConversationWithName(name, username);
+}
+
+async function createConversationFromApp() {
+    const nameInput = document.getElementById('app-conversation-name');
+    await createConversationWithName(nameInput.value, currentUser);
+    nameInput.value = '';
+}
+
+async function createConversationWithName(name, username) {
     
     try {
         const response = await fetch('/api/conversations', {
@@ -86,8 +96,10 @@ async function createConversation() {
             currentUser = username || currentUser;
             document.getElementById('auth-section').classList.add('hidden');
             document.getElementById('app-section').classList.remove('hidden');
+            selectedConversation = data;
             alert(`Conversation created! Invite code: ${data.invite_code}`);
             loadConversations();
+            selectConversation(data);
         } else {
             const message = await response.text();
             alert(message || 'Failed to create conversation');
@@ -128,17 +140,28 @@ function renderConversations(conversations) {
         conversationsList.appendChild(button);
     });
 
-    if (!selectedConversation && conversations.length > 0) {
-        selectConversation(conversations[0]);
-    }
+}
+
+function showHome() {
+    selectedConversation = null;
+    document.getElementById('conversation-detail').classList.add('hidden');
+    document.getElementById('videos-list').innerHTML = '';
+    document.getElementById('upload-status').textContent = '';
+    document.getElementById('upload-button').disabled = true;
+
+    document.querySelectorAll('.conversation-card').forEach(card => {
+        card.classList.remove('active');
+    });
 }
 
 function selectConversation(conversation) {
     selectedConversation = conversation;
+    document.getElementById('conversation-detail').classList.remove('hidden');
     document.getElementById('selected-conversation-title').textContent = conversation.name;
     document.getElementById('invite-code-display').textContent = `Invite code: ${conversation.invite_code}`;
     document.getElementById('upload-button').disabled = false;
     document.getElementById('share-invite-button').disabled = false;
+    document.getElementById('upload-status').textContent = '';
 
     document.querySelectorAll('.conversation-card').forEach(card => {
         card.classList.toggle('active', card.dataset.conversationId === conversation.id);
