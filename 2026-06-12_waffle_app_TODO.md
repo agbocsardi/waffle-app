@@ -9,9 +9,9 @@
 - [x] Add upload progress and transcoding status polling.
 - [x] Improve FFmpeg output for iPhone/Safari.
 - [ ] Add bounded transcoding worker queue.
-- [ ] Add invite links and native share.
+- [x] Add invite links and native share.
 - [x] Add production config/env variables.
-- [ ] Add Caddy deployment docs.
+- [x] Add Caddy deployment docs.
 - [ ] Add backups, rate limits, and quotas before wider sharing.
 
 ## Log
@@ -30,4 +30,6 @@
 - Added SQLite foreign key enforcement, WAL, busy timeout, and useful indexes.
 - Improved FFmpeg args for iPhone/Safari-compatible MP4 output.
 - Added configurable secure cookies and env-based production config.
-- Next: persistent sessions/logout, invite sharing, and Caddy deployment docs.
+- Added shareable invite links using `?invite=code` and native share/copy fallback.
+- Added `DEPLOYMENT.md` with the Caddy-based public hosting shape.
+- Next: persistent sessions/logout, rate limits/quotas, and bounded FFmpeg worker queue.
