@@ -4,6 +4,7 @@ let selectedConversation = null;
 document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
     prefillInviteCode();
+    bindFilePickerLabel();
     restoreSession();
 });
 
@@ -22,6 +23,25 @@ function registerServiceWorker() {
     navigator.serviceWorker.register('/service-worker.js').catch(error => {
         console.error('Service worker registration failed:', error);
     });
+}
+
+function bindFilePickerLabel() {
+    const input = document.getElementById('video-file');
+    const label = document.getElementById('file-picker-label');
+    if (!input || !label) {
+        return;
+    }
+
+    input.addEventListener('change', () => {
+        label.textContent = input.files.length > 0 ? input.files[0].name : 'Choose a video';
+    });
+}
+
+function setMessage(id, message) {
+    const el = document.getElementById(id);
+    if (el) {
+        el.textContent = message || '';
+    }
 }
 
 async function restoreSession() {
@@ -56,15 +76,16 @@ async function joinConversation() {
         
         if (response.ok) {
             currentUser = username;
+            setMessage('auth-message', '');
             document.getElementById('auth-section').classList.add('hidden');
             document.getElementById('app-section').classList.remove('hidden');
             loadConversations();
         } else {
-            alert('Failed to join conversation');
+            setMessage('auth-message', await response.text() || 'Failed to join group');
         }
     } catch (error) {
         console.error('Error:', error);
-        alert('Error joining conversation');
+        setMessage('auth-message', 'Error joining group');
     }
 }
 
@@ -97,16 +118,17 @@ async function createConversationWithName(name, username) {
             document.getElementById('auth-section').classList.add('hidden');
             document.getElementById('app-section').classList.remove('hidden');
             selectedConversation = data;
-            alert(`Conversation created! Invite code: ${data.invite_code}`);
+            setMessage('auth-message', '');
+            setMessage('app-message', `Created ${data.name}. Invite code: ${data.invite_code}`);
             loadConversations();
             selectConversation(data);
         } else {
             const message = await response.text();
-            alert(message || 'Failed to create conversation');
+            setMessage(currentUser ? 'app-message' : 'auth-message', message || 'Failed to create group');
         }
     } catch (error) {
         console.error('Error:', error);
-        alert('Error creating conversation');
+        setMessage(currentUser ? 'app-message' : 'auth-message', 'Error creating group');
     }
 }
 
@@ -135,7 +157,9 @@ function renderConversations(conversations) {
         if (selectedConversation && selectedConversation.id === conv.id) {
             button.classList.add('active');
         }
-        button.textContent = `${conv.name} · Invite: ${conv.invite_code}`;
+        button.innerHTML = `<span class="conversation-name"></span><span class="conversation-meta"></span>`;
+        button.querySelector('.conversation-name').textContent = conv.name;
+        button.querySelector('.conversation-meta').textContent = `Invite ${conv.invite_code}`;
         button.onclick = () => selectConversation(conv);
         conversationsList.appendChild(button);
     });
@@ -144,8 +168,9 @@ function renderConversations(conversations) {
 
 function showHome() {
     selectedConversation = null;
+    document.getElementById('home-panel').classList.remove('hidden');
     document.getElementById('conversation-detail').classList.add('hidden');
-    document.getElementById('videos-list').innerHTML = '';
+    document.getElementById('videos-list').innerHTML = '<p class="empty-state">No waffles here yet.</p>';
     document.getElementById('upload-status').textContent = '';
     document.getElementById('upload-button').disabled = true;
 
@@ -156,6 +181,7 @@ function showHome() {
 
 function selectConversation(conversation) {
     selectedConversation = conversation;
+    document.getElementById('home-panel').classList.add('hidden');
     document.getElementById('conversation-detail').classList.remove('hidden');
     document.getElementById('selected-conversation-title').textContent = conversation.name;
     document.getElementById('invite-code-display').textContent = `Invite code: ${conversation.invite_code}`;
@@ -177,11 +203,11 @@ function uploadVideo() {
     const conversationId = selectedConversation && selectedConversation.id;
     
     if (!conversationId) {
-        alert('Please select a conversation');
+        uploadStatus.textContent = 'Please select a group first.';
         return;
     }
     if (fileInput.files.length === 0) {
-        alert('Please select a video file');
+        uploadStatus.textContent = 'Please select a video file.';
         return;
     }
     
@@ -207,6 +233,7 @@ function uploadVideo() {
         if (request.status >= 200 && request.status < 300) {
             uploadStatus.textContent = 'Upload complete. Processing video…';
             fileInput.value = '';
+            document.getElementById('file-picker-label').textContent = 'Choose a video';
             loadVideos(conversationId);
             return;
         }
@@ -238,7 +265,7 @@ async function shareInvite() {
         }
 
         await navigator.clipboard.writeText(url);
-        alert('Invite link copied');
+        setMessage('upload-status', 'Invite link copied.');
     } catch (error) {
         console.error('Invite sharing failed:', error);
         window.prompt('Copy this invite link:', url);
@@ -255,6 +282,11 @@ async function loadVideos(conversationId) {
             videosList.innerHTML = '';
             
             let hasProcessingVideos = false;
+
+            if (videos.length === 0) {
+                videosList.innerHTML = '<p class="empty-state">No waffles here yet.</p>';
+                return;
+            }
 
             videos.forEach(video => {
                 const div = document.createElement('div');

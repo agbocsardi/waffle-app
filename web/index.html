@@ -11,32 +11,90 @@
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
     <title>Wednesday Waffle</title>
     <style>
+        :root {
+            --bg: #fff8ea;
+            --card: #ffffff;
+            --text: #21180f;
+            --muted: #75695d;
+            --line: #eadfce;
+            --primary: #5f9f3e;
+            --primary-dark: #46782d;
+            --accent: #d89445;
+            --shadow: 0 10px 30px rgba(63, 43, 20, 0.08);
+        }
+        * {
+            box-sizing: border-box;
+        }
         body {
-            font-family: Arial, sans-serif;
-            max-width: 800px;
+            min-height: 100vh;
+            margin: 0;
+            padding: max(20px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+            color: var(--text);
+            background:
+                radial-gradient(circle at top left, rgba(216, 148, 69, 0.22), transparent 34rem),
+                var(--bg);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        main {
+            width: 100%;
+            max-width: 520px;
             margin: 0 auto;
-            padding: 20px;
         }
-        .container {
-            display: flex;
-            flex-direction: column;
-            gap: 20px;
+        .app-title {
+            margin: 18px 0 22px;
+            font-size: clamp(2rem, 10vw, 3.2rem);
+            line-height: 0.95;
+            letter-spacing: -0.045em;
+            word-spacing: 0.08em;
         }
-        .section {
-            border: 1px solid #ddd;
-            padding: 15px;
-            border-radius: 5px;
+        .section,
+        .panel,
+        .video-item {
+            background: rgba(255, 255, 255, 0.92);
+            border: 1px solid var(--line);
+            border-radius: 24px;
+            box-shadow: var(--shadow);
+        }
+        .section,
+        .panel {
+            padding: 18px;
+        }
+        h2, h3, p {
+            margin-top: 0;
+        }
+        h2 {
+            margin-bottom: 14px;
+            font-size: 1.55rem;
+            letter-spacing: -0.035em;
+        }
+        h3 {
+            margin-bottom: 12px;
+            font-size: 1.05rem;
+        }
+        .subtle {
+            color: var(--muted);
+            font-size: 0.95rem;
         }
         button {
-            padding: 8px 16px;
-            background-color: #4CAF50;
+            min-height: 44px;
+            padding: 11px 16px;
+            background-color: var(--primary);
             color: white;
             border: none;
-            border-radius: 4px;
+            border-radius: 14px;
+            font-size: 16px;
+            font-weight: 700;
             cursor: pointer;
         }
         button:hover {
-            background-color: #45a049;
+            background-color: var(--primary-dark);
+        }
+        button:disabled {
+            opacity: 0.5;
+        }
+        .secondary-button {
+            background: #f0e7db;
+            color: var(--text);
         }
         input,
         select,
@@ -44,10 +102,26 @@
             font-size: 16px;
         }
         input {
-            padding: 8px;
-            margin: 5px 0;
             width: 100%;
-            box-sizing: border-box;
+            margin: 0 0 10px;
+            padding: 13px 14px;
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            background: white;
+        }
+        input:focus {
+            outline: 3px solid rgba(95, 159, 62, 0.22);
+            border-color: var(--primary);
+        }
+        .stack {
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+        }
+        .split-actions {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 14px;
         }
         .conversation-list,
         .video-list {
@@ -56,76 +130,181 @@
             gap: 10px;
         }
         .conversation-card {
+            position: relative;
             width: 100%;
-            padding: 12px;
+            padding: 16px 44px 16px 16px;
             text-align: left;
-            background: #f7f7f7;
-            color: #222;
-            border: 1px solid #ddd;
-            border-radius: 6px;
+            background: var(--card);
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            box-shadow: none;
+        }
+        .conversation-card::after {
+            content: "›";
+            position: absolute;
+            right: 16px;
+            top: 50%;
+            transform: translateY(-50%);
+            color: var(--muted);
+            font-size: 1.6rem;
         }
         .conversation-card.active {
-            border-color: #4CAF50;
-            background: #eef9ef;
+            border-color: var(--primary);
+            background: #f4fbf0;
+        }
+        .conversation-name {
+            display: block;
+            margin-bottom: 4px;
+            font-weight: 800;
+        }
+        .conversation-meta {
+            display: block;
+            color: var(--muted);
+            font-size: 0.9rem;
+            font-weight: 500;
+        }
+        #conversation-detail {
+            margin-top: 14px;
+        }
+        .detail-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 12px;
+        }
+        .invite-pill {
+            display: inline-block;
+            padding: 8px 10px;
+            border-radius: 999px;
+            background: #fff3df;
+            color: #7d4b13;
+            font-size: 0.9rem;
+            font-weight: 700;
         }
         .video-item {
-            border: 1px solid #eee;
-            padding: 10px;
-            border-radius: 4px;
+            padding: 14px;
         }
         .video-item video {
             width: 100%;
             height: auto;
             max-height: 70vh;
             object-fit: contain;
-            border-radius: 4px;
+            border-radius: 18px;
             background: #000;
+        }
+        .file-picker {
+            display: block;
+            margin-bottom: 12px;
+        }
+        .file-picker input {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            pointer-events: none;
+        }
+        .file-picker-label {
+            display: flex;
+            align-items: center;
+            min-height: 50px;
+            padding: 13px 14px;
+            border: 1px dashed var(--accent);
+            border-radius: 14px;
+            color: var(--muted);
+            background: #fffaf1;
+            font-weight: 700;
+        }
+        .empty-state {
+            padding: 16px;
+            border-radius: 18px;
+            background: #fffaf1;
+            color: var(--muted);
+        }
+        .status-message {
+            min-height: 1.4em;
+            margin: 10px 0 0;
+            color: var(--muted);
         }
         .hidden {
             display: none;
         }
+        @media (min-width: 650px) {
+            body {
+                padding-inline: 24px;
+            }
+            .split-actions {
+                grid-template-columns: 1fr 1fr;
+            }
+        }
     </style>
 </head>
 <body>
-    <h1>Wednesday Waffle</h1>
-    
-    <div id="auth-section" class="section">
-        <h2>Join a Conversation</h2>
-        <input type="text" id="invite-code" placeholder="Invite Code">
-        <input type="text" id="username" placeholder="Your Username">
-        <button onclick="joinConversation()">Join</button>
+    <main>
+        <h1 class="app-title">Wednesday Waffle</h1>
         
-        <h2>Create a Conversation</h2>
-        <input type="text" id="conversation-name" placeholder="Conversation Name">
-        <button onclick="createConversation()">Create</button>
-    </div>
-    
-    <div id="app-section" class="section hidden">
-        <h2>Your Conversations</h2>
-        <div id="conversations-list" class="conversation-list"></div>
-
-        <div class="section">
-            <h3>Create New Conversation</h3>
-            <input type="text" id="app-conversation-name" placeholder="Conversation Name">
-            <button onclick="createConversationFromApp()">Create</button>
-        </div>
-
-        <div id="conversation-detail" class="hidden">
-            <button type="button" onclick="showHome()">← Home</button>
-
-            <h2 id="selected-conversation-title">Select a Conversation</h2>
-            <p id="invite-code-display"></p>
-            <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
-
-            <h3>Upload Video</h3>
-            <input type="file" id="video-file" accept="video/*">
-            <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
-            <p id="upload-status" role="status"></p>
+        <div id="auth-section" class="section stack">
+            <div>
+                <h2>Join a group</h2>
+                <p class="subtle">Paste an invite code from a friend.</p>
+                <input type="text" id="invite-code" placeholder="Invite Code">
+                <input type="text" id="username" placeholder="Your Name">
+                <button onclick="joinConversation()">Join Group</button>
+            </div>
             
-            <h3>Videos</h3>
-            <div id="videos-list" class="video-list"></div>
+            <div>
+                <h2>Start a new group</h2>
+                <p class="subtle">Create the first waffle space and share the invite.</p>
+                <input type="text" id="conversation-name" placeholder="Group Name">
+                <button onclick="createConversation()">Create Group</button>
+            </div>
+            <p id="auth-message" class="status-message" role="status"></p>
         </div>
-    </div>
+        
+        <div id="app-section" class="stack hidden">
+            <section id="home-panel" class="section stack">
+                <div>
+                    <h2>Your groups</h2>
+                    <p class="subtle">Pick a group to watch or upload waffles.</p>
+                </div>
+                <div id="conversations-list" class="conversation-list"></div>
+
+                <div class="panel">
+                    <h3>Create new group</h3>
+                    <input type="text" id="app-conversation-name" placeholder="Group Name">
+                    <button onclick="createConversationFromApp()">Create Group</button>
+                    <p id="app-message" class="status-message" role="status"></p>
+                </div>
+            </section>
+
+            <section id="conversation-detail" class="section stack hidden">
+                <div class="detail-header">
+                    <button class="secondary-button" type="button" onclick="showHome()">← Groups</button>
+                </div>
+
+                <div>
+                    <h2 id="selected-conversation-title">Select a group</h2>
+                    <p id="invite-code-display" class="invite-pill"></p>
+                </div>
+                <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
+
+                <div class="panel">
+                    <h3>Upload waffle</h3>
+                    <label class="file-picker">
+                        <input type="file" id="video-file" accept="video/*">
+                        <span id="file-picker-label" class="file-picker-label">Choose a video</span>
+                    </label>
+                    <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
+                    <p id="upload-status" class="status-message" role="status"></p>
+                </div>
+                
+                <div>
+                    <h3>Latest waffles</h3>
+                    <div id="videos-list" class="video-list"><p class="empty-state">No waffles here yet.</p></div>
+                </div>
+            </section>
+        </div>
+    </main>
     
     <script src="app.js"></script>
 </body>
