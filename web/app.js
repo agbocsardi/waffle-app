@@ -1,5 +1,24 @@
 let currentUser = null;
 
+document.addEventListener('DOMContentLoaded', restoreSession);
+
+async function restoreSession() {
+    try {
+        const response = await fetch('/api/me');
+        if (!response.ok) {
+            return;
+        }
+
+        const data = await response.json();
+        currentUser = data.username;
+        document.getElementById('auth-section').classList.add('hidden');
+        document.getElementById('app-section').classList.remove('hidden');
+        renderConversations(data.conversations || []);
+    } catch (error) {
+        console.error('Error restoring session:', error);
+    }
+}
+
 async function joinConversation() {
     const inviteCode = document.getElementById('invite-code').value;
     const username = document.getElementById('username').value;
@@ -58,18 +77,22 @@ async function loadConversations() {
         
         if (response.ok) {
             const conversations = await response.json();
-            const conversationsList = document.getElementById('conversations-list');
-            conversationsList.innerHTML = '';
-            
-            conversations.forEach(conv => {
-                const div = document.createElement('div');
-                div.textContent = `${conv.name} (${conv.id})`;
-                conversationsList.appendChild(div);
-            });
+            renderConversations(conversations);
         }
     } catch (error) {
         console.error('Error loading conversations:', error);
     }
+}
+
+function renderConversations(conversations) {
+    const conversationsList = document.getElementById('conversations-list');
+    conversationsList.innerHTML = '';
+
+    conversations.forEach(conv => {
+        const div = document.createElement('div');
+        div.textContent = `${conv.name} (${conv.id})`;
+        conversationsList.appendChild(div);
+    });
 }
 
 async function uploadVideo() {
