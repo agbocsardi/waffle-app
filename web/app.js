@@ -115,11 +115,28 @@ async function loadVideos(conversationId) {
             videos.forEach(video => {
                 const div = document.createElement('div');
                 div.className = 'video-item';
-                div.innerHTML = `
-                    <p>Uploaded by: ${video.uploader}</p>
-                    <p>Status: ${video.status}</p>
-                    <p>Date: ${new Date(video.uploaded_at).toLocaleString()}</p>
-                `;
+
+                const uploader = document.createElement('p');
+                uploader.textContent = `Uploaded by: ${video.uploader}`;
+                div.appendChild(uploader);
+
+                const status = document.createElement('p');
+                status.textContent = `Status: ${video.status}`;
+                div.appendChild(status);
+
+                const date = document.createElement('p');
+                date.textContent = `Date: ${new Date(video.uploaded_at).toLocaleString()}`;
+                div.appendChild(date);
+
+                if (video.stream_url) {
+                    const player = document.createElement('video');
+                    player.controls = true;
+                    player.playsInline = true;
+                    player.preload = 'metadata';
+                    player.src = video.stream_url;
+                    div.appendChild(player);
+                }
+
                 videosList.appendChild(div);
             });
         }
