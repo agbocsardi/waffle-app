@@ -3,8 +3,16 @@ let selectedConversation = null;
 
 document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
+    prefillInviteCode();
     restoreSession();
 });
+
+function prefillInviteCode() {
+    const inviteCode = new URLSearchParams(window.location.search).get('invite');
+    if (inviteCode) {
+        document.getElementById('invite-code').value = inviteCode;
+    }
+}
 
 function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) {
@@ -130,6 +138,7 @@ function selectConversation(conversation) {
     document.getElementById('selected-conversation-title').textContent = conversation.name;
     document.getElementById('invite-code-display').textContent = `Invite code: ${conversation.invite_code}`;
     document.getElementById('upload-button').disabled = false;
+    document.getElementById('share-invite-button').disabled = false;
 
     document.querySelectorAll('.conversation-card').forEach(card => {
         card.classList.toggle('active', card.dataset.conversationId === conversation.id);
@@ -188,6 +197,29 @@ function uploadVideo() {
 
     request.open('POST', '/api/upload');
     request.send(formData);
+}
+
+async function shareInvite() {
+    if (!selectedConversation) {
+        return;
+    }
+
+    const url = `${window.location.origin}/?invite=${encodeURIComponent(selectedConversation.invite_code)}`;
+    try {
+        if (navigator.share) {
+            await navigator.share({
+                title: 'Join my Wednesday Waffle',
+                url
+            });
+            return;
+        }
+
+        await navigator.clipboard.writeText(url);
+        alert('Invite link copied');
+    } catch (error) {
+        console.error('Invite sharing failed:', error);
+        window.prompt('Copy this invite link:', url);
+    }
 }
 
 async function loadVideos(conversationId) {
