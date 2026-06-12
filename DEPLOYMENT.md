@@ -1,0 +1,85 @@
+# Wednesday Waffle Deployment Notes
+
+This MacBook is for development. Deploy publicly on an always-on server/VPS/home server.
+
+## Recommended shape
+
+```text
+Internet
+  ↓ HTTPS
+waffle.example.com
+  ↓
+Caddy on ports 80/443
+  ↓ private localhost
+Waffle app on 127.0.0.1:8080
+  ↓
+SQLite + videos directory
+```
+
+## DNS
+
+Create a DNS record for the chosen subdomain:
+
+```text
+waffle.example.com → deployment server public IP
+```
+
+DNS only points the name at the server. Caddy handles HTTPS.
+
+## App environment
+
+Example production env:
+
+```bash
+export WAFFLE_ADDR=127.0.0.1:8080
+export WAFFLE_DB=/var/lib/waffle/waffle.db
+export WAFFLE_VIDEOS_DIR=/var/lib/waffle/videos
+export WAFFLE_PUBLIC_URL=https://waffle.example.com
+export WAFFLE_SECURE_COOKIES=true
+export WAFFLE_SESSION_MAX_AGE=2592000
+```
+
+Run the app behind Caddy, not directly on the public internet.
+
+## Caddyfile
+
+```caddyfile
+waffle.example.com {
+    reverse_proxy 127.0.0.1:8080
+
+    encode zstd gzip
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "same-origin"
+    }
+
+    request_body {
+        max_size 600MB
+    }
+}
+```
+
+## Firewall
+
+Only ports `80` and `443` should be public. The app port, database, and videos directory should not be public.
+
+## Backups
+
+Back up these regularly:
+
+- `/var/lib/waffle/waffle.db`
+- `/var/lib/waffle/videos/`
+- app environment/config
+
+## Before sharing widely
+
+Still recommended before broader use:
+
+- persistent sessions or signed cookies
+- logout
+- rate limits
+- storage quotas
+- bounded FFmpeg worker queue
