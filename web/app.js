@@ -138,8 +138,10 @@ function selectConversation(conversation) {
     loadVideos(conversation.id);
 }
 
-async function uploadVideo() {
+function uploadVideo() {
     const fileInput = document.getElementById('video-file');
+    const uploadButton = document.getElementById('upload-button');
+    const uploadStatus = document.getElementById('upload-status');
     const conversationId = selectedConversation && selectedConversation.id;
     
     if (!conversationId) {
@@ -154,23 +156,38 @@ async function uploadVideo() {
     const formData = new FormData();
     formData.append('file', fileInput.files[0]);
     formData.append('conversation_id', conversationId);
-    
-    try {
-        const response = await fetch('/api/upload', {
-            method: 'POST',
-            body: formData
-        });
-        
-        if (response.ok) {
-            alert('Video uploaded successfully!');
-            loadVideos(conversationId);
-        } else {
-            alert('Failed to upload video');
+
+    const request = new XMLHttpRequest();
+    uploadButton.disabled = true;
+    uploadStatus.textContent = 'Starting upload…';
+
+    request.upload.addEventListener('progress', event => {
+        if (!event.lengthComputable) {
+            uploadStatus.textContent = 'Uploading…';
+            return;
         }
-    } catch (error) {
-        console.error('Error:', error);
-        alert('Error uploading video');
-    }
+        const percent = Math.round((event.loaded / event.total) * 100);
+        uploadStatus.textContent = `Uploading… ${percent}%`;
+    });
+
+    request.addEventListener('load', () => {
+        uploadButton.disabled = false;
+        if (request.status >= 200 && request.status < 300) {
+            uploadStatus.textContent = 'Upload complete. Processing video…';
+            fileInput.value = '';
+            loadVideos(conversationId);
+            return;
+        }
+        uploadStatus.textContent = request.responseText || 'Upload failed';
+    });
+
+    request.addEventListener('error', () => {
+        uploadButton.disabled = false;
+        uploadStatus.textContent = 'Upload failed. Please try again.';
+    });
+
+    request.open('POST', '/api/upload');
+    request.send(formData);
 }
 
 async function loadVideos(conversationId) {
@@ -182,6 +199,8 @@ async function loadVideos(conversationId) {
             const videosList = document.getElementById('videos-list');
             videosList.innerHTML = '';
             
+            let hasProcessingVideos = false;
+
             videos.forEach(video => {
                 const div = document.createElement('div');
                 div.className = 'video-item';
@@ -193,6 +212,10 @@ async function loadVideos(conversationId) {
                 const status = document.createElement('p');
                 status.textContent = `Status: ${video.status}`;
                 div.appendChild(status);
+
+                if (video.status === 'pending' || video.status === 'processing') {
+                    hasProcessingVideos = true;
+                }
 
                 const date = document.createElement('p');
                 date.textContent = `Date: ${new Date(video.uploaded_at).toLocaleString()}`;
@@ -209,6 +232,10 @@ async function loadVideos(conversationId) {
 
                 videosList.appendChild(div);
             });
+
+            if (hasProcessingVideos && selectedConversation && selectedConversation.id === conversationId) {
+                setTimeout(() => loadVideos(conversationId), 3000);
+            }
         }
     } catch (error) {
         console.error('Error loading videos:', error);
