@@ -1,15 +1,15 @@
 :80 {
-    reverse_proxy 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8080
 
-    encode zstd gzip
+	encode zstd gzip
 
-    header {
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "DENY"
-        Referrer-Policy "same-origin"
-    }
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+	}
 
-    request_body {
-        max_size 600MB
-    }
+	request_body {
+		max_size 600MB
+	}
 }

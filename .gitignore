@@ -1,0 +1,11 @@
+# Local runtime data
+/waffle.db
+/waffle.db-*
+/videos/
+/.waffle-data/
+
+# Local browser automation state
+/.rodney/
+
+# OS/editor noise
+.DS_Store

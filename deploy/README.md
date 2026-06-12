@@ -32,6 +32,8 @@ Default URL:
 http://127.0.0.1:8081
 ```
 
+This flow was tested locally with Podman 5.8.2 on macOS.
+
 For iPhone LAN testing, use your Mac's LAN IP:
 
 ```text
