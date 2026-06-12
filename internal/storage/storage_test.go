@@ -107,6 +107,14 @@ func TestAddMemberIdempotent(t *testing.T) {
 	}
 }
 
+func TestForeignKeysAreEnforced(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.AddMember("missing-conv", "alice"); err == nil {
+		t.Fatal("expected foreign key error for missing conversation")
+	}
+}
+
 func TestIsMember(t *testing.T) {
 	db := newTestDB(t)
 

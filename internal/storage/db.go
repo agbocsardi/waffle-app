@@ -19,8 +19,14 @@ func New(path string) (*DB, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 
+	db.SetMaxOpenConns(1)
+
 	if err := db.Ping(); err != nil {
 		return nil, fmt.Errorf("ping database: %w", err)
+	}
+
+	if err := configure(db); err != nil {
+		return nil, fmt.Errorf("configure database: %w", err)
 	}
 
 	if err := migrate(db); err != nil {
@@ -29,6 +35,18 @@ func New(path string) (*DB, error) {
 
 	slog.Info("database ready")
 	return &DB{db}, nil
+}
+
+func configure(db *sql.DB) error {
+	_, err := db.Exec(`
+		PRAGMA foreign_keys = ON;
+		PRAGMA busy_timeout = 5000;
+		PRAGMA journal_mode = WAL;
+	`)
+	if err != nil {
+		return fmt.Errorf("apply pragmas: %w", err)
+	}
+	return nil
 }
 
 func migrate(db *sql.DB) error {
@@ -59,6 +77,12 @@ func migrate(db *sql.DB) error {
 			uploaded_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (conversation_id) REFERENCES conversations(id)
 		);
+
+		CREATE INDEX IF NOT EXISTS idx_members_username
+		ON members(username);
+
+		CREATE INDEX IF NOT EXISTS idx_videos_conversation_uploaded
+		ON videos(conversation_id, uploaded_at DESC);
 	`)
 	if err != nil {
 		return fmt.Errorf("create tables: %w", err)
