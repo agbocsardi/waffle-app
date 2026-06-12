@@ -5,14 +5,22 @@
 - [x] Add authenticated video streaming/playback.
 - [x] Redesign frontend around mobile conversation cards and feed.
 - [x] Add PWA manifest, service worker, icons, and iOS meta tags.
-- [ ] Add `/api/me`, persistent sessions, logout, and secure cookie config.
+- [x] Add `/api/me` and secure cookie config.
+- [ ] Add persistent sessions.
+- [ ] Add logout.
 - [x] Add upload progress and transcoding status polling.
 - [x] Improve FFmpeg output for iPhone/Safari.
 - [ ] Add bounded transcoding worker queue.
 - [x] Add invite links and native share.
 - [x] Add production config/env variables.
 - [x] Add Caddy deployment docs.
+- [x] Add Podman pod setup for Caddy-backed local/deployment testing.
+- [x] Add Rodney-based mobile screenshot workflow.
 - [ ] Add backups, rate limits, and quotas before wider sharing.
+- [ ] Add human-readable invite codes.
+- [ ] Improve record-vs-upload video picker UX.
+- [ ] Add loading/empty/error states across the app.
+- [ ] Add production service management docs, e.g. systemd/Quadlet.
 
 ## Log
 
@@ -32,4 +40,9 @@
 - Added configurable secure cookies and env-based production config.
 - Added shareable invite links using `?invite=code` and native share/copy fallback.
 - Added `DEPLOYMENT.md` with the Caddy-based public hosting shape.
+- Added `AGENTS.md` with project workflow rules.
+- Used Rodney to inspect phone-sized UI states and completed a mobile-first visual polish pass.
+- Added Podman pod setup with separate app and Caddy containers; tested locally at `http://127.0.0.1:8081`.
+- Added `.gitignore` for local DB/video/Podman/Rodney data.
+- New ideas added: persistent sessions, logout, human-readable invites, better record/upload UX, loading/error states, backups/rate limits/quotas, bounded FFmpeg queue, and production service management docs.
 - Next: persistent sessions/logout, rate limits/quotas, and bounded FFmpeg worker queue.
