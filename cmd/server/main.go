@@ -49,6 +49,7 @@ func main() {
 	// Routes
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/conversations/join", convHandler.Join)
+	mux.HandleFunc("GET /api/me", convHandler.Me)
 	mux.HandleFunc("POST /api/conversations", convHandler.Create)
 	mux.HandleFunc("GET /api/conversations", convHandler.List)
 	mux.HandleFunc("POST /api/upload", videoHandler.Upload)

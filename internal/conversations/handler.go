@@ -75,6 +75,20 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type conversationResponse struct {
+	ID         string `json:"id"`
+	InviteCode string `json:"invite_code"`
+	Name       string `json:"name"`
+}
+
+func buildConversationResponse(conversations []storage.Conversation) []conversationResponse {
+	result := make([]conversationResponse, 0, len(conversations))
+	for _, c := range conversations {
+		result = append(result, conversationResponse{ID: c.ID, InviteCode: c.InviteCode, Name: c.Name})
+	}
+	return result
+}
+
 // GET /api/conversations
 // Response: [{ "id": "...", "invite_code": "...", "name": "..." }, ...]
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
@@ -92,18 +106,33 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	slog.Debug("listed conversations", "username", session.Username, "count", len(conversations))
 
-	type response struct {
-		ID         string `json:"id"`
-		InviteCode string `json:"invite_code"`
-		Name       string `json:"name"`
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(buildConversationResponse(conversations))
+}
+
+// GET /api/me
+// Response: { "username": "...", "conversations": [...] }
+func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
 	}
-	result := make([]response, 0, len(conversations))
-	for _, c := range conversations {
-		result = append(result, response{ID: c.ID, InviteCode: c.InviteCode, Name: c.Name})
+
+	conversations, err := h.DB.GetConversationsByUsername(session.Username)
+	if err != nil {
+		slog.Error("failed to load current user", "error", err, "username", session.Username)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	json.NewEncoder(w).Encode(struct {
+		Username      string                 `json:"username"`
+		Conversations []conversationResponse `json:"conversations"`
+	}{
+		Username:      session.Username,
+		Conversations: buildConversationResponse(conversations),
+	})
 }
 
 // POST /api/conversations/join

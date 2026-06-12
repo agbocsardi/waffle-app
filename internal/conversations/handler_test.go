@@ -1,0 +1,104 @@
+package conversations_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+	"waffle-app/internal/auth"
+	"waffle-app/internal/conversations"
+	"waffle-app/internal/storage"
+)
+
+func setupTest(t *testing.T) (*storage.DB, *auth.Store) {
+	t.Helper()
+
+	f, err := os.CreateTemp("", "waffle_test_*.db")
+	if err != nil {
+		t.Fatalf("create temp db: %v", err)
+	}
+	f.Close()
+	t.Cleanup(func() { os.Remove(f.Name()) })
+
+	db, err := storage.New(f.Name())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	return db, auth.NewStore()
+}
+
+func authenticatedRequest(t *testing.T, sessions *auth.Store, username, method, target string) *http.Request {
+	t.Helper()
+
+	req, err := http.NewRequest(method, target, nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+
+	token, err := sessions.Create(username)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	req.AddCookie(&http.Cookie{Name: "waffle_session", Value: token})
+	return req
+}
+
+func TestMe_Unauthenticated(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	req, _ := http.NewRequest("GET", "/api/me", nil)
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Me(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestMe_ReturnsCurrentUserAndConversations(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "College Friends"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "alice", "GET", "/api/me")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Me(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp struct {
+		Username      string `json:"username"`
+		Conversations []struct {
+			ID         string `json:"id"`
+			InviteCode string `json:"invite_code"`
+			Name       string `json:"name"`
+		} `json:"conversations"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if resp.Username != "alice" {
+		t.Fatalf("expected alice, got %q", resp.Username)
+	}
+	if len(resp.Conversations) != 1 {
+		t.Fatalf("expected 1 conversation, got %d", len(resp.Conversations))
+	}
+	if resp.Conversations[0].ID != "conv-1" || resp.Conversations[0].Name != "College Friends" {
+		t.Fatalf("unexpected conversations: %+v", resp.Conversations)
+	}
+}
