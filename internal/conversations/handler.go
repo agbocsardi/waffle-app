@@ -13,8 +13,9 @@ import (
 )
 
 type Handler struct {
-	DB       *storage.DB
-	Sessions *auth.Store
+	DB           *storage.DB
+	Sessions     *auth.Store
+	CookieConfig auth.CookieConfig
 }
 
 func NewHandler(db *storage.DB, sessions *auth.Store) *Handler {
@@ -86,7 +87,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		auth.SetCookie(w, token)
+		auth.SetCookieWithConfig(w, token, h.CookieConfig)
 	}
 
 	slog.Info("conversation created", "id", id, "name", body.Name, "creator", username)
@@ -197,7 +198,7 @@ func (h *Handler) Join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auth.SetCookie(w, token)
+	auth.SetCookieWithConfig(w, token, h.CookieConfig)
 	slog.Info("user joined conversation", "username", body.Username, "conversation_id", conversation.ID)
 
 	w.Header().Set("Content-Type", "application/json")

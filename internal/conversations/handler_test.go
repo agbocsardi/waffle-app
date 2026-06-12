@@ -90,6 +90,27 @@ func TestCreate_WithoutSessionRequiresUsername(t *testing.T) {
 	}
 }
 
+func TestCreate_UsesCookieConfig(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	body := bytes.NewBufferString(`{"name":"College Friends","username":"alice"}`)
+	req, _ := http.NewRequest("POST", "/api/conversations", body)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.CookieConfig = auth.CookieConfig{Secure: true, MaxAge: 3600}
+	h.Create(rr, req)
+
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected 1 cookie, got %d", len(cookies))
+	}
+	if !cookies[0].Secure || cookies[0].MaxAge != 3600 {
+		t.Fatalf("cookie config was not applied: %+v", cookies[0])
+	}
+}
+
 func TestMe_Unauthenticated(t *testing.T) {
 	db, sessions := setupTest(t)
 
