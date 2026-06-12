@@ -6,11 +6,11 @@
 - [x] Redesign frontend around mobile conversation cards and feed.
 - [x] Add PWA manifest, service worker, icons, and iOS meta tags.
 - [ ] Add `/api/me`, persistent sessions, logout, and secure cookie config.
-- [ ] Add upload progress and transcoding status polling.
-- [ ] Improve FFmpeg output for iPhone/Safari.
+- [x] Add upload progress and transcoding status polling.
+- [x] Improve FFmpeg output for iPhone/Safari.
 - [ ] Add bounded transcoding worker queue.
 - [ ] Add invite links and native share.
-- [ ] Add production config/env variables.
+- [x] Add production config/env variables.
 - [ ] Add Caddy deployment docs.
 - [ ] Add backups, rate limits, and quotas before wider sharing.
 
@@ -26,4 +26,8 @@
 - Fixed first-time conversation creation so a new user can create a group without already being logged in.
 - Replaced manual conversation ID entry with tappable conversation cards and selected-conversation upload.
 - Added basic PWA manifest, service worker, and iOS app metadata/icons.
-- Next: upload progress/status polling and stronger session/security work.
+- Added upload progress and auto-refresh for pending/processing videos.
+- Added SQLite foreign key enforcement, WAL, busy timeout, and useful indexes.
+- Improved FFmpeg args for iPhone/Safari-compatible MP4 output.
+- Added configurable secure cookies and env-based production config.
+- Next: persistent sessions/logout, invite sharing, and Caddy deployment docs.
