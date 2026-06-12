@@ -1,6 +1,7 @@
 package videos
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -18,9 +19,10 @@ import (
 )
 
 const (
-	maxUploadSize = 500 << 20 // 500 MB
-	maxRetries    = 3
-	retryDelay    = 2 * time.Second
+	maxUploadSize    = 500 << 20 // 500 MB
+	maxRetries       = 3
+	retryDelay       = 2 * time.Second
+	transcodeTimeout = 20 * time.Minute
 )
 
 var allowedExtensions = map[string]bool{
@@ -242,16 +244,11 @@ func (h *Handler) transcode(videoID, inputPath, outputPath string) {
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		slog.Info("transcoding attempt", "video_id", videoID, "attempt", attempt, "max", maxRetries)
 
-		cmd := exec.Command("ffmpeg",
-			"-i", inputPath,
-			"-vf", "scale=-2:720",
-			"-c:v", "libx264",
-			"-c:a", "aac",
-			"-y", // overwrite output if exists
-			outputPath,
-		)
+		ctx, cancel := context.WithTimeout(context.Background(), transcodeTimeout)
+		cmd := exec.CommandContext(ctx, "ffmpeg", buildFFmpegArgs(inputPath, outputPath)...)
 
 		output, err := cmd.CombinedOutput()
+		cancel()
 		if err == nil {
 			slog.Info("transcoding succeeded", "video_id", videoID, "attempt", attempt)
 
@@ -290,6 +287,21 @@ func (h *Handler) transcode(videoID, inputPath, outputPath string) {
 	)
 	if err := h.DB.UpdateVideoStatus(videoID, "error"); err != nil {
 		slog.Error("failed to update video status to error", "error", err, "video_id", videoID)
+	}
+}
+
+func buildFFmpegArgs(inputPath, outputPath string) []string {
+	return []string{
+		"-i", inputPath,
+		"-vf", "scale='min(1280,iw)':-2",
+		"-c:v", "libx264",
+		"-profile:v", "baseline",
+		"-level", "3.1",
+		"-pix_fmt", "yuv420p",
+		"-c:a", "aac",
+		"-movflags", "+faststart",
+		"-y", // overwrite output if exists
+		outputPath,
 	}
 }
 
