@@ -48,6 +48,7 @@ async function joinConversation() {
 
 async function createConversation() {
     const name = document.getElementById('conversation-name').value;
+    const username = document.getElementById('username').value;
     
     try {
         const response = await fetch('/api/conversations', {
@@ -55,15 +56,19 @@ async function createConversation() {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ name: name })
+            body: JSON.stringify({ name: name, username: username })
         });
         
         if (response.ok) {
             const data = await response.json();
+            currentUser = username || currentUser;
+            document.getElementById('auth-section').classList.add('hidden');
+            document.getElementById('app-section').classList.remove('hidden');
             alert(`Conversation created! Invite code: ${data.invite_code}`);
             loadConversations();
         } else {
-            alert('Failed to create conversation');
+            const message = await response.text();
+            alert(message || 'Failed to create conversation');
         }
     } catch (error) {
         console.error('Error:', error);
