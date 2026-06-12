@@ -13,6 +13,11 @@ import (
 
 const sessionCookieName = "waffle_session"
 
+type CookieConfig struct {
+	Secure bool
+	MaxAge int
+}
+
 // Session holds the authenticated user's data for the duration of a request.
 type Session struct {
 	Username string
@@ -59,12 +64,18 @@ func (s *Store) Get(token string) (*Session, bool) {
 
 // SetCookie writes the session cookie to the response.
 func SetCookie(w http.ResponseWriter, token string) {
+	SetCookieWithConfig(w, token, CookieConfig{})
+}
+
+func SetCookieWithConfig(w http.ResponseWriter, token string, config CookieConfig) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   config.Secure,
 		SameSite: http.SameSiteLaxMode,
+		MaxAge:   config.MaxAge,
 	})
 }
 
