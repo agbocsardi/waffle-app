@@ -1,0 +1,10 @@
+[Unit]
+Description=Wednesday Waffle daily backup
+
+[Service]
+Type=oneshot
+User=waffle
+Group=waffle
+WorkingDirectory=/opt/waffle
+EnvironmentFile=/etc/waffle/env
+ExecStart=/opt/waffle/waffle-backup

@@ -42,6 +42,8 @@ export WAFFLE_TRANSCODE_QUEUE=10
 export WAFFLE_UPLOAD_RATE_LIMIT=10
 export WAFFLE_UPLOAD_RATE_WINDOW=3600
 export WAFFLE_UPLOAD_QUOTA_BYTES=1073741824
+export WAFFLE_BACKUP_DIR=/var/lib/waffle/backups
+export WAFFLE_BACKUP_RETENTION=7
 ```
 
 Run the app behind Caddy, not directly on the public internet.
@@ -73,11 +75,42 @@ Only ports `80` and `443` should be public. The app port, database, and videos d
 
 ## Backups
 
-Back up these regularly:
+Automated backups are built in. Set `WAFFLE_BACKUP_DIR` and run:
 
-- `/var/lib/waffle/waffle.db`
-- `/var/lib/waffle/videos/`
-- app environment/config
+```bash
+go run ./cmd/backup
+```
+
+This creates a timestamped folder like `backups/backup_20260613_090000/` containing:
+
+- `waffle.db` — a consistent SQLite snapshot created with `VACUUM INTO`
+- `videos/` — a copy of the videos directory
+
+Older backups are pruned to `WAFFLE_BACKUP_RETENTION` copies.
+
+Schedule the command daily. Example cron entry:
+
+```cron
+0 3 * * * cd /opt/waffle && /opt/waffle/waffle-backup >> /var/log/waffle-backup.log 2>&1
+```
+
+Make sure the cron environment includes the same `WAFFLE_*` variables as the running app, or source them from `/etc/waffle/env`.
+
+### Restore
+
+1. Stop the app.
+2. Pick the backup directory to restore, e.g. `backups/backup_20260613_090000/`.
+3. Replace the live database and videos:
+
+   ```bash
+   sudo systemctl stop waffle
+   cp backups/backup_20260613_090000/waffle.db /var/lib/waffle/waffle.db
+   rm -rf /var/lib/waffle/videos
+   cp -a backups/backup_20260613_090000/videos /var/lib/waffle/videos
+   sudo systemctl start waffle
+   ```
+
+Also back up the app environment/config file separately.
 
 ## Before sharing widely
 
@@ -88,3 +121,4 @@ Still recommended before broader use:
 - rate limits (done)
 - storage quotas (done)
 - bounded FFmpeg worker queue (done)
+- daily backups (done)

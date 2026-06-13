@@ -1,0 +1,16 @@
+[Unit]
+Description=Wednesday Waffle app
+After=network.target
+
+[Service]
+Type=simple
+User=waffle
+Group=waffle
+WorkingDirectory=/opt/waffle
+EnvironmentFile=/etc/waffle/env
+ExecStart=/opt/waffle/waffle-server
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

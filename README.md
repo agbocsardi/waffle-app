@@ -33,6 +33,20 @@ Environment variables:
 - `WAFFLE_UPLOAD_RATE_LIMIT` — max uploads per user per window (default `10`)
 - `WAFFLE_UPLOAD_RATE_WINDOW` — rate-limit window in seconds (default `3600`)
 - `WAFFLE_UPLOAD_QUOTA_BYTES` — per-user total storage quota in bytes (default `1073741824`, 1 GB)
+- `WAFFLE_BACKUP_DIR` — directory for timestamped backups (empty disables backups)
+- `WAFFLE_BACKUP_RETENTION` — number of backups to keep (default `7`)
+
+## Backups
+
+Run a one-off backup:
+
+```bash
+go run ./cmd/backup
+```
+
+The command copies the SQLite database (via `VACUUM INTO`) and the videos directory into a timestamped folder under `WAFFLE_BACKUP_DIR`. Older backups are pruned to `WAFFLE_BACKUP_RETENTION` copies.
+
+For production, schedule this command daily with cron or a systemd timer.
 
 ## Testing
 

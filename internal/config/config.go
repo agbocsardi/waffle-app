@@ -17,6 +17,8 @@ type Config struct {
 	UploadRateLimit    int
 	UploadRateWindow   int
 	UploadQuotaBytes   int64
+	BackupDir          string
+	BackupRetention    int
 }
 
 func Load() Config {
@@ -32,6 +34,8 @@ func Load() Config {
 		UploadRateLimit:  envInt("WAFFLE_UPLOAD_RATE_LIMIT", 10),
 		UploadRateWindow: envInt("WAFFLE_UPLOAD_RATE_WINDOW", 3600), // 1 hour
 		UploadQuotaBytes: envInt64("WAFFLE_UPLOAD_QUOTA_BYTES", 1<<30), // 1 GB
+		BackupDir:        envString("WAFFLE_BACKUP_DIR", ""),
+		BackupRetention:  envInt("WAFFLE_BACKUP_RETENTION", 7),
 	}
 }
 

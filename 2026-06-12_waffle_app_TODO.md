@@ -16,13 +16,13 @@
 - [x] Add Caddy deployment docs.
 - [x] Add Podman pod setup for Caddy-backed local/deployment testing.
 - [x] Add Rodney-based mobile screenshot workflow.
-- [ ] Add backups.
+- [x] Add backups.
 - [x] Add rate limits.
 - [x] Add quotas.
 - [ ] Add human-readable invite codes.
 - [x] Improve record-vs-upload video picker UX.
 - [x] Add loading/empty/error states across the app.
-- [ ] Add production service management docs, e.g. systemd/Quadlet.
+- [x] Add production service management docs, e.g. systemd/Quadlet.
 
 ## Log
 
@@ -42,6 +42,13 @@
 - Added `POST /api/logout` endpoint and frontend log-out button.
 - Bumped service worker cache to v7 after changing `index.html` and `app.js`.
 - Updated README with the logout endpoint.
+- Added `internal/backup` package with SQLite `VACUUM INTO` snapshot and recursive videos copy.
+- Added `cmd/backup` CLI for one-off backups.
+- Added `WAFFLE_BACKUP_DIR` and `WAFFLE_BACKUP_RETENTION` config options.
+- Backups are pruned to the configured retention count.
+- Added backup/restore docs to `README.md` and `DEPLOYMENT.md`.
+- Added example systemd service and timer units in `deploy/systemd/`.
+- Marked backups and production service management docs complete.
 
 ### 2026-06-12
 
