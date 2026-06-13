@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"waffle-app/internal/auth"
+	"waffle-app/internal/invitecodes"
 	"waffle-app/internal/storage"
 )
 
@@ -242,7 +243,7 @@ func generateID() (string, error) {
 }
 
 func generateInviteCode() (string, error) {
-	return generateHex(6)
+	return invitecodes.Generate()
 }
 
 func generateHex(n int) (string, error) {

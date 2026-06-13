@@ -6,7 +6,7 @@ A lightweight webapp for hosting weekly video check-ins between friends. Users a
 ## Core Functionality
 
 ### 1. Authentication
-- **Invite Codes**: Users join conversations by entering a reusable invite code (e.g., `waffle-friends-2026`).
+- **Invite Codes**: Users join conversations by entering a reusable human-readable invite code (e.g., `happy-blue-waffle`).
 - **User Identification**: Users provide a username when joining a conversation. No passwords required.
 - **Conversation Creation**: Users can create new conversations and generate an invite code for sharing.
 

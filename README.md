@@ -65,7 +65,7 @@ Creates a session for the user if the invite code is valid.
 POST /api/conversations/join
 Content-Type: application/json
 
-{ "invite_code": "abc123", "username": "alice" }
+{ "invite_code": "happy-blue-waffle", "username": "alice" }
 ```
 
 Response sets a `waffle_session` cookie used for all subsequent requests.
@@ -84,7 +84,7 @@ Content-Type: application/json
 
 Response:
 ```json
-{ "id": "...", "invite_code": "abc123", "name": "College Friends" }
+{ "id": "...", "invite_code": "happy-blue-waffle", "name": "College Friends" }
 ```
 
 ---

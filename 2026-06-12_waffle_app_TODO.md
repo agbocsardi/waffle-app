@@ -19,7 +19,7 @@
 - [x] Add backups.
 - [x] Add rate limits.
 - [x] Add quotas.
-- [ ] Add human-readable invite codes.
+- [x] Add human-readable invite codes.
 - [x] Improve record-vs-upload video picker UX.
 - [x] Add loading/empty/error states across the app.
 - [x] Add production service management docs, e.g. systemd/Quadlet.
@@ -49,6 +49,11 @@
 - Added backup/restore docs to `README.md` and `DEPLOYMENT.md`.
 - Added example systemd service and timer units in `deploy/systemd/`.
 - Marked backups and production service management docs complete.
+- Added `internal/invitecodes` package using an embedded BIP39 word list.
+- New conversations now get human-readable invite codes like `happy-blue-waffle`.
+- Stored the word list in `internal/invitecodes/words.txt` so it ships with the repo.
+- Updated README and SPECS invite code examples.
+- Marked human-readable invite codes complete.
 
 ### 2026-06-12
 
