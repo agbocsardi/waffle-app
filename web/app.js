@@ -132,17 +132,20 @@ async function joinConversation() {
 async function createConversation() {
     const name = document.getElementById('conversation-name').value;
     const username = document.getElementById('username').value;
-    await createConversationWithName(name, username);
+    await createConversationWithName(name, username, 'auth-create-button');
 }
 
 async function createConversationFromApp() {
     const nameInput = document.getElementById('app-conversation-name');
-    await createConversationWithName(nameInput.value, currentUser);
+    await createConversationWithName(nameInput.value, currentUser, 'app-create-button');
     nameInput.value = '';
 }
 
-async function createConversationWithName(name, username) {
-    
+async function createConversationWithName(name, username, buttonId) {
+    setLoading(buttonId, true, 'Create Group');
+    const messageId = currentUser ? 'app-message' : 'auth-message';
+    setMessage(messageId, '');
+
     try {
         const response = await fetch('/api/conversations', {
             method: 'POST',
@@ -151,24 +154,25 @@ async function createConversationWithName(name, username) {
             },
             body: JSON.stringify({ name: name, username: username })
         });
-        
+
         if (response.ok) {
             const data = await response.json();
             currentUser = username || currentUser;
             document.getElementById('auth-section').classList.add('hidden');
             document.getElementById('app-section').classList.remove('hidden');
             selectedConversation = data;
-            setMessage('auth-message', '');
-            setMessage('app-message', `Created ${data.name}. Invite code: ${data.invite_code}`);
+            setMessage(messageId, `Created ${data.name}. Invite code: ${data.invite_code}`);
             loadConversations();
             selectConversation(data);
         } else {
             const message = await response.text();
-            setMessage(currentUser ? 'app-message' : 'auth-message', message || 'Failed to create group');
+            setMessage(messageId, message || 'Failed to create group');
         }
     } catch (error) {
         console.error('Error:', error);
-        setMessage(currentUser ? 'app-message' : 'auth-message', 'Error creating group');
+        setMessage(messageId, 'Error creating group');
+    } finally {
+        setLoading(buttonId, false);
     }
 }
 
