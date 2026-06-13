@@ -44,6 +44,22 @@ function setMessage(id, message) {
     }
 }
 
+function setLoading(buttonId, loading, originalText) {
+    const button = document.getElementById(buttonId);
+    if (!button) {
+        return;
+    }
+    button.disabled = loading;
+    if (loading) {
+        if (!button.dataset.originalText) {
+            button.dataset.originalText = originalText || button.textContent;
+        }
+        button.textContent = '…';
+    } else {
+        button.textContent = button.dataset.originalText || originalText || button.textContent;
+    }
+}
+
 async function restoreSession() {
     try {
         const response = await fetch('/api/me');
