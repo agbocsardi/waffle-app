@@ -214,6 +214,24 @@ function renderConversations(conversations) {
     });
 }
 
+function timeAgo(date) {
+    const seconds = Math.floor((new Date() - date) / 1000);
+    const intervals = [
+        { label: 'y', seconds: 31536000 },
+        { label: 'mo', seconds: 2592000 },
+        { label: 'd', seconds: 86400 },
+        { label: 'h', seconds: 3600 },
+        { label: 'm', seconds: 60 },
+    ];
+    for (const interval of intervals) {
+        const count = Math.floor(seconds / interval.seconds);
+        if (count >= 1) {
+            return `${count}${interval.label} ago`;
+        }
+    }
+    return 'just now';
+}
+
 function showHome() {
     selectedConversation = null;
     document.getElementById('home-panel').classList.remove('hidden');
@@ -332,7 +350,7 @@ async function loadVideos(conversationId) {
             let hasProcessingVideos = false;
 
             if (videos.length === 0) {
-                videosList.innerHTML = '<p class="empty-state">No waffles here yet.</p>';
+                videosList.innerHTML = '<p class="empty-state">No waffles here yet. Be the first to upload one!</p>';
                 return;
             }
 
@@ -340,21 +358,19 @@ async function loadVideos(conversationId) {
                 const div = document.createElement('div');
                 div.className = 'video-item';
 
-                const uploader = document.createElement('p');
-                uploader.textContent = `Uploaded by: ${video.uploader}`;
-                div.appendChild(uploader);
-
-                const status = document.createElement('p');
-                status.textContent = `Status: ${video.status}`;
-                div.appendChild(status);
+                const meta = document.createElement('p');
+                meta.className = 'video-meta';
+                const when = timeAgo(new Date(video.uploaded_at));
+                meta.textContent = `${video.uploader} · ${when}`;
+                div.appendChild(meta);
 
                 if (video.status === 'pending' || video.status === 'processing') {
                     hasProcessingVideos = true;
+                    const status = document.createElement('p');
+                    status.className = 'video-status';
+                    status.textContent = 'Processing video…';
+                    div.appendChild(status);
                 }
-
-                const date = document.createElement('p');
-                date.textContent = `Date: ${new Date(video.uploaded_at).toLocaleString()}`;
-                div.appendChild(date);
 
                 if (video.stream_url) {
                     const player = document.createElement('video');
