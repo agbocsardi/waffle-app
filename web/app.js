@@ -28,13 +28,30 @@ function registerServiceWorker() {
 function bindFilePickerLabel() {
     const input = document.getElementById('video-file');
     const label = document.getElementById('file-picker-label');
+    const uploadButton = document.getElementById('upload-button');
     if (!input || !label) {
         return;
     }
 
     input.addEventListener('change', () => {
-        label.textContent = input.files.length > 0 ? input.files[0].name : 'Choose a video';
+        const hasFile = input.files.length > 0;
+        label.textContent = hasFile ? input.files[0].name : 'No video selected';
+        if (uploadButton) {
+            uploadButton.disabled = !hasFile;
+        }
     });
+}
+
+function pickVideo(record) {
+    const input = document.getElementById('video-file');
+    if (!input) {
+        return;
+    }
+    input.removeAttribute('capture');
+    if (record) {
+        input.setAttribute('capture', 'environment');
+    }
+    input.click();
 }
 
 function setMessage(id, message) {
@@ -251,7 +268,12 @@ function selectConversation(conversation) {
     document.getElementById('conversation-detail').classList.remove('hidden');
     document.getElementById('selected-conversation-title').textContent = conversation.name;
     document.getElementById('invite-code-display').textContent = `Invite code: ${conversation.invite_code}`;
-    document.getElementById('upload-button').disabled = false;
+    const fileInput = document.getElementById('video-file');
+    if (fileInput) {
+        fileInput.value = '';
+    }
+    document.getElementById('file-picker-label').textContent = 'No video selected';
+    document.getElementById('upload-button').disabled = true;
     document.getElementById('share-invite-button').disabled = false;
     document.getElementById('upload-status').textContent = '';
 

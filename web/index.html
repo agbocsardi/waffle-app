@@ -313,10 +313,12 @@
 
                 <div class="panel">
                     <h3>Upload waffle</h3>
-                    <label class="file-picker">
-                        <input type="file" id="video-file" accept="video/*">
-                        <span id="file-picker-label" class="file-picker-label">Choose a video</span>
-                    </label>
+                    <input type="file" id="video-file" accept="video/*" capture="environment" class="hidden">
+                    <div class="split-actions">
+                        <button class="secondary-button" type="button" onclick="pickVideo(true)">🎥 Record</button>
+                        <button class="secondary-button" type="button" onclick="pickVideo(false)">📁 Choose</button>
+                    </div>
+                    <span id="file-picker-label" class="file-picker-label">No video selected</span>
                     <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
                     <p id="upload-status" class="status-message" role="status"></p>
                 </div>
