@@ -37,6 +37,8 @@ export WAFFLE_VIDEOS_DIR=/var/lib/waffle/videos
 export WAFFLE_PUBLIC_URL=https://waffle.example.com
 export WAFFLE_SECURE_COOKIES=true
 export WAFFLE_SESSION_MAX_AGE=2592000
+export WAFFLE_TRANSCODE_WORKERS=2
+export WAFFLE_TRANSCODE_QUEUE=10
 ```
 
 Run the app behind Caddy, not directly on the public internet.
@@ -78,8 +80,8 @@ Back up these regularly:
 
 Still recommended before broader use:
 
-- persistent sessions or signed cookies
-- logout
+- persistent sessions or signed cookies (done)
+- logout (done)
 - rate limits
 - storage quotas
-- bounded FFmpeg worker queue
+- bounded FFmpeg worker queue (done)

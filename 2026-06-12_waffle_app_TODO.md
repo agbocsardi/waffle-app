@@ -10,7 +10,7 @@
 - [x] Add logout.
 - [x] Add upload progress and transcoding status polling.
 - [x] Improve FFmpeg output for iPhone/Safari.
-- [ ] Add bounded transcoding worker queue.
+- [x] Add bounded transcoding worker queue.
 - [x] Add invite links and native share.
 - [x] Add production config/env variables.
 - [x] Add Caddy deployment docs.
@@ -26,6 +26,9 @@
 
 ### 2026-06-13
 
+- Added bounded FFmpeg transcode queue (`internal/videos.Queue`) with configurable worker and buffer sizes.
+- Uploads now submit to the queue and return HTTP 503 when the queue is full.
+- Added env vars `WAFFLE_TRANSCODE_WORKERS` and `WAFFLE_TRANSCODE_QUEUE`.
 - Replaced in-memory sessions with SQLite-backed persistent sessions using a `sessions` table.
 - Added session expiry checks and a 30-day default cookie lifetime.
 - Added `POST /api/logout` endpoint and frontend log-out button.

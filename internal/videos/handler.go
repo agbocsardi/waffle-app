@@ -35,11 +35,12 @@ var allowedExtensions = map[string]bool{
 type Handler struct {
 	DB        *storage.DB
 	Sessions  *auth.Store
+	Queue     *Queue
 	VideosDir string
 }
 
-func NewHandler(db *storage.DB, sessions *auth.Store, videosDir string) *Handler {
-	return &Handler{DB: db, Sessions: sessions, VideosDir: videosDir}
+func NewHandler(db *storage.DB, sessions *auth.Store, queue *Queue, videosDir string) *Handler {
+	return &Handler{DB: db, Sessions: sessions, Queue: queue, VideosDir: videosDir}
 }
 
 // POST /api/upload
@@ -124,7 +125,15 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Transcode asynchronously so the client gets a fast response
-	go h.transcode(videoID, originalPath, outputPath)
+	if err := h.Queue.Submit(TranscodeJob{
+		VideoID:    videoID,
+		InputPath:  originalPath,
+		OutputPath: outputPath,
+	}); err != nil {
+		slog.Error("transcode queue is full", "video_id", videoID, "error", err)
+		http.Error(w, "server is busy, please try again later", http.StatusServiceUnavailable)
+		return
+	}
 
 	slog.Info("upload accepted, transcoding started", "video_id", videoID, "username", session.Username)
 	w.Header().Set("Content-Type", "application/json")
@@ -237,7 +246,7 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, video.Filename)
 }
 
-func (h *Handler) transcode(videoID, inputPath, outputPath string) {
+func transcode(db *storage.DB, videoID, inputPath, outputPath string) {
 	slog.Info("starting transcoding", "video_id", videoID, "input", inputPath, "output", outputPath)
 
 	var lastErr error
@@ -260,7 +269,7 @@ func (h *Handler) transcode(videoID, inputPath, outputPath string) {
 				slog.Info("original file deleted", "path", inputPath)
 			}
 
-			if err := h.DB.UpdateVideoStatus(videoID, "ready"); err != nil {
+			if err := db.UpdateVideoStatus(videoID, "ready"); err != nil {
 				slog.Error("failed to update video status to ready", "error", err, "video_id", videoID)
 			}
 			return
@@ -285,7 +294,7 @@ func (h *Handler) transcode(videoID, inputPath, outputPath string) {
 		"input", inputPath,
 		"error", lastErr,
 	)
-	if err := h.DB.UpdateVideoStatus(videoID, "error"); err != nil {
+	if err := db.UpdateVideoStatus(videoID, "error"); err != nil {
 		slog.Error("failed to update video status to error", "error", err, "video_id", videoID)
 	}
 }

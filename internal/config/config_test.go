@@ -20,6 +20,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.SecureCookies {
 		t.Fatal("secure cookies should default off for local HTTP dev")
 	}
+	if cfg.TranscodeWorkers != 2 {
+		t.Fatalf("expected default transcode workers 2, got %d", cfg.TranscodeWorkers)
+	}
+	if cfg.TranscodeQueue != 10 {
+		t.Fatalf("expected default transcode queue 10, got %d", cfg.TranscodeQueue)
+	}
 }
 
 func TestLoadFromEnv(t *testing.T) {
@@ -29,6 +35,8 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
 	t.Setenv("WAFFLE_SECURE_COOKIES", "true")
 	t.Setenv("WAFFLE_SESSION_MAX_AGE", "86400")
+	t.Setenv("WAFFLE_TRANSCODE_WORKERS", "4")
+	t.Setenv("WAFFLE_TRANSCODE_QUEUE", "20")
 
 	cfg := config.Load()
 
@@ -43,5 +51,11 @@ func TestLoadFromEnv(t *testing.T) {
 	}
 	if cfg.SessionMaxAge != 86400 {
 		t.Fatalf("expected max age 86400, got %d", cfg.SessionMaxAge)
+	}
+	if cfg.TranscodeWorkers != 4 {
+		t.Fatalf("expected transcode workers 4, got %d", cfg.TranscodeWorkers)
+	}
+	if cfg.TranscodeQueue != 20 {
+		t.Fatalf("expected transcode queue 20, got %d", cfg.TranscodeQueue)
 	}
 }

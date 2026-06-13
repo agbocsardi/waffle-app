@@ -14,7 +14,7 @@ import (
 	"waffle-app/internal/videos"
 )
 
-func setupTest(t *testing.T) (*storage.DB, *auth.Store, string) {
+func setupTest(t *testing.T) (*storage.DB, *auth.Store, *videos.Queue, string) {
 	t.Helper()
 
 	f, err := os.CreateTemp("", "waffle_test_*.db")
@@ -35,8 +35,11 @@ func setupTest(t *testing.T) (*storage.DB, *auth.Store, string) {
 	if err != nil {
 		t.Fatalf("create session store: %v", err)
 	}
+	queue := videos.NewQueue(2, 10, db)
+	queue.Start()
+	t.Cleanup(queue.Stop)
 
-	return db, sessions, dir
+	return db, sessions, queue, dir
 }
 
 func authenticatedRequest(t *testing.T, sessions *auth.Store, method, target string, body *bytes.Buffer, contentType string) *http.Request {
@@ -64,7 +67,7 @@ func authenticatedRequest(t *testing.T, sessions *auth.Store, method, target str
 }
 
 func TestUpload_UnsupportedFileType(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -83,7 +86,7 @@ func TestUpload_UnsupportedFileType(t *testing.T) {
 	req := authenticatedRequest(t, sessions, "POST", "/api/upload", body, writer.FormDataContentType())
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Upload(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
@@ -92,7 +95,7 @@ func TestUpload_UnsupportedFileType(t *testing.T) {
 }
 
 func TestUpload_NonMemberForbidden(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -109,7 +112,7 @@ func TestUpload_NonMemberForbidden(t *testing.T) {
 	req := authenticatedRequest(t, sessions, "POST", "/api/upload", body, writer.FormDataContentType())
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Upload(rr, req)
 
 	if rr.Code != http.StatusForbidden {
@@ -118,7 +121,7 @@ func TestUpload_NonMemberForbidden(t *testing.T) {
 }
 
 func TestUpload_MissingConversationID(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
@@ -129,7 +132,7 @@ func TestUpload_MissingConversationID(t *testing.T) {
 	req := authenticatedRequest(t, sessions, "POST", "/api/upload", body, writer.FormDataContentType())
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Upload(rr, req)
 
 	if rr.Code != http.StatusBadRequest {
@@ -138,12 +141,12 @@ func TestUpload_MissingConversationID(t *testing.T) {
 }
 
 func TestUpload_Unauthenticated(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	req, _ := http.NewRequest("POST", "/api/upload", nil)
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Upload(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
@@ -152,7 +155,7 @@ func TestUpload_Unauthenticated(t *testing.T) {
 }
 
 func TestUpload_AcceptedAndOriginalSaved(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -171,7 +174,7 @@ func TestUpload_AcceptedAndOriginalSaved(t *testing.T) {
 	req := authenticatedRequest(t, sessions, "POST", "/api/upload", body, writer.FormDataContentType())
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Upload(rr, req)
 
 	if rr.Code != http.StatusAccepted {
@@ -207,12 +210,12 @@ func TestUpload_AcceptedAndOriginalSaved(t *testing.T) {
 }
 
 func TestList_Unauthenticated(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	req, _ := http.NewRequest("GET", "/api/videos?conversation_id=conv-1", nil)
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.List(rr, req)
 
 	if rr.Code != http.StatusUnauthorized {
@@ -221,7 +224,7 @@ func TestList_Unauthenticated(t *testing.T) {
 }
 
 func TestList_NonMemberForbidden(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -231,7 +234,7 @@ func TestList_NonMemberForbidden(t *testing.T) {
 	req := authenticatedRequest(t, sessions, "GET", "/api/videos?conversation_id=conv-1", nil, "")
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.List(rr, req)
 
 	if rr.Code != http.StatusForbidden {
@@ -240,7 +243,7 @@ func TestList_NonMemberForbidden(t *testing.T) {
 }
 
 func TestList_IncludesStreamURLForReadyVideos(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -258,7 +261,7 @@ func TestList_IncludesStreamURLForReadyVideos(t *testing.T) {
 	req := authenticatedRequest(t, sessions, "GET", "/api/videos?conversation_id=conv-1", nil, "")
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.List(rr, req)
 
 	if rr.Code != http.StatusOK {
@@ -277,7 +280,7 @@ func TestList_IncludesStreamURLForReadyVideos(t *testing.T) {
 }
 
 func TestStream_ReadyVideoSupportsRanges(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -301,7 +304,7 @@ func TestStream_ReadyVideoSupportsRanges(t *testing.T) {
 	req.Header.Set("Range", "bytes=0-3")
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Stream(rr, req)
 
 	if rr.Code != http.StatusPartialContent {
@@ -313,7 +316,7 @@ func TestStream_ReadyVideoSupportsRanges(t *testing.T) {
 }
 
 func TestStream_NonMemberForbidden(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -333,7 +336,7 @@ func TestStream_NonMemberForbidden(t *testing.T) {
 	req.SetPathValue("id", "vid-1")
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Stream(rr, req)
 
 	if rr.Code != http.StatusForbidden {
@@ -342,7 +345,7 @@ func TestStream_NonMemberForbidden(t *testing.T) {
 }
 
 func TestStream_PendingVideoNotReady(t *testing.T) {
-	db, sessions, dir := setupTest(t)
+	db, sessions, queue, dir := setupTest(t)
 
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
@@ -358,7 +361,7 @@ func TestStream_PendingVideoNotReady(t *testing.T) {
 	req.SetPathValue("id", "vid-1")
 	rr := httptest.NewRecorder()
 
-	h := videos.NewHandler(db, sessions, dir)
+	h := videos.NewHandler(db, sessions, queue, dir)
 	h.Stream(rr, req)
 
 	if rr.Code != http.StatusConflict {

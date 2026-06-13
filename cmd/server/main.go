@@ -44,10 +44,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Initialize transcoding queue
+	transcodeQueue := videos.NewQueue(cfg.TranscodeWorkers, cfg.TranscodeQueue, db)
+	transcodeQueue.Start()
+
 	// Initialize handlers
 	convHandler := conversations.NewHandler(db, sessions)
 	convHandler.CookieConfig = cookieConfig
-	videoHandler := videos.NewHandler(db, sessions, cfg.VideosDir)
+	videoHandler := videos.NewHandler(db, sessions, transcodeQueue, cfg.VideosDir)
 
 	// Routes
 	mux := http.NewServeMux()

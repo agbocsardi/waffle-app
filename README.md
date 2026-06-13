@@ -20,6 +20,17 @@ go run ./cmd/server
 
 Server starts on `http://localhost:8080`.
 
+Environment variables:
+
+- `WAFFLE_ADDR` — bind address (default `:8080`)
+- `WAFFLE_DB` — SQLite path (default `./waffle.db`)
+- `WAFFLE_VIDEOS_DIR` — uploaded video storage (default `./videos`)
+- `WAFFLE_PUBLIC_URL` — public URL for invite links
+- `WAFFLE_SECURE_COOKIES` — set `true` when served over HTTPS
+- `WAFFLE_SESSION_MAX_AGE` — session cookie lifetime in seconds (default 30 days)
+- `WAFFLE_TRANSCODE_WORKERS` — max concurrent FFmpeg jobs (default `2`)
+- `WAFFLE_TRANSCODE_QUEUE` — max queued transcode jobs (default `10`)
+
 ## Testing
 
 ```bash
