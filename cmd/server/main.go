@@ -38,7 +38,11 @@ func main() {
 	defer db.Close()
 
 	// Initialize session store
-	sessions := auth.NewStore()
+	sessions, err := auth.NewStore(db.DB)
+	if err != nil {
+		slog.Error("failed to initialize session store", "error", err)
+		os.Exit(1)
+	}
 
 	// Initialize handlers
 	convHandler := conversations.NewHandler(db, sessions)
@@ -49,6 +53,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/conversations/join", convHandler.Join)
 	mux.HandleFunc("GET /api/me", convHandler.Me)
+	mux.HandleFunc("POST /api/logout", convHandler.Logout)
 	mux.HandleFunc("POST /api/conversations", convHandler.Create)
 	mux.HandleFunc("GET /api/conversations", convHandler.List)
 	mux.HandleFunc("POST /api/upload", videoHandler.Upload)

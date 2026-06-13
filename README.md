@@ -69,6 +69,16 @@ GET /api/conversations
 
 ---
 
+### Log out
+
+```bash
+POST /api/logout
+```
+
+Clears the `waffle_session` cookie and invalidates the session on the server.
+
+---
+
 ### Upload a video
 
 ```bash

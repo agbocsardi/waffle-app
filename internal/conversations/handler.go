@@ -208,6 +208,18 @@ func (h *Handler) Join(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// POST /api/logout
+func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	token, ok := auth.FromRequest(r)
+	if ok {
+		if err := h.Sessions.Delete(token); err != nil {
+			slog.Error("failed to delete session", "error", err)
+		}
+	}
+	auth.ClearCookieWithConfig(w, h.CookieConfig)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request) (*auth.Session, bool) {
 	session, ok := h.sessionFromRequest(r)
 	if !ok {

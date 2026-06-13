@@ -83,6 +83,16 @@ func migrate(db *sql.DB) error {
 
 		CREATE INDEX IF NOT EXISTS idx_videos_conversation_uploaded
 		ON videos(conversation_id, uploaded_at DESC);
+
+		CREATE TABLE IF NOT EXISTS sessions (
+			token      TEXT PRIMARY KEY,
+			username   TEXT NOT NULL,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			expires_at DATETIME NOT NULL
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_sessions_expires
+		ON sessions(expires_at);
 	`)
 	if err != nil {
 		return fmt.Errorf("create tables: %w", err)

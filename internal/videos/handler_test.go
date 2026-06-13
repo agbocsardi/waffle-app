@@ -31,7 +31,10 @@ func setupTest(t *testing.T) (*storage.DB, *auth.Store, string) {
 	t.Cleanup(func() { db.Close() })
 
 	dir := t.TempDir()
-	sessions := auth.NewStore()
+	sessions, err := auth.NewStore(db.DB)
+	if err != nil {
+		t.Fatalf("create session store: %v", err)
+	}
 
 	return db, sessions, dir
 }

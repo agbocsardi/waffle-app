@@ -21,7 +21,7 @@ func Load() Config {
 		VideosDir:     envString("WAFFLE_VIDEOS_DIR", "./videos"),
 		PublicURL:     envString("WAFFLE_PUBLIC_URL", ""),
 		SecureCookies: envBool("WAFFLE_SECURE_COOKIES", false),
-		SessionMaxAge: envInt("WAFFLE_SESSION_MAX_AGE", 0),
+		SessionMaxAge: envInt("WAFFLE_SESSION_MAX_AGE", 30*24*60*60), // 30 days
 	}
 }
 

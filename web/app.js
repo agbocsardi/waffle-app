@@ -61,6 +61,26 @@ async function restoreSession() {
     }
 }
 
+async function logout() {
+    try {
+        await fetch('/api/logout', { method: 'POST' });
+    } catch (error) {
+        console.error('Logout request failed:', error);
+    }
+
+    currentUser = null;
+    selectedConversation = null;
+    document.getElementById('app-section').classList.add('hidden');
+    document.getElementById('auth-section').classList.remove('hidden');
+    document.getElementById('conversation-detail').classList.add('hidden');
+    document.getElementById('home-panel').classList.remove('hidden');
+    document.getElementById('conversations-list').innerHTML = '';
+    document.getElementById('videos-list').innerHTML = '<p class="empty-state">No waffles here yet.</p>';
+    document.getElementById('upload-status').textContent = '';
+    document.getElementById('upload-button').disabled = true;
+    document.getElementById('share-invite-button').disabled = true;
+}
+
 async function joinConversation() {
     const inviteCode = document.getElementById('invite-code').value;
     const username = document.getElementById('username').value;

@@ -28,7 +28,16 @@ func setupTest(t *testing.T) (*storage.DB, *auth.Store) {
 	}
 	t.Cleanup(func() { db.Close() })
 
-	return db, auth.NewStore()
+	return db, newSessionStore(t, db)
+}
+
+func newSessionStore(t *testing.T, db *storage.DB) *auth.Store {
+	t.Helper()
+	store, err := auth.NewStore(db.DB)
+	if err != nil {
+		t.Fatalf("create session store: %v", err)
+	}
+	return store
 }
 
 func authenticatedRequest(t *testing.T, sessions *auth.Store, username, method, target string) *http.Request {
@@ -165,5 +174,41 @@ func TestMe_ReturnsCurrentUserAndConversations(t *testing.T) {
 	}
 	if resp.Conversations[0].ID != "conv-1" || resp.Conversations[0].Name != "College Friends" {
 		t.Fatalf("unexpected conversations: %+v", resp.Conversations)
+	}
+}
+
+func TestLogout_InvalidatesSessionCookie(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	token, err := sessions.Create("alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "alice", "POST", "/api/logout")
+	// authenticatedRequest creates a fresh token; overwrite with the known one
+	req.Header.Del("Cookie")
+	req.AddCookie(&http.Cookie{Name: "waffle_session", Value: token})
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.CookieConfig = auth.CookieConfig{Secure: true, MaxAge: 3600}
+	h.Logout(rr, req)
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", rr.Code)
+	}
+
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "waffle_session" {
+		t.Fatalf("expected one waffle_session cookie, got %+v", cookies)
+	}
+	if cookies[0].MaxAge != -1 {
+		t.Fatalf("expected expired cookie, got MaxAge %d", cookies[0].MaxAge)
+	}
+
+	_, ok := sessions.Get(token)
+	if ok {
+		t.Fatal("expected session to be invalidated after logout")
 	}
 }

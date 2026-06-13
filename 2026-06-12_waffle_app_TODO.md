@@ -6,8 +6,8 @@
 - [x] Redesign frontend around mobile conversation cards and feed.
 - [x] Add PWA manifest, service worker, icons, and iOS meta tags.
 - [x] Add `/api/me` and secure cookie config.
-- [ ] Add persistent sessions.
-- [ ] Add logout.
+- [x] Add persistent sessions.
+- [x] Add logout.
 - [x] Add upload progress and transcoding status polling.
 - [x] Improve FFmpeg output for iPhone/Safari.
 - [ ] Add bounded transcoding worker queue.
@@ -23,6 +23,14 @@
 - [ ] Add production service management docs, e.g. systemd/Quadlet.
 
 ## Log
+
+### 2026-06-13
+
+- Replaced in-memory sessions with SQLite-backed persistent sessions using a `sessions` table.
+- Added session expiry checks and a 30-day default cookie lifetime.
+- Added `POST /api/logout` endpoint and frontend log-out button.
+- Bumped service worker cache to v7 after changing `index.html` and `app.js`.
+- Updated README with the logout endpoint.
 
 ### 2026-06-12
 

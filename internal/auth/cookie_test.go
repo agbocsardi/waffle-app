@@ -29,3 +29,24 @@ func TestSetCookieWithConfigAppliesSecurityOptions(t *testing.T) {
 		t.Fatalf("expected MaxAge 3600, got %d", cookie.MaxAge)
 	}
 }
+
+func TestClearCookieExpiresSession(t *testing.T) {
+	rr := httptest.NewRecorder()
+
+	auth.ClearCookieWithConfig(rr, auth.CookieConfig{Secure: true})
+
+	cookies := rr.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("expected 1 cookie, got %d", len(cookies))
+	}
+	cookie := cookies[0]
+	if cookie.Value != "" {
+		t.Fatalf("expected empty cookie value, got %q", cookie.Value)
+	}
+	if cookie.MaxAge != -1 {
+		t.Fatalf("expected MaxAge -1, got %d", cookie.MaxAge)
+	}
+	if !cookie.Secure {
+		t.Fatal("expected Secure cookie")
+	}
+}

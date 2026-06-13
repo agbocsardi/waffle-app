@@ -1,12 +1,44 @@
 package auth_test
 
 import (
+	"database/sql"
+	"os"
 	"testing"
+	"time"
 	"waffle-app/internal/auth"
+	"waffle-app/internal/storage"
 )
 
+func setupSessionTest(t *testing.T) (*sql.DB, func()) {
+	t.Helper()
+
+	f, err := os.CreateTemp("", "waffle_session_test_*.db")
+	if err != nil {
+		t.Fatalf("create temp db: %v", err)
+	}
+	f.Close()
+
+	db, err := storage.New(f.Name())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+
+	cleanup := func() {
+		db.Close()
+		os.Remove(f.Name())
+	}
+
+	return db.DB, cleanup
+}
+
 func TestCreateAndGetSession(t *testing.T) {
-	store := auth.NewStore()
+	db, cleanup := setupSessionTest(t)
+	defer cleanup()
+
+	store, err := auth.NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
 
 	token, err := store.Create("alice")
 	if err != nil {
@@ -16,7 +48,13 @@ func TestCreateAndGetSession(t *testing.T) {
 		t.Fatal("expected non-empty token")
 	}
 
-	session, ok := store.Get(token)
+	// A new store instance backed by the same DB should still find the session.
+	store2, err := auth.NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore second instance: %v", err)
+	}
+
+	session, ok := store2.Get(token)
 	if !ok {
 		t.Fatal("expected session to exist")
 	}
@@ -26,7 +64,13 @@ func TestCreateAndGetSession(t *testing.T) {
 }
 
 func TestGetSession_InvalidToken(t *testing.T) {
-	store := auth.NewStore()
+	db, cleanup := setupSessionTest(t)
+	defer cleanup()
+
+	store, err := auth.NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
 
 	_, ok := store.Get("invalid-token")
 	if ok {
@@ -35,7 +79,13 @@ func TestGetSession_InvalidToken(t *testing.T) {
 }
 
 func TestSessionTokensAreUnique(t *testing.T) {
-	store := auth.NewStore()
+	db, cleanup := setupSessionTest(t)
+	defer cleanup()
+
+	store, err := auth.NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
 
 	token1, err := store.Create("alice")
 	if err != nil {
@@ -48,5 +98,49 @@ func TestSessionTokensAreUnique(t *testing.T) {
 
 	if token1 == token2 {
 		t.Error("tokens should be unique")
+	}
+}
+
+func TestExpiredSessionIsNotReturned(t *testing.T) {
+	db, cleanup := setupSessionTest(t)
+	defer cleanup()
+
+	store, err := auth.NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	token, err := store.CreateWithExpiry("alice", -time.Hour)
+	if err != nil {
+		t.Fatalf("CreateWithExpiry: %v", err)
+	}
+
+	_, ok := store.Get(token)
+	if ok {
+		t.Fatal("expected expired session to be rejected")
+	}
+}
+
+func TestDeleteInvalidatesSession(t *testing.T) {
+	db, cleanup := setupSessionTest(t)
+	defer cleanup()
+
+	store, err := auth.NewStore(db)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	token, err := store.Create("alice")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if err := store.Delete(token); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+
+	_, ok := store.Get(token)
+	if ok {
+		t.Fatal("expected deleted session to be invalid")
 	}
 }
