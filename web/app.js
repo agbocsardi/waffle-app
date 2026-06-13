@@ -100,7 +100,10 @@ async function logout() {
 async function joinConversation() {
     const inviteCode = document.getElementById('invite-code').value;
     const username = document.getElementById('username').value;
-    
+
+    setLoading('join-button', true, 'Join Group');
+    setMessage('auth-message', '');
+
     try {
         const response = await fetch('/api/conversations/join', {
             method: 'POST',
@@ -109,10 +112,9 @@ async function joinConversation() {
             },
             body: JSON.stringify({ invite_code: inviteCode, username: username })
         });
-        
+
         if (response.ok) {
             currentUser = username;
-            setMessage('auth-message', '');
             document.getElementById('auth-section').classList.add('hidden');
             document.getElementById('app-section').classList.remove('hidden');
             loadConversations();
@@ -122,6 +124,8 @@ async function joinConversation() {
     } catch (error) {
         console.error('Error:', error);
         setMessage('auth-message', 'Error joining group');
+    } finally {
+        setLoading('join-button', false);
     }
 }
 
