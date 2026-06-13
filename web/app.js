@@ -245,7 +245,7 @@ function uploadVideo() {
     const uploadButton = document.getElementById('upload-button');
     const uploadStatus = document.getElementById('upload-status');
     const conversationId = selectedConversation && selectedConversation.id;
-    
+
     if (!conversationId) {
         uploadStatus.textContent = 'Please select a group first.';
         return;
@@ -254,13 +254,13 @@ function uploadVideo() {
         uploadStatus.textContent = 'Please select a video file.';
         return;
     }
-    
+
     const formData = new FormData();
     formData.append('file', fileInput.files[0]);
     formData.append('conversation_id', conversationId);
 
     const request = new XMLHttpRequest();
-    uploadButton.disabled = true;
+    setLoading('upload-button', true, 'Upload');
     uploadStatus.textContent = 'Starting upload…';
 
     request.upload.addEventListener('progress', event => {
@@ -273,7 +273,7 @@ function uploadVideo() {
     });
 
     request.addEventListener('load', () => {
-        uploadButton.disabled = false;
+        setLoading('upload-button', false);
         if (request.status >= 200 && request.status < 300) {
             uploadStatus.textContent = 'Upload complete. Processing video…';
             fileInput.value = '';
@@ -285,7 +285,7 @@ function uploadVideo() {
     });
 
     request.addEventListener('error', () => {
-        uploadButton.disabled = false;
+        setLoading('upload-button', false);
         uploadStatus.textContent = 'Upload failed. Please try again.';
     });
 
