@@ -30,6 +30,9 @@ Environment variables:
 - `WAFFLE_SESSION_MAX_AGE` — session cookie lifetime in seconds (default 30 days)
 - `WAFFLE_TRANSCODE_WORKERS` — max concurrent FFmpeg jobs (default `2`)
 - `WAFFLE_TRANSCODE_QUEUE` — max queued transcode jobs (default `10`)
+- `WAFFLE_UPLOAD_RATE_LIMIT` — max uploads per user per window (default `10`)
+- `WAFFLE_UPLOAD_RATE_WINDOW` — rate-limit window in seconds (default `3600`)
+- `WAFFLE_UPLOAD_QUOTA_BYTES` — per-user total storage quota in bytes (default `1073741824`, 1 GB)
 
 ## Testing
 

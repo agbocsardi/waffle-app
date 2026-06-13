@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 	"waffle-app/internal/auth"
 	"waffle-app/internal/config"
 	"waffle-app/internal/conversations"
@@ -48,10 +49,14 @@ func main() {
 	transcodeQueue := videos.NewQueue(cfg.TranscodeWorkers, cfg.TranscodeQueue, db)
 	transcodeQueue.Start()
 
+	// Initialize upload limits
+	rateLimiter := videos.NewRateLimiter(cfg.UploadRateLimit, time.Duration(cfg.UploadRateWindow)*time.Second)
+	quota := videos.NewQuota(db, cfg.UploadQuotaBytes)
+
 	// Initialize handlers
 	convHandler := conversations.NewHandler(db, sessions)
 	convHandler.CookieConfig = cookieConfig
-	videoHandler := videos.NewHandler(db, sessions, transcodeQueue, cfg.VideosDir)
+	videoHandler := videos.NewHandler(db, sessions, transcodeQueue, rateLimiter, quota, cfg.VideosDir)
 
 	// Routes
 	mux := http.NewServeMux()

@@ -149,7 +149,7 @@ func TestCreateAndListVideos(t *testing.T) {
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
 	}
-	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4"); err != nil {
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4", 0); err != nil {
 		t.Fatalf("CreateVideo: %v", err)
 	}
 
@@ -174,7 +174,7 @@ func TestUpdateVideoStatus(t *testing.T) {
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
 	}
-	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4"); err != nil {
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4", 0); err != nil {
 		t.Fatalf("CreateVideo: %v", err)
 	}
 
@@ -197,7 +197,7 @@ func TestGetVideoByID(t *testing.T) {
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
 	}
-	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4"); err != nil {
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4", 0); err != nil {
 		t.Fatalf("CreateVideo: %v", err)
 	}
 

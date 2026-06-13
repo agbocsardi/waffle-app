@@ -74,6 +74,7 @@ func migrate(db *sql.DB) error {
 			uploader        TEXT NOT NULL,
 			filename        TEXT NOT NULL,
 			status          TEXT NOT NULL DEFAULT 'pending',
+			size_bytes      INTEGER NOT NULL DEFAULT 0,
 			uploaded_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
 			FOREIGN KEY (conversation_id) REFERENCES conversations(id)
 		);
@@ -83,6 +84,9 @@ func migrate(db *sql.DB) error {
 
 		CREATE INDEX IF NOT EXISTS idx_videos_conversation_uploaded
 		ON videos(conversation_id, uploaded_at DESC);
+
+		CREATE INDEX IF NOT EXISTS idx_videos_uploader
+		ON videos(uploader);
 
 		CREATE TABLE IF NOT EXISTS sessions (
 			token      TEXT PRIMARY KEY,

@@ -33,14 +33,23 @@ var allowedExtensions = map[string]bool{
 }
 
 type Handler struct {
-	DB        *storage.DB
-	Sessions  *auth.Store
-	Queue     *Queue
-	VideosDir string
+	DB           *storage.DB
+	Sessions     *auth.Store
+	Queue        *Queue
+	RateLimiter  *RateLimiter
+	Quota        *Quota
+	VideosDir    string
 }
 
-func NewHandler(db *storage.DB, sessions *auth.Store, queue *Queue, videosDir string) *Handler {
-	return &Handler{DB: db, Sessions: sessions, Queue: queue, VideosDir: videosDir}
+func NewHandler(db *storage.DB, sessions *auth.Store, queue *Queue, rateLimiter *RateLimiter, quota *Quota, videosDir string) *Handler {
+	return &Handler{
+		DB:          db,
+		Sessions:    sessions,
+		Queue:       queue,
+		RateLimiter: rateLimiter,
+		Quota:       quota,
+		VideosDir:   videosDir,
+	}
 }
 
 // POST /api/upload
@@ -77,6 +86,12 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.RateLimiter != nil && !h.RateLimiter.Allow(session.Username) {
+		slog.Warn("upload rate limit exceeded", "username", session.Username)
+		http.Error(w, "upload rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
+
 	file, header, err := r.FormFile("file")
 	if err != nil {
 		http.Error(w, "file is required", http.StatusBadRequest)
@@ -89,6 +104,20 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("unsupported file extension", "ext", ext, "username", session.Username)
 		http.Error(w, fmt.Sprintf("unsupported file type: %s", ext), http.StatusBadRequest)
 		return
+	}
+
+	if h.Quota != nil {
+		ok, used, err := h.Quota.Check(session.Username, header.Size)
+		if err != nil {
+			slog.Error("failed to check quota", "error", err, "username", session.Username)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if !ok {
+			slog.Warn("upload quota exceeded", "username", session.Username, "used", used, "size", header.Size)
+			http.Error(w, "upload quota exceeded", http.StatusInsufficientStorage)
+			return
+		}
 	}
 
 	videoID, err := generateID()
@@ -117,7 +146,14 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Record in DB as pending before transcoding
-	if err := h.DB.CreateVideo(videoID, conversationID, session.Username, outputPath); err != nil {
+	fileInfo, err := os.Stat(originalPath)
+	if err != nil {
+		slog.Error("failed to stat uploaded file", "error", err, "path", originalPath)
+		os.Remove(originalPath)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if err := h.DB.CreateVideo(videoID, conversationID, session.Username, outputPath, fileInfo.Size()); err != nil {
 		slog.Error("failed to create video record", "error", err)
 		os.Remove(originalPath)
 		http.Error(w, "internal error", http.StatusInternalServerError)

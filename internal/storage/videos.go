@@ -15,15 +15,27 @@ type Video struct {
 	UploadedAt     time.Time
 }
 
-func (db *DB) CreateVideo(id, conversationID, uploader, filename string) error {
+func (db *DB) CreateVideo(id, conversationID, uploader, filename string, sizeBytes int64) error {
 	_, err := db.Exec(
-		`INSERT INTO videos (id, conversation_id, uploader, filename, status) VALUES (?, ?, ?, ?, 'pending')`,
-		id, conversationID, uploader, filename,
+		`INSERT INTO videos (id, conversation_id, uploader, filename, status, size_bytes) VALUES (?, ?, ?, ?, 'pending', ?)`,
+		id, conversationID, uploader, filename, sizeBytes,
 	)
 	if err != nil {
 		return fmt.Errorf("create video: %w", err)
 	}
 	return nil
+}
+
+func (db *DB) GetTotalStorageByUploader(username string) (int64, error) {
+	var total sql.NullInt64
+	err := db.QueryRow(
+		`SELECT COALESCE(SUM(size_bytes), 0) FROM videos WHERE uploader = ?`,
+		username,
+	).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("sum storage by uploader: %w", err)
+	}
+	return total.Int64, nil
 }
 
 func (db *DB) UpdateVideoStatus(id, status string) error {

@@ -10,7 +10,7 @@ import (
 
 func setupQueueTest(t *testing.T) *storage.DB {
 	t.Helper()
-	db, _, _, _ := setupTest(t)
+	db, _, _, _, _, _ := setupTest(t)
 	return db
 }
 

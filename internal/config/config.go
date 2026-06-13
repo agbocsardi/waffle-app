@@ -6,14 +6,17 @@ import (
 )
 
 type Config struct {
-	Addr             string
-	DBPath           string
-	VideosDir        string
-	PublicURL        string
-	SecureCookies    bool
-	SessionMaxAge    int
-	TranscodeWorkers int
-	TranscodeQueue   int
+	Addr               string
+	DBPath             string
+	VideosDir          string
+	PublicURL          string
+	SecureCookies      bool
+	SessionMaxAge      int
+	TranscodeWorkers   int
+	TranscodeQueue     int
+	UploadRateLimit    int
+	UploadRateWindow   int
+	UploadQuotaBytes   int64
 }
 
 func Load() Config {
@@ -26,6 +29,9 @@ func Load() Config {
 		SessionMaxAge:    envInt("WAFFLE_SESSION_MAX_AGE", 30*24*60*60), // 30 days
 		TranscodeWorkers: envInt("WAFFLE_TRANSCODE_WORKERS", 2),
 		TranscodeQueue:   envInt("WAFFLE_TRANSCODE_QUEUE", 10),
+		UploadRateLimit:  envInt("WAFFLE_UPLOAD_RATE_LIMIT", 10),
+		UploadRateWindow: envInt("WAFFLE_UPLOAD_RATE_WINDOW", 3600), // 1 hour
+		UploadQuotaBytes: envInt64("WAFFLE_UPLOAD_QUOTA_BYTES", 1<<30), // 1 GB
 	}
 }
 
@@ -55,6 +61,18 @@ func envInt(name string, fallback int) int {
 		return fallback
 	}
 	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
+
+func envInt64(name string, fallback int64) int64 {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
 	if err != nil {
 		return fallback
 	}

@@ -39,6 +39,9 @@ export WAFFLE_SECURE_COOKIES=true
 export WAFFLE_SESSION_MAX_AGE=2592000
 export WAFFLE_TRANSCODE_WORKERS=2
 export WAFFLE_TRANSCODE_QUEUE=10
+export WAFFLE_UPLOAD_RATE_LIMIT=10
+export WAFFLE_UPLOAD_RATE_WINDOW=3600
+export WAFFLE_UPLOAD_QUOTA_BYTES=1073741824
 ```
 
 Run the app behind Caddy, not directly on the public internet.
@@ -82,6 +85,6 @@ Still recommended before broader use:
 
 - persistent sessions or signed cookies (done)
 - logout (done)
-- rate limits
-- storage quotas
+- rate limits (done)
+- storage quotas (done)
 - bounded FFmpeg worker queue (done)

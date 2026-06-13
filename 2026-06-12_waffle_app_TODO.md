@@ -16,7 +16,9 @@
 - [x] Add Caddy deployment docs.
 - [x] Add Podman pod setup for Caddy-backed local/deployment testing.
 - [x] Add Rodney-based mobile screenshot workflow.
-- [ ] Add backups, rate limits, and quotas before wider sharing.
+- [ ] Add backups.
+- [x] Add rate limits.
+- [x] Add quotas.
 - [ ] Add human-readable invite codes.
 - [ ] Improve record-vs-upload video picker UX.
 - [ ] Add loading/empty/error states across the app.
@@ -26,6 +28,9 @@
 
 ### 2026-06-13
 
+- Added per-user upload rate limiting and storage quotas.
+- Added `size_bytes` to the `videos` table.
+- Added env vars `WAFFLE_UPLOAD_RATE_LIMIT`, `WAFFLE_UPLOAD_RATE_WINDOW`, and `WAFFLE_UPLOAD_QUOTA_BYTES`.
 - Added bounded FFmpeg transcode queue (`internal/videos.Queue`) with configurable worker and buffer sizes.
 - Uploads now submit to the queue and return HTTP 503 when the queue is full.
 - Added env vars `WAFFLE_TRANSCODE_WORKERS` and `WAFFLE_TRANSCODE_QUEUE`.
