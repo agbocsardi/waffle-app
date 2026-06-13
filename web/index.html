@@ -192,6 +192,22 @@
             font-size: 0.9rem;
             font-weight: 700;
         }
+        .invite-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+            margin-top: 8px;
+        }
+        #copy-code-button {
+            font-size: 0.9rem;
+            padding: 8px 12px;
+            min-height: 36px;
+        }
+        .members-list {
+            margin: 0;
+            line-height: 1.5;
+        }
         .video-item {
             padding: 14px;
         }
@@ -203,11 +219,29 @@
             border-radius: 18px;
             background: #000;
         }
+        .video-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 8px;
+        }
         .video-meta {
-            margin: 0 0 8px;
+            margin: 0;
             color: var(--muted);
             font-size: 0.9rem;
             font-weight: 600;
+        }
+        .delete-video-button {
+            padding: 4px 10px;
+            min-height: 28px;
+            background: transparent;
+            color: #c45c4a;
+            font-size: 0.85rem;
+            font-weight: 700;
+        }
+        .delete-video-button:hover {
+            background: #fdf0ee;
         }
         .video-status {
             margin: 0 0 10px;
@@ -262,18 +296,25 @@
     <main>
         <h1 class="app-title">Wednesday Waffle</h1>
         
-        <div id="auth-section" class="section stack">
+        <div id="auth-loading" class="section">
+            <p class="subtle">Loading…</p>
+        </div>
+
+        <div id="auth-section" class="section stack hidden">
             <div>
                 <h2>Join a group</h2>
                 <p class="subtle">Paste an invite code from a friend.</p>
-                <input type="text" id="invite-code" placeholder="Invite Code">
-                <input type="text" id="username" placeholder="Your Name">
+                <input type="text" id="invite-code" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
+                <input type="text" id="username" placeholder="Your Name" autocomplete="name">
                 <button id="join-button" onclick="joinConversation()">Join Group</button>
             </div>
-            
+
+            <hr style="width: 100%; border: 0; border-top: 1px solid var(--line); margin: 0;">
+
             <div>
                 <h2>Start a new group</h2>
                 <p class="subtle">Create the first waffle space and share the invite.</p>
+                <input type="text" id="create-username" placeholder="Your Name" autocomplete="name">
                 <input type="text" id="conversation-name" placeholder="Group Name">
                 <button id="auth-create-button" onclick="createConversation()">Create Group</button>
             </div>
@@ -304,9 +345,17 @@
 
                 <div>
                     <h2 id="selected-conversation-title">Select a group</h2>
-                    <p id="invite-code-display" class="invite-pill"></p>
+                    <div class="invite-actions">
+                        <p id="invite-code-display" class="invite-pill"></p>
+                        <button id="copy-code-button" class="secondary-button" type="button" onclick="copyInviteCode()">Copy Code</button>
+                    </div>
                 </div>
                 <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
+
+                <div class="panel">
+                    <h3>Members</h3>
+                    <p id="members-list" class="subtle"></p>
+                </div>
 
                 <div class="panel">
                     <h3>Upload waffle</h3>

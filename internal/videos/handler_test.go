@@ -433,3 +433,113 @@ func TestStream_PendingVideoNotReady(t *testing.T) {
 		t.Fatalf("expected 409, got %d", rr.Code)
 	}
 }
+
+func TestDelete_RequiresAuthentication(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	req, _ := http.NewRequest("DELETE", "/api/videos/vid-1", nil)
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Delete(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestDelete_RequiresMembership(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "bob", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "DELETE", "/api/videos/vid-1", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Delete(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestDelete_OnlyUploaderCanDelete(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "bob", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "DELETE", "/api/videos/vid-1", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Delete(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestDelete_DeletesVideoFileAndRecord(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+
+	path := filepath.Join(dir, "vid-1.mp4")
+	if err := os.WriteFile(path, []byte("fake video"), 0o644); err != nil {
+		t.Fatalf("write video file: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", path, 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "DELETE", "/api/videos/vid-1", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Delete(rr, req)
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected video file to be deleted")
+	}
+
+	video, err := db.GetVideoByID("vid-1")
+	if err != nil {
+		t.Fatalf("GetVideoByID: %v", err)
+	}
+	if video != nil {
+		t.Fatalf("expected video record to be deleted, got %+v", video)
+	}
+}

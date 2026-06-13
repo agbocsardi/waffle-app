@@ -209,6 +209,41 @@ func (h *Handler) Join(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// GET /api/conversations/{id}/members
+func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	conversationID := r.PathValue("id")
+	if conversationID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return
+	}
+
+	isMember, err := h.DB.IsMember(conversationID, session.Username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	members, err := h.DB.GetMembers(conversationID)
+	if err != nil {
+		slog.Error("failed to load members", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(members)
+}
+
 // POST /api/logout
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	token, ok := auth.FromRequest(r)

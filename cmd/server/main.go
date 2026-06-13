@@ -65,8 +65,10 @@ func main() {
 	mux.HandleFunc("POST /api/logout", convHandler.Logout)
 	mux.HandleFunc("POST /api/conversations", convHandler.Create)
 	mux.HandleFunc("GET /api/conversations", convHandler.List)
+	mux.HandleFunc("GET /api/conversations/{id}/members", convHandler.Members)
 	mux.HandleFunc("POST /api/upload", videoHandler.Upload)
 	mux.HandleFunc("GET /api/videos", videoHandler.List)
+	mux.HandleFunc("DELETE /api/videos/{id}", videoHandler.Delete)
 	mux.HandleFunc("GET /api/videos/{id}/stream", videoHandler.Stream)
 
 	// Serve static files

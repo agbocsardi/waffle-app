@@ -6,19 +6,19 @@ import (
 )
 
 type Config struct {
-	Addr               string
-	DBPath             string
-	VideosDir          string
-	PublicURL          string
-	SecureCookies      bool
-	SessionMaxAge      int
-	TranscodeWorkers   int
-	TranscodeQueue     int
-	UploadRateLimit    int
-	UploadRateWindow   int
-	UploadQuotaBytes   int64
-	BackupDir          string
-	BackupRetention    int
+	Addr             string
+	DBPath           string
+	VideosDir        string
+	PublicURL        string
+	SecureCookies    bool
+	SessionMaxAge    int
+	TranscodeWorkers int
+	TranscodeQueue   int
+	UploadRateLimit  int
+	UploadRateWindow int
+	UploadQuotaBytes int64
+	BackupDir        string
+	BackupRetention  int
 }
 
 func Load() Config {
@@ -32,7 +32,7 @@ func Load() Config {
 		TranscodeWorkers: envInt("WAFFLE_TRANSCODE_WORKERS", 2),
 		TranscodeQueue:   envInt("WAFFLE_TRANSCODE_QUEUE", 10),
 		UploadRateLimit:  envInt("WAFFLE_UPLOAD_RATE_LIMIT", 10),
-		UploadRateWindow: envInt("WAFFLE_UPLOAD_RATE_WINDOW", 3600), // 1 hour
+		UploadRateWindow: envInt("WAFFLE_UPLOAD_RATE_WINDOW", 3600),    // 1 hour
 		UploadQuotaBytes: envInt64("WAFFLE_UPLOAD_QUOTA_BYTES", 1<<30), // 1 GB
 		BackupDir:        envString("WAFFLE_BACKUP_DIR", ""),
 		BackupRetention:  envInt("WAFFLE_BACKUP_RETENTION", 7),

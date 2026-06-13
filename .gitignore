@@ -4,6 +4,9 @@
 /videos/
 /.waffle-data/
 
+# Generated test fixtures
+/fixtures/out/
+
 # Local browser automation state
 /.rodney/
 

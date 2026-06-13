@@ -88,3 +88,11 @@ func (db *DB) GetVideosByConversation(conversationID string) ([]Video, error) {
 	}
 	return videos, nil
 }
+
+func (db *DB) DeleteVideo(id string) error {
+	_, err := db.Exec(`DELETE FROM videos WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("delete video: %w", err)
+	}
+	return nil
+}

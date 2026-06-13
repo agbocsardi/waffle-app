@@ -122,6 +122,29 @@ Upload is accepted immediately (HTTP 202). Transcoding to 720p MP4 happens in th
 
 ---
 
+### List conversation members
+
+```bash
+GET /api/conversations/<id>/members
+```
+
+Response:
+```json
+["alice", "bob"]
+```
+
+---
+
+### Delete a video
+
+```bash
+DELETE /api/videos/<id>
+```
+
+Only the uploader can delete their own video.
+
+---
+
 ### List videos in a conversation
 
 ```bash

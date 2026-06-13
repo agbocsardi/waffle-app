@@ -3,16 +3,35 @@ let selectedConversation = null;
 
 document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
-    prefillInviteCode();
     bindFilePickerLabel();
     restoreSession();
 });
 
+function getInviteCodeFromURL() {
+    return new URLSearchParams(window.location.search).get('invite');
+}
+
 function prefillInviteCode() {
-    const inviteCode = new URLSearchParams(window.location.search).get('invite');
-    if (inviteCode) {
-        document.getElementById('invite-code').value = inviteCode;
+    const inviteCode = getInviteCodeFromURL();
+    if (!inviteCode) {
+        return;
     }
+    const input = document.getElementById('invite-code');
+    input.value = inviteCode;
+    const usernameInput = document.getElementById('username');
+    if (usernameInput) {
+        usernameInput.focus();
+    }
+}
+
+function showAuth() {
+    document.getElementById('auth-loading').classList.add('hidden');
+    document.getElementById('auth-section').classList.remove('hidden');
+    prefillInviteCode();
+}
+
+function normalize(value) {
+    return (value || '').trim();
 }
 
 function registerServiceWorker() {
@@ -81,16 +100,48 @@ async function restoreSession() {
     try {
         const response = await fetch('/api/me');
         if (!response.ok) {
+            showAuth();
             return;
         }
 
         const data = await response.json();
         currentUser = data.username;
+        document.getElementById('auth-loading').classList.add('hidden');
         document.getElementById('auth-section').classList.add('hidden');
         document.getElementById('app-section').classList.remove('hidden');
         renderConversations(data.conversations || []);
+        handlePendingInvite();
     } catch (error) {
         console.error('Error restoring session:', error);
+        showAuth();
+    }
+}
+
+async function handlePendingInvite() {
+    const inviteCode = getInviteCodeFromURL();
+    if (!inviteCode || !currentUser) {
+        return;
+    }
+
+    try {
+        const response = await fetch('/api/conversations/join', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ invite_code: inviteCode, username: currentUser })
+        });
+
+        if (response.ok) {
+            setMessage('app-message', `Joined group with invite ${inviteCode}.`);
+            loadConversations();
+        } else if (response.status === 401) {
+            setMessage('app-message', 'That invite code is invalid.');
+        } else {
+            const text = await response.text();
+            setMessage('app-message', text || 'Could not join group.');
+        }
+    } catch (error) {
+        console.error('Error joining from invite link:', error);
+        setMessage('app-message', 'Error joining group.');
     }
 }
 
@@ -104,7 +155,6 @@ async function logout() {
     currentUser = null;
     selectedConversation = null;
     document.getElementById('app-section').classList.add('hidden');
-    document.getElementById('auth-section').classList.remove('hidden');
     document.getElementById('conversation-detail').classList.add('hidden');
     document.getElementById('home-panel').classList.remove('hidden');
     document.getElementById('conversations-list').innerHTML = '';
@@ -112,11 +162,19 @@ async function logout() {
     document.getElementById('upload-status').textContent = '';
     document.getElementById('upload-button').disabled = true;
     document.getElementById('share-invite-button').disabled = true;
+    document.getElementById('create-username').value = '';
+    document.getElementById('conversation-name').value = '';
+    showAuth();
 }
 
 async function joinConversation() {
-    const inviteCode = document.getElementById('invite-code').value;
-    const username = document.getElementById('username').value;
+    const inviteCode = normalize(document.getElementById('invite-code').value);
+    const username = normalize(document.getElementById('username').value);
+
+    if (!inviteCode || !username) {
+        setMessage('auth-message', 'Please enter an invite code and your name.');
+        return;
+    }
 
     setLoading('join-button', true, 'Join Group');
     setMessage('auth-message', '');
@@ -147,14 +205,14 @@ async function joinConversation() {
 }
 
 async function createConversation() {
-    const name = document.getElementById('conversation-name').value;
-    const username = document.getElementById('username').value;
+    const name = normalize(document.getElementById('conversation-name').value);
+    const username = normalize(document.getElementById('create-username').value);
     await createConversationWithName(name, username, 'auth-create-button');
 }
 
 async function createConversationFromApp() {
     const nameInput = document.getElementById('app-conversation-name');
-    await createConversationWithName(nameInput.value, currentUser, 'app-create-button');
+    await createConversationWithName(normalize(nameInput.value), currentUser, 'app-create-button');
     nameInput.value = '';
 }
 
@@ -162,6 +220,13 @@ async function createConversationWithName(name, username, buttonId) {
     setLoading(buttonId, true, 'Create Group');
     const messageId = currentUser ? 'app-message' : 'auth-message';
     setMessage(messageId, '');
+
+    username = normalize(username);
+    if (!name || !username) {
+        setMessage(messageId, 'Please enter a group name and your name.');
+        setLoading(buttonId, false);
+        return;
+    }
 
     try {
         const response = await fetch('/api/conversations', {
@@ -239,6 +304,7 @@ function timeAgo(date) {
         { label: 'd', seconds: 86400 },
         { label: 'h', seconds: 3600 },
         { label: 'm', seconds: 60 },
+        { label: 's', seconds: 1 },
     ];
     for (const interval of intervals) {
         const count = Math.floor(seconds / interval.seconds);
@@ -276,12 +342,64 @@ function selectConversation(conversation) {
     document.getElementById('upload-button').disabled = true;
     document.getElementById('share-invite-button').disabled = false;
     document.getElementById('upload-status').textContent = '';
+    loadMembers(conversation.id);
 
     document.querySelectorAll('.conversation-card').forEach(card => {
         card.classList.toggle('active', card.dataset.conversationId === conversation.id);
     });
 
     loadVideos(conversation.id);
+}
+
+async function loadMembers(conversationId) {
+    const list = document.getElementById('members-list');
+    try {
+        const response = await fetch(`/api/conversations/${conversationId}/members`);
+        if (!response.ok) {
+            list.textContent = '';
+            return;
+        }
+        const members = await response.json();
+        list.textContent = members.join(', ');
+    } catch (error) {
+        console.error('Error loading members:', error);
+        list.textContent = '';
+    }
+}
+
+async function copyInviteCode() {
+    if (!selectedConversation) {
+        return;
+    }
+    const code = selectedConversation.invite_code;
+    try {
+        await navigator.clipboard.writeText(code);
+        setMessage('upload-status', 'Invite code copied.');
+    } catch (error) {
+        console.error('Copy failed:', error);
+        window.prompt('Copy this invite code:', code);
+    }
+}
+
+async function deleteVideo(videoId) {
+    if (!confirm('Delete this waffle?')) {
+        return;
+    }
+    try {
+        const response = await fetch(`/api/videos/${videoId}`, { method: 'DELETE' });
+        if (response.ok) {
+            setMessage('upload-status', 'Waffle deleted.');
+            if (selectedConversation) {
+                loadVideos(selectedConversation.id);
+            }
+        } else {
+            const text = await response.text();
+            setMessage('upload-status', text || 'Could not delete waffle.');
+        }
+    } catch (error) {
+        console.error('Error deleting video:', error);
+        setMessage('upload-status', 'Error deleting waffle.');
+    }
 }
 
 function uploadVideo() {
@@ -380,11 +498,25 @@ async function loadVideos(conversationId) {
                 const div = document.createElement('div');
                 div.className = 'video-item';
 
+                const header = document.createElement('div');
+                header.className = 'video-header';
+
                 const meta = document.createElement('p');
                 meta.className = 'video-meta';
                 const when = timeAgo(new Date(video.uploaded_at));
                 meta.textContent = `${video.uploader} · ${when}`;
-                div.appendChild(meta);
+                header.appendChild(meta);
+
+                if (video.uploader === currentUser) {
+                    const deleteButton = document.createElement('button');
+                    deleteButton.type = 'button';
+                    deleteButton.className = 'delete-video-button';
+                    deleteButton.textContent = 'Delete';
+                    deleteButton.onclick = () => deleteVideo(video.id);
+                    header.appendChild(deleteButton);
+                }
+
+                div.appendChild(header);
 
                 if (video.status === 'pending' || video.status === 'processing') {
                     hasProcessingVideos = true;

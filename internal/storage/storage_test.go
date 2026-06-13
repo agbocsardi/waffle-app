@@ -240,3 +240,75 @@ func TestGetVideosEmpty(t *testing.T) {
 		t.Errorf("expected 0 videos, got %d", len(videos))
 	}
 }
+
+func TestGetMembers(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+
+	members, err := db.GetMembers("conv-1")
+	if err != nil {
+		t.Fatalf("GetMembers: %v", err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("expected 2 members, got %d", len(members))
+	}
+	if members[0] != "alice" || members[1] != "bob" {
+		t.Errorf("expected [alice bob], got %v", members)
+	}
+}
+
+func TestGetMembersEmpty(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+
+	members, err := db.GetMembers("conv-1")
+	if err != nil {
+		t.Fatalf("GetMembers: %v", err)
+	}
+	if len(members) != 0 {
+		t.Errorf("expected 0 members, got %d", len(members))
+	}
+}
+
+func TestDeleteVideo(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4", 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	if err := db.DeleteVideo("vid-1"); err != nil {
+		t.Fatalf("DeleteVideo: %v", err)
+	}
+
+	video, err := db.GetVideoByID("vid-1")
+	if err != nil {
+		t.Fatalf("GetVideoByID after delete: %v", err)
+	}
+	if video != nil {
+		t.Errorf("expected video to be deleted, got %+v", video)
+	}
+}
+
+func TestDeleteVideo_NotFound(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.DeleteVideo("missing"); err != nil {
+		t.Fatalf("DeleteVideo missing: %v", err)
+	}
+}

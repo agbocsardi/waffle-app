@@ -86,3 +86,24 @@ func (db *DB) AddMember(conversationID, username string) error {
 	}
 	return nil
 }
+
+func (db *DB) GetMembers(conversationID string) ([]string, error) {
+	rows, err := db.Query(
+		`SELECT username FROM members WHERE conversation_id = ? ORDER BY username`,
+		conversationID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("get members: %w", err)
+	}
+	defer rows.Close()
+
+	var members []string
+	for rows.Next() {
+		var username string
+		if err := rows.Scan(&username); err != nil {
+			return nil, fmt.Errorf("scan member: %w", err)
+		}
+		members = append(members, username)
+	}
+	return members, nil
+}

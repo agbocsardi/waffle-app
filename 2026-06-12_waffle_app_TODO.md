@@ -54,6 +54,16 @@
 - Stored the word list in `internal/invitecodes/words.txt` so it ships with the repo.
 - Updated README and SPECS invite code examples.
 - Marked human-readable invite codes complete.
+- Added `fixtures/generate.sh` for dummy test videos and ignored generated `fixtures/out/`.
+- Polished auth screen: separate username field for creating groups, invite-code format hint, divider, input trimming, and inline validation.
+- Added loading state during session restore to avoid auth-screen flash.
+- Invite links (`?invite=code`) now work for logged-in users too.
+- Added `GET /api/conversations/{id}/members` and member list in the detail view.
+- Added `DELETE /api/videos/{id}` so uploaders can delete their own waffles.
+- Added a "Copy Code" button next to the invite code.
+- Added "Delete" buttons on videos uploaded by the current user.
+- Improved `timeAgo` to show seconds.
+- Bumped service worker cache to v9.
 
 ### 2026-06-12
 

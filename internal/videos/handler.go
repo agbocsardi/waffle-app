@@ -33,12 +33,12 @@ var allowedExtensions = map[string]bool{
 }
 
 type Handler struct {
-	DB           *storage.DB
-	Sessions     *auth.Store
-	Queue        *Queue
-	RateLimiter  *RateLimiter
-	Quota        *Quota
-	VideosDir    string
+	DB          *storage.DB
+	Sessions    *auth.Store
+	Queue       *Queue
+	RateLimiter *RateLimiter
+	Quota       *Quota
+	VideosDir   string
 }
 
 func NewHandler(db *storage.DB, sessions *auth.Store, queue *Queue, rateLimiter *RateLimiter, quota *Quota, videosDir string) *Handler {
@@ -236,6 +236,62 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(result)
+}
+
+// DELETE /api/videos/{id}
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	videoID := r.PathValue("id")
+	if videoID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return
+	}
+
+	video, err := h.DB.GetVideoByID(videoID)
+	if err != nil {
+		slog.Error("failed to get video", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if video == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	isMember, err := h.DB.IsMember(video.ConversationID, session.Username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if video.Uploader != session.Username {
+		http.Error(w, "only the uploader can delete this video", http.StatusForbidden)
+		return
+	}
+
+	if err := os.Remove(video.Filename); err != nil && !os.IsNotExist(err) {
+		slog.Error("failed to delete video file", "error", err, "path", video.Filename)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	if err := h.DB.DeleteVideo(videoID); err != nil {
+		slog.Error("failed to delete video record", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("video deleted", "video_id", videoID, "username", session.Username)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // GET /api/videos/{id}/stream

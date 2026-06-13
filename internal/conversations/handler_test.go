@@ -212,3 +212,72 @@ func TestLogout_InvalidatesSessionCookie(t *testing.T) {
 		t.Fatal("expected session to be invalidated after logout")
 	}
 }
+
+func TestMembers_RequiresAuthentication(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	req, _ := http.NewRequest("GET", "/api/conversations/conv-1/members", nil)
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Members(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestMembers_RequiresMembership(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "alice", "GET", "/api/conversations/conv-1/members")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Members(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestMembers_ReturnsMembers(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "alice", "GET", "/api/conversations/conv-1/members")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Members(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var members []string
+	if err := json.NewDecoder(rr.Body).Decode(&members); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(members) != 2 || members[0] != "alice" || members[1] != "bob" {
+		t.Fatalf("unexpected members: %v", members)
+	}
+}
