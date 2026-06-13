@@ -265,7 +265,7 @@
             <section id="home-panel" class="section stack">
                 <div class="detail-header">
                     <h2>Your groups</h2>
-                    <button class="secondary-button" type="button" onclick="logout()">Log out</button>
+                    <button class="logout-button" type="button" onclick="logout()">Log out</button>
                 </div>
                 <p class="subtle">Pick a group to watch or upload waffles.</p>
                 <div id="conversations-list" class="conversation-list"></div>
@@ -273,7 +273,7 @@
                 <div class="panel">
                     <h3>Create new group</h3>
                     <input type="text" id="app-conversation-name" placeholder="Group Name">
-                    <button onclick="createConversationFromApp()">Create Group</button>
+                    <button id="app-create-button" onclick="createConversationFromApp()">Create Group</button>
                     <p id="app-message" class="status-message" role="status"></p>
                 </div>
             </section>
