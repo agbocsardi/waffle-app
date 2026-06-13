@@ -193,6 +193,11 @@ function renderConversations(conversations) {
     const conversationsList = document.getElementById('conversations-list');
     conversationsList.innerHTML = '';
 
+    if (conversations.length === 0) {
+        conversationsList.innerHTML = '<p class="empty-state">No groups yet. Create one or join with an invite code.</p>';
+        return;
+    }
+
     conversations.forEach(conv => {
         const button = document.createElement('button');
         button.type = 'button';
@@ -207,7 +212,6 @@ function renderConversations(conversations) {
         button.onclick = () => selectConversation(conv);
         conversationsList.appendChild(button);
     });
-
 }
 
 function showHome() {
