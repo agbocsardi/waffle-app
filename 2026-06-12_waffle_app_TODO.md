@@ -20,14 +20,17 @@
 - [x] Add rate limits.
 - [x] Add quotas.
 - [ ] Add human-readable invite codes.
-- [ ] Improve record-vs-upload video picker UX.
-- [ ] Add loading/empty/error states across the app.
+- [x] Improve record-vs-upload video picker UX.
+- [x] Add loading/empty/error states across the app.
 - [ ] Add production service management docs, e.g. systemd/Quadlet.
 
 ## Log
 
 ### 2026-06-13
 
+- Polished mobile frontend: subtle logout link, button loading states, friendlier empty states.
+- Replaced single file picker with "Record" and "Choose" buttons (uses `capture="environment"`).
+- Cleaner video cards with relative time and processing indicator.
 - Added per-user upload rate limiting and storage quotas.
 - Added `size_bytes` to the `videos` table.
 - Added env vars `WAFFLE_UPLOAD_RATE_LIMIT`, `WAFFLE_UPLOAD_RATE_WINDOW`, and `WAFFLE_UPLOAD_QUOTA_BYTES`.
