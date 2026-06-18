@@ -22,6 +22,26 @@ async function refresh() {
     }
 }
 
+// refreshFromButton drives the same reload from a tapped button, spinning the
+// button's icon while it runs so there's clear touch feedback.
+async function refreshFromButton(button) {
+    if (!button || button.disabled) {
+        return;
+    }
+    button.disabled = true;
+    button.classList.add('refreshing');
+    try {
+        await refresh();
+        // Small minimum so the spinner doesn't flash on fast networks.
+        await new Promise(resolve => setTimeout(resolve, 200));
+    } catch (error) {
+        console.error('Refresh failed:', error);
+    } finally {
+        button.classList.remove('refreshing');
+        button.disabled = false;
+    }
+}
+
 function initPullToRefresh() {
     if (!('ontouchstart' in window)) {
         return;

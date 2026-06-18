@@ -106,6 +106,31 @@
         .logout-button:hover {
             color: var(--text);
         }
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 4px;
+        }
+        .refresh-button {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 12px;
+            background: transparent;
+            color: var(--muted);
+            font-size: 0.95rem;
+            font-weight: 600;
+        }
+        .refresh-button:hover {
+            color: var(--text);
+        }
+        .refresh-button .refresh-icon {
+            width: 16px;
+            height: 16px;
+        }
+        .refresh-button.refreshing .refresh-icon {
+            animation: ptr-spin 0.8s linear infinite;
+        }
         input,
         select,
         textarea {
@@ -397,7 +422,13 @@
             <section id="home-panel" class="section stack">
                 <div class="detail-header">
                     <h2>Your groups</h2>
-                    <button class="logout-button" type="button" onclick="logout()">Log out</button>
+                    <div class="header-actions">
+                        <button class="refresh-button" type="button" onclick="refreshFromButton(this)" aria-label="Refresh groups">
+                            <svg class="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v5h-5"></path></svg>
+                            Refresh
+                        </button>
+                        <button class="logout-button" type="button" onclick="logout()">Log out</button>
+                    </div>
                 </div>
                 <p class="subtle">Pick a group to watch or upload waffles.</p>
                 <div id="conversations-list" class="conversation-list"></div>
@@ -413,6 +444,10 @@
             <section id="conversation-detail" class="section stack hidden">
                 <div class="detail-header">
                     <button class="secondary-button" type="button" onclick="showHome()">← Groups</button>
+                    <button class="refresh-button" type="button" onclick="refreshFromButton(this)" aria-label="Refresh waffles">
+                        <svg class="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v5h-5"></path></svg>
+                        Refresh
+                    </button>
                 </div>
 
                 <div>
