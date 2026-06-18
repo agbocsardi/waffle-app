@@ -11,6 +11,7 @@ Picked up from the polish pass on 2026-06-13. Current state: backups, human-read
 2. **Manual refresh + pull-to-refresh**
    - Add a refresh button on the conversation detail.
    - Consider pull-to-refresh for the home list and detail feed.
+   - [x] pull-to-refresh DONE (2026-06-18); refresh button still TBD.
 
 3. **"New" indicators for unwatched videos**
    - Track last-seen timestamp per user/conversation.

@@ -5,9 +5,115 @@ let selectedConversation = null;
 // 3s auto-refresh during transcoding doesn't wipe the dots mid-session.
 let currentFeedSeenAt = null;
 
+// ---- Pull-to-refresh ----
+const PULL_THRESHOLD = 70;
+
+// refresh() reloads whichever view is on screen. Shared by pull-to-refresh.
+async function refresh() {
+    const detail = document.getElementById('conversation-detail');
+    const detailOpen = detail && !detail.classList.contains('hidden');
+    if (detailOpen && selectedConversation) {
+        await Promise.all([
+            loadVideos(selectedConversation.id),
+            loadMembers(selectedConversation.id),
+        ]);
+    } else {
+        await loadConversations();
+    }
+}
+
+function initPullToRefresh() {
+    if (!('ontouchstart' in window)) {
+        return;
+    }
+    const indicator = document.getElementById('pull-indicator');
+    const main = document.querySelector('main');
+    if (!indicator || !main) {
+        return;
+    }
+
+    let startY = 0;
+    let distance = 0;
+    let pulling = false;
+
+    const appVisible = () => !document.getElementById('app-section').classList.contains('hidden');
+    const clearPull = () => {
+        main.style.transition = 'transform 0.2s ease';
+        main.style.transform = '';
+        indicator.classList.remove('visible', 'ready');
+        setTimeout(() => {
+            main.style.transition = '';
+            indicator.style.transform = '';
+        }, 220);
+    };
+
+    window.addEventListener('touchstart', (e) => {
+        if (!appVisible() || window.scrollY > 0) {
+            pulling = false;
+            return;
+        }
+        pulling = true;
+        startY = e.touches[0].screenY;
+        distance = 0;
+        main.style.transition = 'none';
+    }, { passive: true });
+
+    window.addEventListener('touchmove', (e) => {
+        if (!pulling) {
+            return;
+        }
+        distance = e.touches[0].screenY - startY;
+        if (distance <= 0) {
+            distance = 0;
+            main.style.transform = '';
+            indicator.classList.remove('visible', 'ready');
+            return;
+        }
+        // Dampen so the pull feels weighty, like a native rubber-band.
+        main.style.transform = `translateY(${distance * 0.5}px)`;
+        indicator.classList.add('visible');
+        indicator.style.transform = `rotate(${Math.min(distance / PULL_THRESHOLD, 1) * 270}deg)`;
+        indicator.classList.toggle('ready', distance >= PULL_THRESHOLD);
+    }, { passive: true });
+
+    const finish = async () => {
+        if (!pulling) {
+            return;
+        }
+        pulling = false;
+        if (distance < PULL_THRESHOLD) {
+            clearPull();
+            return;
+        }
+        // Hold a gap and spin while we reload.
+        main.style.transition = 'transform 0.2s ease';
+        main.style.transform = 'translateY(56px)';
+        indicator.classList.add('refreshing');
+        indicator.classList.remove('ready');
+        try {
+            await refresh();
+            // Small minimum display so the spinner doesn't flash on fast networks.
+            await new Promise(resolve => setTimeout(resolve, 300));
+        } catch (error) {
+            console.error('Pull-to-refresh failed:', error);
+        } finally {
+            indicator.classList.remove('refreshing', 'visible');
+            main.style.transform = '';
+            setTimeout(() => {
+                main.style.transition = '';
+                indicator.style.transform = '';
+            }, 220);
+        }
+    };
+
+    window.addEventListener('touchend', finish);
+    window.addEventListener('touchcancel', finish);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
     bindFilePickerLabel();
+    initPullToRefresh();
     restoreSession();
 });
 
