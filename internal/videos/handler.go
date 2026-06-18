@@ -247,31 +247,8 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	videoID := r.PathValue("id")
-	if videoID == "" {
-		http.Error(w, "'id' is required", http.StatusBadRequest)
-		return
-	}
-
-	video, err := h.DB.GetVideoByID(videoID)
-	if err != nil {
-		slog.Error("failed to get video", "error", err, "video_id", videoID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if video == nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	isMember, err := h.DB.IsMember(video.ConversationID, session.Username)
-	if err != nil {
-		slog.Error("failed to check membership", "error", err, "video_id", videoID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if !isMember {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	video, ok := h.loadVideoForMember(w, r, session.Username)
+	if !ok {
 		return
 	}
 
@@ -292,13 +269,13 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := h.DB.DeleteVideo(videoID); err != nil {
-		slog.Error("failed to delete video record", "error", err, "video_id", videoID)
+	if err := h.DB.DeleteVideo(video.ID); err != nil {
+		slog.Error("failed to delete video record", "error", err, "video_id", video.ID)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
-	slog.Info("video deleted", "video_id", videoID, "username", session.Username)
+	slog.Info("video deleted", "video_id", video.ID, "username", session.Username)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -309,31 +286,8 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	videoID := r.PathValue("id")
-	if videoID == "" {
-		http.Error(w, "'id' is required", http.StatusBadRequest)
-		return
-	}
-
-	video, err := h.DB.GetVideoByID(videoID)
-	if err != nil {
-		slog.Error("failed to get video", "error", err, "video_id", videoID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if video == nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	isMember, err := h.DB.IsMember(video.ConversationID, session.Username)
-	if err != nil {
-		slog.Error("failed to check membership", "error", err, "video_id", videoID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if !isMember {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	video, ok := h.loadVideoForMember(w, r, session.Username)
+	if !ok {
 		return
 	}
 
@@ -353,31 +307,8 @@ func (h *Handler) Poster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	videoID := r.PathValue("id")
-	if videoID == "" {
-		http.Error(w, "'id' is required", http.StatusBadRequest)
-		return
-	}
-
-	video, err := h.DB.GetVideoByID(videoID)
-	if err != nil {
-		slog.Error("failed to get video", "error", err, "video_id", videoID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if video == nil {
-		http.NotFound(w, r)
-		return
-	}
-
-	isMember, err := h.DB.IsMember(video.ConversationID, session.Username)
-	if err != nil {
-		slog.Error("failed to check membership", "error", err, "video_id", videoID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if !isMember {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	video, ok := h.loadVideoForMember(w, r, session.Username)
+	if !ok {
 		return
 	}
 
@@ -388,7 +319,7 @@ func (h *Handler) Poster(w http.ResponseWriter, r *http.Request) {
 
 	posterPath := posterPathFor(video.Filename)
 	if _, err := os.Stat(posterPath); err != nil {
-		slog.Debug("poster not available", "video_id", videoID, "error", err)
+		slog.Debug("poster not available", "video_id", video.ID, "error", err)
 		http.NotFound(w, r)
 		return
 	}
@@ -521,6 +452,37 @@ func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request) (*auth.
 		return nil, false
 	}
 	return session, true
+}
+
+// loadVideoForMember resolves the path video id, ensures it exists, and that
+// the user is a member of its conversation.
+func (h *Handler) loadVideoForMember(w http.ResponseWriter, r *http.Request, username string) (*storage.Video, bool) {
+	videoID := r.PathValue("id")
+	if videoID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return nil, false
+	}
+	video, err := h.DB.GetVideoByID(videoID)
+	if err != nil {
+		slog.Error("failed to get video", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return nil, false
+	}
+	if video == nil {
+		http.NotFound(w, r)
+		return nil, false
+	}
+	isMember, err := h.DB.IsMember(video.ConversationID, username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return nil, false
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return nil, false
+	}
+	return video, true
 }
 
 func saveFile(src io.Reader, destPath string) error {

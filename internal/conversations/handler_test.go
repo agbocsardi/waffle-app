@@ -329,8 +329,12 @@ func TestSeen_MarksLastSeen(t *testing.T) {
 		t.Fatalf("AddMember alice: %v", err)
 	}
 
-	if _, seen, err := db.GetLastSeen("conv-1", "alice"); err != nil || seen {
-		t.Fatalf("expected alice unseen before mark: seen=%v err=%v", seen, err)
+	times, err := db.GetSeenTimes("alice")
+	if err != nil {
+		t.Fatalf("GetSeenTimes: %v", err)
+	}
+	if _, ok := times["conv-1"]; ok {
+		t.Fatal("expected alice unseen before mark")
 	}
 
 	before := time.Now().Add(-1 * time.Second)
@@ -345,10 +349,11 @@ func TestSeen_MarksLastSeen(t *testing.T) {
 		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
 	}
 
-	at, seen, err := db.GetLastSeen("conv-1", "alice")
+	times, err = db.GetSeenTimes("alice")
 	if err != nil {
-		t.Fatalf("GetLastSeen: %v", err)
+		t.Fatalf("GetSeenTimes: %v", err)
 	}
+	at, seen := times["conv-1"]
 	if !seen {
 		t.Fatal("expected alice seen=true after mark")
 	}

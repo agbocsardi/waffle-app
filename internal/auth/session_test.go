@@ -105,18 +105,18 @@ func TestExpiredSessionIsNotReturned(t *testing.T) {
 	db, cleanup := setupSessionTest(t)
 	defer cleanup()
 
+	_, err := db.Exec(`INSERT INTO sessions (token, username, expires_at) VALUES (?, ?, ?)`,
+		"expired-token", "alice", time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("insert expired session: %v", err)
+	}
+
 	store, err := auth.NewStore(db)
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
 
-	token, err := store.CreateWithExpiry("alice", -time.Hour)
-	if err != nil {
-		t.Fatalf("CreateWithExpiry: %v", err)
-	}
-
-	_, ok := store.Get(token)
-	if ok {
+	if _, ok := store.Get("expired-token"); ok {
 		t.Fatal("expected expired session to be rejected")
 	}
 }

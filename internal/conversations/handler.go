@@ -62,7 +62,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inviteCode, err := generateInviteCode()
+	inviteCode, err := invitecodes.Generate()
 	if err != nil {
 		slog.Error("failed to generate invite code", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -89,7 +89,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		auth.SetCookieWithConfig(w, token, h.CookieConfig)
+		auth.SetCookie(w, token, h.CookieConfig)
 	}
 
 	slog.Info("conversation created", "id", id, "name", body.Name, "creator", username)
@@ -150,19 +150,15 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conversations, err := h.DB.GetConversationsByUsername(session.Username)
-	if err != nil {
-		slog.Error("failed to list conversations", "error", err, "username", session.Username)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	feed, ok := h.conversationListFor(w, session.Username)
+	if !ok {
 		return
 	}
 
-	slog.Debug("listed conversations", "username", session.Username, "count", len(conversations))
-
-	newCounts, seen := h.conversationFeed(session.Username)
+	slog.Debug("listed conversations", "username", session.Username, "count", len(feed))
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(buildConversationResponse(conversations, newCounts, seen))
+	json.NewEncoder(w).Encode(feed)
 }
 
 // GET /api/me
@@ -173,14 +169,10 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conversations, err := h.DB.GetConversationsByUsername(session.Username)
-	if err != nil {
-		slog.Error("failed to load current user", "error", err, "username", session.Username)
-		http.Error(w, "internal error", http.StatusInternalServerError)
+	feed, ok := h.conversationListFor(w, session.Username)
+	if !ok {
 		return
 	}
-
-	newCounts, seen := h.conversationFeed(session.Username)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
@@ -188,8 +180,21 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		Conversations []conversationResponse `json:"conversations"`
 	}{
 		Username:      session.Username,
-		Conversations: buildConversationResponse(conversations, newCounts, seen),
+		Conversations: feed,
 	})
+}
+
+// conversationListFor returns the user's conversations enriched with new-counts
+// and last-seen times, writing an HTTP error on failure.
+func (h *Handler) conversationListFor(w http.ResponseWriter, username string) ([]conversationResponse, bool) {
+	conversations, err := h.DB.GetConversationsByUsername(username)
+	if err != nil {
+		slog.Error("failed to list conversations", "error", err, "username", username)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return nil, false
+	}
+	newCounts, seen := h.conversationFeed(username)
+	return buildConversationResponse(conversations, newCounts, seen), true
 }
 
 // POST /api/conversations/join
@@ -229,7 +234,7 @@ func (h *Handler) Join(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	auth.SetCookieWithConfig(w, token, h.CookieConfig)
+	auth.SetCookie(w, token, h.CookieConfig)
 	slog.Info("user joined conversation", "username", body.Username, "conversation_id", conversation.ID)
 
 	w.Header().Set("Content-Type", "application/json")
@@ -246,20 +251,8 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conversationID := r.PathValue("id")
-	if conversationID == "" {
-		http.Error(w, "'id' is required", http.StatusBadRequest)
-		return
-	}
-
-	isMember, err := h.DB.IsMember(conversationID, session.Username)
-	if err != nil {
-		slog.Error("failed to check membership", "error", err, "conversation_id", conversationID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if !isMember {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	conversationID, ok := h.requireMember(w, r, session.Username)
+	if !ok {
 		return
 	}
 
@@ -282,20 +275,8 @@ func (h *Handler) Seen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conversationID := r.PathValue("id")
-	if conversationID == "" {
-		http.Error(w, "'id' is required", http.StatusBadRequest)
-		return
-	}
-
-	isMember, err := h.DB.IsMember(conversationID, session.Username)
-	if err != nil {
-		slog.Error("failed to check membership", "error", err, "conversation_id", conversationID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	if !isMember {
-		http.Error(w, "forbidden", http.StatusForbidden)
+	conversationID, ok := h.requireMember(w, r, session.Username)
+	if !ok {
 		return
 	}
 
@@ -316,7 +297,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 			slog.Error("failed to delete session", "error", err)
 		}
 	}
-	auth.ClearCookieWithConfig(w, h.CookieConfig)
+	auth.ClearCookie(w, h.CookieConfig)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -329,6 +310,26 @@ func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request) (*auth.
 	return session, true
 }
 
+// requireMember validates the path conversation id and that the user belongs to it.
+func (h *Handler) requireMember(w http.ResponseWriter, r *http.Request, username string) (string, bool) {
+	conversationID := r.PathValue("id")
+	if conversationID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return "", false
+	}
+	isMember, err := h.DB.IsMember(conversationID, username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return "", false
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return "", false
+	}
+	return conversationID, true
+}
+
 func (h *Handler) sessionFromRequest(r *http.Request) (*auth.Session, bool) {
 	token, ok := auth.FromRequest(r)
 	if !ok {
@@ -338,17 +339,9 @@ func (h *Handler) sessionFromRequest(r *http.Request) (*auth.Session, bool) {
 }
 
 func generateID() (string, error) {
-	return generateHex(16)
-}
-
-func generateInviteCode() (string, error) {
-	return invitecodes.Generate()
-}
-
-func generateHex(n int) (string, error) {
-	b := make([]byte, n)
+	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate hex: %w", err)
+		return "", fmt.Errorf("generate id: %w", err)
 	}
 	return hex.EncodeToString(b), nil
 }

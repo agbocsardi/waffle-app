@@ -20,33 +20,31 @@ func TestMarkAndGetLastSeen(t *testing.T) {
 		t.Fatalf("MarkConversationSeen: %v", err)
 	}
 
-	got, seen, err := db.GetLastSeen("conv-1", "alice")
+	times, err := db.GetSeenTimes("alice")
 	if err != nil {
-		t.Fatalf("GetLastSeen: %v", err)
+		t.Fatalf("GetSeenTimes: %v", err)
 	}
-	if !seen {
-		t.Fatal("expected seen=true")
+	got, ok := times["conv-1"]
+	if !ok {
+		t.Fatal("expected conv-1 to be present after mark")
 	}
 	if !got.Equal(at) {
 		t.Errorf("expected %v, got %v", at, got)
 	}
 }
 
-func TestGetLastSeen_NeverSeen(t *testing.T) {
+func TestGetSeenTimes_NeverSeen(t *testing.T) {
 	db := newTestDB(t)
 	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
 		t.Fatalf("CreateConversation: %v", err)
 	}
 
-	got, seen, err := db.GetLastSeen("conv-1", "alice")
+	times, err := db.GetSeenTimes("alice")
 	if err != nil {
-		t.Fatalf("GetLastSeen: %v", err)
+		t.Fatalf("GetSeenTimes: %v", err)
 	}
-	if seen {
-		t.Fatal("expected seen=false for a user who never opened the conversation")
-	}
-	if !got.IsZero() {
-		t.Errorf("expected zero time, got %v", got)
+	if _, ok := times["conv-1"]; ok {
+		t.Fatal("expected conv-1 absent for a user who never opened it")
 	}
 }
 
@@ -69,9 +67,13 @@ func TestMarkConversationSeen_IsUpsert(t *testing.T) {
 		t.Fatalf("second mark: %v", err)
 	}
 
-	got, _, err := db.GetLastSeen("conv-1", "alice")
+	times, err := db.GetSeenTimes("alice")
 	if err != nil {
-		t.Fatalf("GetLastSeen: %v", err)
+		t.Fatalf("GetSeenTimes: %v", err)
+	}
+	got, ok := times["conv-1"]
+	if !ok {
+		t.Fatal("expected conv-1 to be present after mark")
 	}
 	if !got.Equal(later) {
 		t.Errorf("expected upsert to later time %v, got %v", later, got)

@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"database/sql"
 	"fmt"
 	"time"
 )
@@ -17,26 +16,6 @@ func (db *DB) MarkConversationSeen(conversationID, username string, at time.Time
 		return fmt.Errorf("mark conversation seen: %w", err)
 	}
 	return nil
-}
-
-// GetLastSeen returns the last time a user opened a conversation.
-// seen is false if they have never opened it (last_seen_at is NULL or no row).
-func (db *DB) GetLastSeen(conversationID, username string) (time.Time, bool, error) {
-	var ts sql.NullTime
-	err := db.QueryRow(
-		`SELECT last_seen_at FROM members WHERE conversation_id = ? AND username = ?`,
-		conversationID, username,
-	).Scan(&ts)
-	if err == sql.ErrNoRows {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, fmt.Errorf("get last seen: %w", err)
-	}
-	if !ts.Valid {
-		return time.Time{}, false, nil
-	}
-	return ts.Time, true, nil
 }
 
 // CountNewVideos returns conversation_id -> count of videos uploaded after the

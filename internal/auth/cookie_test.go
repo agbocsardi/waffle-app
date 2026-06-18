@@ -6,10 +6,10 @@ import (
 	"waffle-app/internal/auth"
 )
 
-func TestSetCookieWithConfigAppliesSecurityOptions(t *testing.T) {
+func TestSetCookieAppliesSecurityOptions(t *testing.T) {
 	rr := httptest.NewRecorder()
 
-	auth.SetCookieWithConfig(rr, "token-123", auth.CookieConfig{
+	auth.SetCookie(rr, "token-123", auth.CookieConfig{
 		Secure: true,
 		MaxAge: 3600,
 	})
@@ -33,7 +33,7 @@ func TestSetCookieWithConfigAppliesSecurityOptions(t *testing.T) {
 func TestClearCookieExpiresSession(t *testing.T) {
 	rr := httptest.NewRecorder()
 
-	auth.ClearCookieWithConfig(rr, auth.CookieConfig{Secure: true})
+	auth.ClearCookie(rr, auth.CookieConfig{Secure: true})
 
 	cookies := rr.Result().Cookies()
 	if len(cookies) != 1 {

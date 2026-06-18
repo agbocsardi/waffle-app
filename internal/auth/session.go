@@ -13,9 +13,6 @@ import (
 
 const sessionCookieName = "waffle_session"
 
-// DefaultSessionLifetime is used when a cookie MaxAge is not configured.
-const DefaultSessionLifetime = 30 * 24 * time.Hour // 30 days
-
 type CookieConfig struct {
 	Secure bool
 	MaxAge int
@@ -35,45 +32,16 @@ func NewStore(db *sql.DB) (*Store, error) {
 	if db == nil {
 		return nil, fmt.Errorf("db is required")
 	}
-	store := &Store{db: db}
-	if err := store.createTable(); err != nil {
-		return nil, fmt.Errorf("create sessions table: %w", err)
-	}
-	return store, nil
+	return &Store{db: db}, nil
 }
 
-func (s *Store) createTable() error {
-	_, err := s.db.Exec(`
-		CREATE TABLE IF NOT EXISTS sessions (
-			token      TEXT PRIMARY KEY,
-			username   TEXT NOT NULL,
-			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			expires_at DATETIME NOT NULL
-		);
-
-		CREATE INDEX IF NOT EXISTS idx_sessions_expires
-		ON sessions(expires_at);
-	`)
-	if err != nil {
-		return fmt.Errorf("create sessions table: %w", err)
-	}
-	return nil
-}
-
-// Create generates a new session token and stores it with the configured lifetime.
+// Create generates a new session token that expires after 30 days.
 func (s *Store) Create(username string) (string, error) {
-	lifetime := DefaultSessionLifetime
-	return s.CreateWithExpiry(username, lifetime)
-}
-
-// CreateWithExpiry generates a new session token that expires after the given duration.
-func (s *Store) CreateWithExpiry(username string, lifetime time.Duration) (string, error) {
 	token, err := generateToken()
 	if err != nil {
 		return "", fmt.Errorf("generate session token: %w", err)
 	}
-
-	expiresAt := time.Now().Add(lifetime)
+	expiresAt := time.Now().Add(30 * 24 * time.Hour)
 	_, err = s.db.Exec(
 		`INSERT INTO sessions (token, username, expires_at) VALUES (?, ?, ?)`,
 		token, username, expiresAt,
@@ -81,7 +49,6 @@ func (s *Store) CreateWithExpiry(username string, lifetime time.Duration) (strin
 	if err != nil {
 		return "", fmt.Errorf("insert session: %w", err)
 	}
-
 	slog.Info("session created", "username", username)
 	return token, nil
 }
@@ -113,11 +80,7 @@ func (s *Store) Delete(token string) error {
 }
 
 // SetCookie writes the session cookie to the response.
-func SetCookie(w http.ResponseWriter, token string) {
-	SetCookieWithConfig(w, token, CookieConfig{})
-}
-
-func SetCookieWithConfig(w http.ResponseWriter, token string, config CookieConfig) {
+func SetCookie(w http.ResponseWriter, token string, config CookieConfig) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
@@ -130,11 +93,7 @@ func SetCookieWithConfig(w http.ResponseWriter, token string, config CookieConfi
 }
 
 // ClearCookie removes the session cookie from the client.
-func ClearCookie(w http.ResponseWriter) {
-	ClearCookieWithConfig(w, CookieConfig{})
-}
-
-func ClearCookieWithConfig(w http.ResponseWriter, config CookieConfig) {
+func ClearCookie(w http.ResponseWriter, config CookieConfig) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
