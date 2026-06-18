@@ -218,6 +218,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		Uploader   string `json:"uploader"`
 		Status     string `json:"status"`
 		StreamURL  string `json:"stream_url,omitempty"`
+		PosterURL  string `json:"poster_url,omitempty"`
 		UploadedAt string `json:"uploaded_at"`
 	}
 	result := make([]response, 0, len(videos))
@@ -230,6 +231,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		if v.Status == "ready" {
 			item.StreamURL = "/api/videos/" + v.ID + "/stream"
+			item.PosterURL = "/api/videos/" + v.ID + "/poster"
 		}
 		result = append(result, item)
 	}
@@ -282,6 +284,12 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 		slog.Error("failed to delete video file", "error", err, "path", video.Filename)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
+	}
+	// Best-effort: remove any poster frame alongside the video.
+	if posterPath := posterPathFor(video.Filename); posterPath != "" {
+		if err := os.Remove(posterPath); err != nil && !os.IsNotExist(err) {
+			slog.Warn("failed to delete poster file", "error", err, "path", posterPath)
+		}
 	}
 
 	if err := h.DB.DeleteVideo(videoID); err != nil {
@@ -338,6 +346,61 @@ func (h *Handler) Stream(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, video.Filename)
 }
 
+// GET /api/videos/{id}/poster
+func (h *Handler) Poster(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	videoID := r.PathValue("id")
+	if videoID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return
+	}
+
+	video, err := h.DB.GetVideoByID(videoID)
+	if err != nil {
+		slog.Error("failed to get video", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if video == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	isMember, err := h.DB.IsMember(video.ConversationID, session.Username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "video_id", videoID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if video.Status != "ready" {
+		http.Error(w, "video is not ready", http.StatusConflict)
+		return
+	}
+
+	posterPath := posterPathFor(video.Filename)
+	if _, err := os.Stat(posterPath); err != nil {
+		slog.Debug("poster not available", "video_id", videoID, "error", err)
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	http.ServeFile(w, r, posterPath)
+}
+
+// thumbnailSeek is how far into the clip we grab the poster frame from.
+const thumbnailSeek = "00:00:01"
+
 func transcode(db *storage.DB, videoID, inputPath, outputPath string) {
 	slog.Info("starting transcoding", "video_id", videoID, "input", inputPath, "output", outputPath)
 
@@ -360,6 +423,10 @@ func transcode(db *storage.DB, videoID, inputPath, outputPath string) {
 			} else {
 				slog.Info("original file deleted", "path", inputPath)
 			}
+
+			// Extract a poster frame. Non-fatal: a missing poster just means
+			// the feed shows the video element's default placeholder.
+			generatePoster(videoID, outputPath)
 
 			if err := db.UpdateVideoStatus(videoID, "ready"); err != nil {
 				slog.Error("failed to update video status to ready", "error", err, "video_id", videoID)
@@ -404,6 +471,42 @@ func buildFFmpegArgs(inputPath, outputPath string) []string {
 		"-y", // overwrite output if exists
 		outputPath,
 	}
+}
+
+// buildThumbnailArgs builds the FFmpeg invocation for a single poster frame.
+func buildThumbnailArgs(seek, inputPath, outputPath string) []string {
+	return []string{
+		"-ss", seek,
+		"-i", inputPath,
+		"-frames:v", "1",
+		"-vf", "scale='min(640,iw)':-2",
+		"-q:v", "3",
+		"-y", // overwrite output if exists
+		outputPath,
+	}
+}
+
+// generatePoster grabs a single frame from the transcoded video as a JPEG.
+// It is best-effort: failures are logged but never block a video from going ready.
+func generatePoster(videoID, videoPath string) {
+	posterPath := posterPathFor(videoPath)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", buildThumbnailArgs(thumbnailSeek, videoPath, posterPath)...)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		slog.Warn("failed to extract poster frame", "video_id", videoID, "error", err, "ffmpeg_output", string(output))
+		// Clean up a possible partial/empty file so Poster returns 404 cleanly.
+		os.Remove(posterPath)
+		return
+	}
+	slog.Info("poster frame extracted", "video_id", videoID, "path", posterPath)
+}
+
+// posterPathFor turns a video file path like .../abc.mp4 into .../abc.jpg.
+func posterPathFor(videoPath string) string {
+	return strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + ".jpg"
 }
 
 func (h *Handler) requireSession(w http.ResponseWriter, r *http.Request) (*auth.Session, bool) {

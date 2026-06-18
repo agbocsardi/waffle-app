@@ -543,3 +543,154 @@ func TestDelete_DeletesVideoFileAndRecord(t *testing.T) {
 		t.Fatalf("expected video record to be deleted, got %+v", video)
 	}
 }
+
+func TestPoster_NonMemberForbidden(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "bob", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/poster", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Poster(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestPoster_PendingVideoNotReady(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/poster", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Poster(rr, req)
+
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d", rr.Code)
+	}
+}
+
+func TestPoster_ServesImageWhenReady(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	posterPath := filepath.Join(dir, "vid-1.jpg")
+	if err := os.WriteFile(posterPath, []byte("fake jpeg"), 0o644); err != nil {
+		t.Fatalf("write poster file: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if err := db.UpdateVideoStatus("vid-1", "ready"); err != nil {
+		t.Fatalf("UpdateVideoStatus: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/poster", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Poster(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("expected image/jpeg content type, got %q", ct)
+	}
+	if rr.Body.String() != "fake jpeg" {
+		t.Fatalf("unexpected poster body: %q", rr.Body.String())
+	}
+}
+
+func TestPoster_MissingFileIs404(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if err := db.UpdateVideoStatus("vid-1", "ready"); err != nil {
+		t.Fatalf("UpdateVideoStatus: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos/vid-1/poster", nil, "")
+	req.SetPathValue("id", "vid-1")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.Poster(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when poster is absent, got %d", rr.Code)
+	}
+}
+
+func TestList_IncludesPosterURLForReadyVideos(t *testing.T) {
+	db, sessions, queue, rateLimiter, quota, dir := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", filepath.Join(dir, "vid-1.mp4"), 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if err := db.UpdateVideoStatus("vid-1", "ready"); err != nil {
+		t.Fatalf("UpdateVideoStatus: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "GET", "/api/videos?conversation_id=conv-1", nil, "")
+	rr := httptest.NewRecorder()
+
+	h := videos.NewHandler(db, sessions, queue, rateLimiter, quota, dir)
+	h.List(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp []struct {
+		PosterURL string `json:"poster_url"`
+		StreamURL string `json:"stream_url"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp) != 1 || resp[0].PosterURL != "/api/videos/vid-1/poster" {
+		t.Fatalf("unexpected poster URL response: %+v", resp)
+	}
+}

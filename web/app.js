@@ -486,7 +486,7 @@ async function loadVideos(conversationId) {
             const videos = await response.json();
             const videosList = document.getElementById('videos-list');
             videosList.innerHTML = '';
-            
+
             let hasProcessingVideos = false;
 
             if (videos.length === 0) {
@@ -494,7 +494,12 @@ async function loadVideos(conversationId) {
                 return;
             }
 
-            videos.forEach(video => {
+            // Only the newest ready video is allowed to preload metadata; the
+            // rest get preload="none" plus a poster so the feed is cheap to
+            // scroll and doesn't download every clip at once.
+            const firstReadyIndex = videos.findIndex(v => v.stream_url);
+
+            videos.forEach((video, index) => {
                 const div = document.createElement('div');
                 div.className = 'video-item';
 
@@ -530,8 +535,11 @@ async function loadVideos(conversationId) {
                     const player = document.createElement('video');
                     player.controls = true;
                     player.playsInline = true;
-                    player.preload = 'metadata';
+                    player.preload = index === firstReadyIndex ? 'metadata' : 'none';
                     player.src = video.stream_url;
+                    if (video.poster_url) {
+                        player.poster = video.poster_url;
+                    }
                     div.appendChild(player);
                 }
 

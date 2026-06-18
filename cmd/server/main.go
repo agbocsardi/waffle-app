@@ -70,6 +70,7 @@ func main() {
 	mux.HandleFunc("GET /api/videos", videoHandler.List)
 	mux.HandleFunc("DELETE /api/videos/{id}", videoHandler.Delete)
 	mux.HandleFunc("GET /api/videos/{id}/stream", videoHandler.Stream)
+	mux.HandleFunc("GET /api/videos/{id}/poster", videoHandler.Poster)
 
 	// Serve static files
 	mux.Handle("/", http.FileServer(http.Dir("web")))
