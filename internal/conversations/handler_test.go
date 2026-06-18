@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 	"waffle-app/internal/auth"
 	"waffle-app/internal/conversations"
 	"waffle-app/internal/storage"
@@ -279,5 +280,135 @@ func TestMembers_ReturnsMembers(t *testing.T) {
 	}
 	if len(members) != 2 || members[0] != "alice" || members[1] != "bob" {
 		t.Fatalf("unexpected members: %v", members)
+	}
+}
+
+func TestSeen_RequiresAuthentication(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	req, _ := http.NewRequest("POST", "/api/conversations/conv-1/seen", nil)
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Seen(rr, req)
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestSeen_RequiresMembership(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "alice", "POST", "/api/conversations/conv-1/seen")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Seen(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestSeen_MarksLastSeen(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+
+	if _, seen, err := db.GetLastSeen("conv-1", "alice"); err != nil || seen {
+		t.Fatalf("expected alice unseen before mark: seen=%v err=%v", seen, err)
+	}
+
+	before := time.Now().Add(-1 * time.Second)
+	req := authenticatedRequest(t, sessions, "alice", "POST", "/api/conversations/conv-1/seen")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.Seen(rr, req)
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	at, seen, err := db.GetLastSeen("conv-1", "alice")
+	if err != nil {
+		t.Fatalf("GetLastSeen: %v", err)
+	}
+	if !seen {
+		t.Fatal("expected alice seen=true after mark")
+	}
+	if at.Before(before) {
+		t.Fatalf("expected marked time >= ~now, got %v", at)
+	}
+}
+
+func TestList_IncludesNewCountAndLastSeen(t *testing.T) {
+	db, sessions := setupTest(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+
+	// Mark alice as having seen conv-1 at a known earlier time.
+	seenAt := time.Now().Add(-2 * time.Hour)
+	if err := db.MarkConversationSeen("conv-1", "alice", seenAt); err != nil {
+		t.Fatalf("MarkConversationSeen: %v", err)
+	}
+
+	// A bob video uploaded AFTER alice's last seen -> new for alice.
+	if err := db.CreateVideo("vid-1", "conv-1", "bob", "/v.mp4", 0); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE videos SET uploaded_at = ? WHERE id = ?`, time.Now().UTC(), "vid-1"); err != nil {
+		t.Fatalf("set uploaded_at: %v", err)
+	}
+
+	req := authenticatedRequest(t, sessions, "alice", "GET", "/api/conversations")
+	rr := httptest.NewRecorder()
+
+	h := conversations.NewHandler(db, sessions)
+	h.List(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	var resp []struct {
+		ID         string `json:"id"`
+		NewCount   int    `json:"new_count"`
+		LastSeenAt string `json:"last_seen_at"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if len(resp) != 1 || resp[0].ID != "conv-1" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if resp[0].NewCount != 1 {
+		t.Fatalf("expected new_count=1, got %d", resp[0].NewCount)
+	}
+	if resp[0].LastSeenAt == "" {
+		t.Fatal("expected non-empty last_seen_at")
 	}
 }

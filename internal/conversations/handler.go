@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 	"waffle-app/internal/auth"
 	"waffle-app/internal/invitecodes"
 	"waffle-app/internal/storage"
@@ -106,18 +107,43 @@ type conversationResponse struct {
 	ID         string `json:"id"`
 	InviteCode string `json:"invite_code"`
 	Name       string `json:"name"`
+	NewCount   int    `json:"new_count"`
+	LastSeenAt string `json:"last_seen_at,omitempty"`
 }
 
-func buildConversationResponse(conversations []storage.Conversation) []conversationResponse {
+func buildConversationResponse(conversations []storage.Conversation, newCounts map[string]int, seen map[string]time.Time) []conversationResponse {
 	result := make([]conversationResponse, 0, len(conversations))
 	for _, c := range conversations {
-		result = append(result, conversationResponse{ID: c.ID, InviteCode: c.InviteCode, Name: c.Name})
+		item := conversationResponse{ID: c.ID, InviteCode: c.InviteCode, Name: c.Name}
+		if newCounts != nil {
+			item.NewCount = newCounts[c.ID]
+		}
+		if t, ok := seen[c.ID]; ok {
+			item.LastSeenAt = t.UTC().Format(time.RFC3339)
+		}
+		result = append(result, item)
 	}
 	return result
 }
 
+// conversationFeed loads the per-conversation "new" counts and last-seen times
+// for a user, used to enrich conversation list responses.
+func (h *Handler) conversationFeed(username string) (map[string]int, map[string]time.Time) {
+	newCounts, err := h.DB.CountNewVideos(username)
+	if err != nil {
+		slog.Error("failed to count new videos", "error", err, "username", username)
+		newCounts = map[string]int{}
+	}
+	seen, err := h.DB.GetSeenTimes(username)
+	if err != nil {
+		slog.Error("failed to load seen times", "error", err, "username", username)
+		seen = map[string]time.Time{}
+	}
+	return newCounts, seen
+}
+
 // GET /api/conversations
-// Response: [{ "id": "...", "invite_code": "...", "name": "..." }, ...]
+// Response: [{ "id": "...", "invite_code": "...", "name": "...", "new_count": N }, ...]
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	session, ok := h.requireSession(w, r)
 	if !ok {
@@ -133,8 +159,10 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 
 	slog.Debug("listed conversations", "username", session.Username, "count", len(conversations))
 
+	newCounts, seen := h.conversationFeed(session.Username)
+
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(buildConversationResponse(conversations))
+	json.NewEncoder(w).Encode(buildConversationResponse(conversations, newCounts, seen))
 }
 
 // GET /api/me
@@ -152,13 +180,15 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	newCounts, seen := h.conversationFeed(session.Username)
+
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
 		Username      string                 `json:"username"`
 		Conversations []conversationResponse `json:"conversations"`
 	}{
 		Username:      session.Username,
-		Conversations: buildConversationResponse(conversations),
+		Conversations: buildConversationResponse(conversations, newCounts, seen),
 	})
 }
 
@@ -242,6 +272,40 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(members)
+}
+
+// POST /api/conversations/{id}/seen
+// Marks the conversation as seen by the caller, advancing their last_seen_at.
+func (h *Handler) Seen(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+
+	conversationID := r.PathValue("id")
+	if conversationID == "" {
+		http.Error(w, "'id' is required", http.StatusBadRequest)
+		return
+	}
+
+	isMember, err := h.DB.IsMember(conversationID, session.Username)
+	if err != nil {
+		slog.Error("failed to check membership", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !isMember {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	if err := h.DB.MarkConversationSeen(conversationID, session.Username, time.Now()); err != nil {
+		slog.Error("failed to mark conversation seen", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // POST /api/logout

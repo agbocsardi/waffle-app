@@ -1,5 +1,9 @@
 let currentUser = null;
 let selectedConversation = null;
+// Snapshot of the selected conversation's last_seen_at, captured when the user
+// opens it. Used to badge feed videos as "New". Captured (not refetched) so the
+// 3s auto-refresh during transcoding doesn't wipe the dots mid-session.
+let currentFeedSeenAt = null;
 
 document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
@@ -154,6 +158,7 @@ async function logout() {
 
     currentUser = null;
     selectedConversation = null;
+    currentFeedSeenAt = null;
     document.getElementById('app-section').classList.add('hidden');
     document.getElementById('conversation-detail').classList.add('hidden');
     document.getElementById('home-panel').classList.remove('hidden');
@@ -288,9 +293,13 @@ function renderConversations(conversations) {
         if (selectedConversation && selectedConversation.id === conv.id) {
             button.classList.add('active');
         }
-        button.innerHTML = `<span class="conversation-name"></span><span class="conversation-meta"></span>`;
+        const hasNew = conv.new_count > 0;
+        button.innerHTML = `<span class="conversation-name"></span><span class="conversation-meta"></span>${hasNew ? '<span class="new-dot"></span>' : ''}`;
         button.querySelector('.conversation-name').textContent = conv.name;
-        button.querySelector('.conversation-meta').textContent = `Invite ${conv.invite_code}`;
+        const meta = hasNew
+            ? `Invite ${conv.invite_code} · ${conv.new_count} new`
+            : `Invite ${conv.invite_code}`;
+        button.querySelector('.conversation-meta').textContent = meta;
         button.onclick = () => selectConversation(conv);
         conversationsList.appendChild(button);
     });
@@ -317,6 +326,7 @@ function timeAgo(date) {
 
 function showHome() {
     selectedConversation = null;
+    currentFeedSeenAt = null;
     document.getElementById('home-panel').classList.remove('hidden');
     document.getElementById('conversation-detail').classList.add('hidden');
     document.getElementById('videos-list').innerHTML = '<p class="empty-state">No waffles here yet.</p>';
@@ -330,6 +340,9 @@ function showHome() {
 
 function selectConversation(conversation) {
     selectedConversation = conversation;
+    // Capture the threshold for per-video "New" dots BEFORE marking seen, so
+    // this session's dots reflect what was new when the user opened.
+    currentFeedSeenAt = conversation.last_seen_at ? new Date(conversation.last_seen_at) : null;
     document.getElementById('home-panel').classList.add('hidden');
     document.getElementById('conversation-detail').classList.remove('hidden');
     document.getElementById('selected-conversation-title').textContent = conversation.name;
@@ -343,12 +356,26 @@ function selectConversation(conversation) {
     document.getElementById('share-invite-button').disabled = false;
     document.getElementById('upload-status').textContent = '';
     loadMembers(conversation.id);
+    markConversationSeen(conversation.id);
 
     document.querySelectorAll('.conversation-card').forEach(card => {
         card.classList.toggle('active', card.dataset.conversationId === conversation.id);
     });
 
     loadVideos(conversation.id);
+}
+
+async function markConversationSeen(conversationId) {
+    // Advance the server's last_seen so the home badge clears and future uploads
+    // are the only ones badged. Fire-and-forget; failure just leaves a stale badge.
+    try {
+        const response = await fetch(`/api/conversations/${conversationId}/seen`, { method: 'POST' });
+        if (response.ok) {
+            loadConversations();
+        }
+    } catch (error) {
+        console.error('Error marking conversation seen:', error);
+    }
 }
 
 async function loadMembers(conversationId) {
@@ -509,7 +536,18 @@ async function loadVideos(conversationId) {
                 const meta = document.createElement('p');
                 meta.className = 'video-meta';
                 const when = timeAgo(new Date(video.uploaded_at));
-                meta.textContent = `${video.uploader} · ${when}`;
+                const isNew = currentFeedSeenAt
+                    && video.uploader !== currentUser
+                    && new Date(video.uploaded_at) > currentFeedSeenAt;
+                if (isNew) {
+                    const pill = document.createElement('span');
+                    pill.className = 'new-pill';
+                    pill.textContent = 'New';
+                    meta.appendChild(pill);
+                }
+                const labelText = document.createElement('span');
+                labelText.textContent = `${video.uploader} · ${when}`;
+                meta.appendChild(labelText);
                 header.appendChild(meta);
 
                 if (video.uploader === currentUser) {

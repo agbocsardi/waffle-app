@@ -64,6 +64,7 @@ func migrate(db *sql.DB) error {
 			conversation_id TEXT NOT NULL,
 			username        TEXT NOT NULL,
 			joined_at       DATETIME DEFAULT CURRENT_TIMESTAMP,
+			last_seen_at    DATETIME,
 			PRIMARY KEY (conversation_id, username),
 			FOREIGN KEY (conversation_id) REFERENCES conversations(id)
 		);
@@ -102,6 +103,38 @@ func migrate(db *sql.DB) error {
 		return fmt.Errorf("create tables: %w", err)
 	}
 
+	// last_seen_at was added to members after launch. Add it to pre-existing DBs;
+	// fresh DBs already get it from the CREATE TABLE above.
+	if err := addColumnIfMissing(db, "members", "last_seen_at", "DATETIME"); err != nil {
+		return fmt.Errorf("add members.last_seen_at: %w", err)
+	}
+
 	slog.Info("migrations complete")
+	return nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, column, decl string) error {
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return fmt.Errorf("inspect %s: %w", table, err)
+	}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan table_info: %w", err)
+		}
+		if name == column {
+			rows.Close()
+			return nil
+		}
+	}
+	rows.Close()
+
+	if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, decl)); err != nil {
+		return fmt.Errorf("alter %s: %w", table, err)
+	}
 	return nil
 }

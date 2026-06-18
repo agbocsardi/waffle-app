@@ -15,6 +15,7 @@ Picked up from the polish pass on 2026-06-13. Current state: backups, human-read
 3. **"New" indicators for unwatched videos**
    - Track last-seen timestamp per user/conversation.
    - Show a dot or "New" label on videos uploaded after that time.
+   - [x] DONE (2026-06-18)
 
 4. **Invite code rotation**
    - Add `POST /api/conversations/{id}/rotate-invite` (owner only).
