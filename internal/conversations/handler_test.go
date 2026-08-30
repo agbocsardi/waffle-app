@@ -3,6 +3,7 @@ package conversations_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -415,5 +416,241 @@ func TestList_IncludesNewCountAndLastSeen(t *testing.T) {
 	}
 	if resp[0].LastSeenAt == "" {
 		t.Fatal("expected non-empty last_seen_at")
+	}
+}
+
+// makeConversationWithOwner creates a conversation with `owner` as the owner
+// member and `members` as plain members. Helper for management tests.
+func makeConversationWithOwner(t *testing.T, db *storage.DB, convID, code, name, owner string, members ...string) {
+	t.Helper()
+	if err := db.CreateConversation(convID, code, name); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMemberWithRole(convID, owner, "owner"); err != nil {
+		t.Fatalf("AddMemberWithRole owner: %v", err)
+	}
+	for _, m := range members {
+		if err := db.AddMember(convID, m); err != nil {
+			t.Fatalf("AddMember %s: %v", m, err)
+	}
+	}
+}
+
+func TestList_IncludesRoleAndOwner(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice", "bob")
+
+	req := authenticatedRequest(t, sessions, "bob", "GET", "/api/conversations")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.List(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp []struct {
+		ID    string `json:"id"`
+		Role  string `json:"role"`
+		Owner string `json:"owner"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp) != 1 || resp[0].ID != "conv-1" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+	if resp[0].Role != "member" {
+		t.Errorf("expected bob role member, got %q", resp[0].Role)
+	}
+	if resp[0].Owner != "alice" {
+		t.Errorf("expected owner alice, got %q", resp[0].Owner)
+	}
+}
+
+func TestRotateInvite_OwnerGetsNewCodeAndOldInvalid(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice", "bob")
+
+	req := authenticatedRequest(t, sessions, "alice", "POST", "/api/conversations/conv-1/rotate-invite")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.RotateInvite(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		InviteCode string `json:"invite_code"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.InviteCode == "" || resp.InviteCode == "invite-abc" {
+		t.Fatalf("expected a new non-empty invite code, got %q", resp.InviteCode)
+	}
+	if old, _ := db.GetConversationByInviteCode("invite-abc"); old != nil {
+		t.Fatal("expected old invite code to be invalidated")
+	}
+	if got, _ := db.GetConversationByInviteCode(resp.InviteCode); got == nil || got.ID != "conv-1" {
+		t.Fatalf("expected new code to resolve to conv-1, got %+v", got)
+	}
+}
+
+func TestRotateInvite_NonOwnerForbidden(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice", "bob")
+
+	req := authenticatedRequest(t, sessions, "bob", "POST", "/api/conversations/conv-1/rotate-invite")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.RotateInvite(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+	if got, _ := db.GetConversationByInviteCode("invite-abc"); got == nil {
+		t.Fatal("expected original invite code unchanged after forbidden rotate")
+	}
+}
+
+func TestRotateInvite_NonMemberForbidden(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice")
+
+	req := authenticatedRequest(t, sessions, "eve", "POST", "/api/conversations/conv-1/rotate-invite")
+	req.SetPathValue("id", "conv-1")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.RotateInvite(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestRename_OwnerRenamesGroup(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Old", "alice")
+
+	body := bytes.NewBufferString(`{"name":"New Name"}`)
+	req := authenticatedRequest(t, sessions, "alice", "POST", "/api/conversations/conv-1/rename")
+	req.SetPathValue("id", "conv-1")
+	req.Body = io.NopCloser(body)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.Rename(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.Name != "New Name" {
+		t.Fatalf("expected New Name, got %q", resp.Name)
+	}
+	conv, _ := db.GetConversationByInviteCode("invite-abc")
+	if conv == nil || conv.Name != "New Name" {
+		t.Fatalf("expected db renamed, got %+v", conv)
+	}
+}
+
+func TestRename_EmptyNameRejected(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Old", "alice")
+
+	body := bytes.NewBufferString(`{"name":"   "}`)
+	req := authenticatedRequest(t, sessions, "alice", "POST", "/api/conversations/conv-1/rename")
+	req.SetPathValue("id", "conv-1")
+	req.Body = io.NopCloser(body)
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.Rename(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rr.Code)
+	}
+}
+
+func TestRename_NonOwnerForbidden(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Old", "alice", "bob")
+
+	body := bytes.NewBufferString(`{"name":"Hacked"}`)
+	req := authenticatedRequest(t, sessions, "bob", "POST", "/api/conversations/conv-1/rename")
+	req.SetPathValue("id", "conv-1")
+	req.Body = io.NopCloser(body)
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.Rename(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestRemoveMember_MemberCanLeave(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice", "bob")
+
+	req := authenticatedRequest(t, sessions, "bob", "DELETE", "/api/conversations/conv-1/members/bob")
+	req.SetPathValue("id", "conv-1")
+	req.SetPathValue("username", "bob")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.RemoveMember(rr, req)
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", rr.Code)
+	}
+	is, _ := db.IsMember("conv-1", "bob")
+	if is {
+		t.Fatal("expected bob removed after leave")
+	}
+}
+
+func TestRemoveMember_OwnerRemovesOther(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice", "bob")
+
+	req := authenticatedRequest(t, sessions, "alice", "DELETE", "/api/conversations/conv-1/members/bob")
+	req.SetPathValue("id", "conv-1")
+	req.SetPathValue("username", "bob")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.RemoveMember(rr, req)
+
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d", rr.Code)
+	}
+	is, _ := db.IsMember("conv-1", "bob")
+	if is {
+		t.Fatal("expected bob removed by owner")
+	}
+}
+
+func TestRemoveMember_NonOwnerCannotRemoveOther(t *testing.T) {
+	db, sessions := setupTest(t)
+	makeConversationWithOwner(t, db, "conv-1", "invite-abc", "Test", "alice", "bob", "carol")
+
+	req := authenticatedRequest(t, sessions, "bob", "DELETE", "/api/conversations/conv-1/members/carol")
+	req.SetPathValue("id", "conv-1")
+	req.SetPathValue("username", "carol")
+	rr := httptest.NewRecorder()
+	h := conversations.NewHandler(db, sessions)
+	h.RemoveMember(rr, req)
+
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+	is, _ := db.IsMember("conv-1", "carol")
+	if !is {
+		t.Fatal("expected carol still a member after forbidden remove")
 	}
 }

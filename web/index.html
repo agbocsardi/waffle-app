@@ -230,8 +230,45 @@
             min-height: 36px;
         }
         .members-list {
-            margin: 0;
-            line-height: 1.5;
+            margin: 0 0 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .member-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 0.95rem;
+        }
+        .member-name {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+        }
+        .owner-badge {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+            color: var(--primary);
+            background: rgba(95, 159, 62, 0.12);
+            padding: 2px 6px;
+            border-radius: 999px;
+        }
+        .member-remove {
+            font-size: 0.85rem;
+            padding: 4px 10px;
+            min-height: 32px;
+            color: #9a3b3b;
+            border-color: rgba(154, 59, 59, 0.25);
+        }
+        #leave-button {
+            margin-top: 4px;
+            color: #9a3b3b;
+            border-color: rgba(154, 59, 59, 0.25);
         }
         .video-item {
             padding: 14px;
@@ -461,7 +498,18 @@
 
                 <div class="panel">
                     <h3>Members</h3>
-                    <p id="members-list" class="subtle"></p>
+                    <div id="members-list" class="members-list"></div>
+                    <button id="leave-button" class="secondary-button" type="button" onclick="leaveConversation()">Leave group</button>
+                </div>
+
+                <div id="owner-panel" class="panel hidden">
+                    <h3>Manage group</h3>
+                    <input type="text" id="rename-input" placeholder="New group name" autocomplete="off">
+                    <div class="split-actions">
+                        <button class="secondary-button" type="button" onclick="renameConversation()">Rename</button>
+                        <button class="secondary-button" type="button" onclick="rotateInvite()">Rotate invite code</button>
+                    </div>
+                    <p id="manage-status" class="status-message" role="status"></p>
                 </div>
 
                 <div class="panel">

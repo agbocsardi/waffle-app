@@ -481,6 +481,10 @@ function selectConversation(conversation) {
     document.getElementById('upload-button').disabled = true;
     document.getElementById('share-invite-button').disabled = false;
     document.getElementById('upload-status').textContent = '';
+    const isOwner = conversation.role === 'owner';
+    document.getElementById('owner-panel').classList.toggle('hidden', !isOwner);
+    document.getElementById('rename-input').value = '';
+    document.getElementById('manage-status').textContent = '';
     loadMembers(conversation.id);
     markConversationSeen(conversation.id);
 
@@ -506,17 +510,42 @@ async function markConversationSeen(conversationId) {
 
 async function loadMembers(conversationId) {
     const list = document.getElementById('members-list');
+    list.innerHTML = '';
     try {
         const response = await fetch(`/api/conversations/${conversationId}/members`);
         if (!response.ok) {
-            list.textContent = '';
             return;
         }
         const members = await response.json();
-        list.textContent = members.join(', ');
+        const owner = (selectedConversation && selectedConversation.owner) || '';
+        const isOwner = selectedConversation && selectedConversation.role === 'owner';
+        members.forEach(name => {
+            const row = document.createElement('div');
+            row.className = 'member-row';
+            const nameWrap = document.createElement('span');
+            nameWrap.className = 'member-name';
+            const nameEl = document.createElement('span');
+            nameEl.textContent = name;
+            nameWrap.appendChild(nameEl);
+            if (name === owner) {
+                const badge = document.createElement('span');
+                badge.className = 'owner-badge';
+                badge.textContent = 'owner';
+                nameWrap.appendChild(badge);
+            }
+            row.appendChild(nameWrap);
+            if (isOwner && name !== currentUser) {
+                const btn = document.createElement('button');
+                btn.className = 'secondary-button member-remove';
+                btn.type = 'button';
+                btn.textContent = 'Remove';
+                btn.onclick = () => removeMember(name);
+                row.appendChild(btn);
+            }
+            list.appendChild(row);
+        });
     } catch (error) {
         console.error('Error loading members:', error);
-        list.textContent = '';
     }
 }
 
@@ -531,6 +560,90 @@ async function copyInviteCode() {
     } catch (error) {
         console.error('Copy failed:', error);
         window.prompt('Copy this invite code:', code);
+    }
+}
+
+async function renameConversation() {
+    if (!selectedConversation) return;
+    const input = document.getElementById('rename-input');
+    const name = (input.value || '').trim();
+    const status = document.getElementById('manage-status');
+    if (!name) { status.textContent = 'Enter a new name.'; return; }
+    try {
+        const response = await fetch(`/api/conversations/${selectedConversation.id}/rename`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name }),
+        });
+        if (!response.ok) {
+            status.textContent = response.status === 403 ? 'Only the owner can rename.' : 'Could not rename.';
+            return;
+        }
+        const data = await response.json();
+        selectedConversation.name = data.name;
+        document.getElementById('selected-conversation-title').textContent = data.name;
+        input.value = '';
+        status.textContent = 'Group renamed.';
+        loadConversations();
+    } catch (error) {
+        console.error('Error renaming:', error);
+        status.textContent = 'Error renaming.';
+    }
+}
+
+async function rotateInvite() {
+    if (!selectedConversation) return;
+    const status = document.getElementById('manage-status');
+    if (!confirm('Generate a new invite code? The old code will stop working.')) return;
+    try {
+        const response = await fetch(`/api/conversations/${selectedConversation.id}/rotate-invite`, { method: 'POST' });
+        if (!response.ok) {
+            status.textContent = response.status === 403 ? 'Only the owner can rotate the code.' : 'Could not rotate code.';
+            return;
+        }
+        const data = await response.json();
+        selectedConversation.invite_code = data.invite_code;
+        document.getElementById('invite-code-display').textContent = `Invite code: ${data.invite_code}`;
+        status.textContent = 'New invite code generated.';
+        loadConversations();
+    } catch (error) {
+        console.error('Error rotating invite:', error);
+        status.textContent = 'Error rotating code.';
+    }
+}
+
+async function removeMember(username) {
+    if (!selectedConversation) return;
+    if (!confirm(`Remove ${username} from the group?`)) return;
+    const status = document.getElementById('manage-status');
+    try {
+        const response = await fetch(`/api/conversations/${selectedConversation.id}/members/${encodeURIComponent(username)}`, { method: 'DELETE' });
+        if (!response.ok) {
+            status.textContent = response.status === 403 ? 'Only the owner can remove members.' : 'Could not remove member.';
+            return;
+        }
+        status.textContent = `${username} removed.`;
+        loadMembers(selectedConversation.id);
+    } catch (error) {
+        console.error('Error removing member:', error);
+        status.textContent = 'Error removing member.';
+    }
+}
+
+async function leaveConversation() {
+    if (!selectedConversation || !currentUser) return;
+    if (!confirm('Leave this group? You can rejoin with the invite code.')) return;
+    try {
+        const response = await fetch(`/api/conversations/${selectedConversation.id}/members/${encodeURIComponent(currentUser)}`, { method: 'DELETE' });
+        if (!response.ok) {
+            setMessage('upload-status', 'Could not leave the group.');
+            return;
+        }
+        showHome();
+        await loadConversations();
+    } catch (error) {
+        console.error('Error leaving group:', error);
+        setMessage('upload-status', 'Error leaving group.');
     }
 }
 

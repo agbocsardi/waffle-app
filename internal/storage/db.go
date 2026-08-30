@@ -65,6 +65,7 @@ func migrate(db *sql.DB) error {
 			username        TEXT NOT NULL,
 			joined_at       DATETIME DEFAULT CURRENT_TIMESTAMP,
 			last_seen_at    DATETIME,
+			role            TEXT NOT NULL DEFAULT 'member',
 			PRIMARY KEY (conversation_id, username),
 			FOREIGN KEY (conversation_id) REFERENCES conversations(id)
 		);
@@ -107,6 +108,11 @@ func migrate(db *sql.DB) error {
 	// fresh DBs already get it from the CREATE TABLE above.
 	if err := addColumnIfMissing(db, "members", "last_seen_at", "DATETIME"); err != nil {
 		return fmt.Errorf("add members.last_seen_at: %w", err)
+	}
+	// role was added for conversation management (owner/member). Pre-existing
+	// rows backfill to 'member' via the column default.
+	if err := addColumnIfMissing(db, "members", "role", "TEXT NOT NULL DEFAULT 'member'"); err != nil {
+		return fmt.Errorf("add members.role: %w", err)
 	}
 
 	slog.Info("migrations complete")

@@ -115,6 +115,147 @@ func TestForeignKeysAreEnforced(t *testing.T) {
 	}
 }
 
+func TestAddMemberDefaultsToMemberRole(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember: %v", err)
+	}
+	role, err := db.MemberRole("conv-1", "alice")
+	if err != nil {
+		t.Fatalf("MemberRole: %v", err)
+	}
+	if role != "member" {
+		t.Fatalf("expected default role member, got %q", role)
+	}
+}
+
+func TestAddMemberWithRoleSetsOwner(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMemberWithRole("conv-1", "alice", "owner"); err != nil {
+		t.Fatalf("AddMemberWithRole: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+	if r, _ := db.MemberRole("conv-1", "alice"); r != "owner" {
+		t.Fatalf("expected alice owner, got %q", r)
+	}
+	if r, _ := db.MemberRole("conv-1", "bob"); r != "member" {
+		t.Fatalf("expected bob member, got %q", r)
+	}
+	if r, _ := db.MemberRole("conv-1", "nobody"); r != "" {
+		t.Fatalf("expected empty role for non-member, got %q", r)
+	}
+}
+
+func TestGetConversationsByUsernameReturnsRoleAndOwner(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMemberWithRole("conv-1", "alice", "owner"); err != nil {
+		t.Fatalf("AddMemberWithRole alice: %v", err)
+	}
+	if err := db.AddMember("conv-1", "bob"); err != nil {
+		t.Fatalf("AddMember bob: %v", err)
+	}
+
+	// Owner sees their own role and the owner username.
+	convs, err := db.GetConversationsByUsername("alice")
+	if err != nil {
+		t.Fatalf("GetConversationsByUsername alice: %v", err)
+	}
+	if len(convs) != 1 {
+		t.Fatalf("expected 1 conversation, got %d", len(convs))
+	}
+	if convs[0].Role != "owner" {
+		t.Errorf("expected alice role owner, got %q", convs[0].Role)
+	}
+	if convs[0].Owner != "alice" {
+		t.Errorf("expected owner alice, got %q", convs[0].Owner)
+	}
+
+	// Member sees member role and the owner username.
+	convs, err = db.GetConversationsByUsername("bob")
+	if err != nil {
+		t.Fatalf("GetConversationsByUsername bob: %v", err)
+	}
+	if convs[0].Role != "member" {
+		t.Errorf("expected bob role member, got %q", convs[0].Role)
+	}
+	if convs[0].Owner != "alice" {
+		t.Errorf("expected owner alice, got %q", convs[0].Owner)
+	}
+}
+
+func TestUpdateInviteCode(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.UpdateInviteCode("conv-1", "invite-xyz"); err != nil {
+		t.Fatalf("UpdateInviteCode: %v", err)
+	}
+	conv, err := db.GetConversationByInviteCode("invite-xyz")
+	if err != nil {
+		t.Fatalf("GetConversationByInviteCode: %v", err)
+	}
+	if conv == nil || conv.ID != "conv-1" {
+		t.Fatalf("expected conv-1 under new code, got %+v", conv)
+	}
+	old, _ := db.GetConversationByInviteCode("invite-abc")
+	if old != nil {
+		t.Fatalf("old invite code should no longer resolve")
+	}
+	if err := db.UpdateInviteCode("missing", "x"); err == nil {
+		t.Fatal("expected error updating invite code on missing conversation")
+	}
+}
+
+func TestRenameConversation(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.CreateConversation("conv-1", "invite-abc", "Old"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.RenameConversation("conv-1", "New Name"); err != nil {
+		t.Fatalf("RenameConversation: %v", err)
+	}
+	conv, _ := db.GetConversationByInviteCode("invite-abc")
+	if conv == nil || conv.Name != "New Name" {
+		t.Fatalf("expected renamed conversation, got %+v", conv)
+	}
+	if err := db.RenameConversation("missing", "x"); err == nil {
+		t.Fatal("expected error renaming missing conversation")
+	}
+}
+
+func TestRemoveMember(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.AddMember("conv-1", "alice"); err != nil {
+		t.Fatalf("AddMember alice: %v", err)
+	}
+	if err := db.RemoveMember("conv-1", "alice"); err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+	is, _ := db.IsMember("conv-1", "alice")
+	if is {
+		t.Fatal("expected alice no longer a member after removal")
+	}
+	// Removing a non-member is a no-op success.
+	if err := db.RemoveMember("conv-1", "ghost"); err != nil {
+		t.Fatalf("RemoveMember ghost: %v", err)
+	}
+}
+
 func TestIsMember(t *testing.T) {
 	db := newTestDB(t)
 

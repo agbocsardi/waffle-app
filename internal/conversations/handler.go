@@ -75,8 +75,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Creator automatically joins the conversation
-	if err := h.DB.AddMember(id, username); err != nil {
+	// Creator automatically joins the conversation as its owner.
+	if err := h.DB.AddMemberWithRole(id, username, "owner"); err != nil {
 		slog.Error("failed to add creator as member", "error", err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -100,6 +100,8 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		"id":          id,
 		"invite_code": inviteCode,
 		"name":        body.Name,
+		"role":        "owner",
+		"owner":       username,
 	})
 }
 
@@ -107,6 +109,8 @@ type conversationResponse struct {
 	ID         string `json:"id"`
 	InviteCode string `json:"invite_code"`
 	Name       string `json:"name"`
+	Role       string `json:"role"`
+	Owner      string `json:"owner,omitempty"`
 	NewCount   int    `json:"new_count"`
 	LastSeenAt string `json:"last_seen_at,omitempty"`
 }
@@ -114,7 +118,7 @@ type conversationResponse struct {
 func buildConversationResponse(conversations []storage.Conversation, newCounts map[string]int, seen map[string]time.Time) []conversationResponse {
 	result := make([]conversationResponse, 0, len(conversations))
 	for _, c := range conversations {
-		item := conversationResponse{ID: c.ID, InviteCode: c.InviteCode, Name: c.Name}
+		item := conversationResponse{ID: c.ID, InviteCode: c.InviteCode, Name: c.Name, Role: c.Role, Owner: c.Owner}
 		if newCounts != nil {
 			item.NewCount = newCounts[c.ID]
 		}
@@ -267,6 +271,125 @@ func (h *Handler) Members(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(members)
 }
 
+// POST /api/conversations/{id}/rotate-invite  (owner only)
+// Generates a fresh invite code and invalidates the previous one.
+func (h *Handler) RotateInvite(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	conversationID, ok := h.requireMember(w, r, session.Username)
+	if !ok {
+		return
+	}
+	if !h.requireOwner(w, r, conversationID, session.Username) {
+		return
+	}
+
+	// ponytail: 3-word codes can collide; retry a few times. The UNIQUE
+	// constraint is the guard. Bump attempts if invite list ever feels small.
+	var code string
+	for i := 0; i < 5; i++ {
+		c, err := invitecodes.Generate()
+		if err != nil {
+			slog.Error("failed to generate invite code", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if err := h.DB.UpdateInviteCode(conversationID, c); err != nil {
+			if isUniqueConstraintErr(err) {
+				continue
+			}
+			slog.Error("failed to rotate invite code", "error", err)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		code = c
+		break
+	}
+	if code == "" {
+		slog.Error("could not generate a unique invite code after retries")
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("invite code rotated", "conversation_id", conversationID, "by", session.Username)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"invite_code": code})
+}
+
+// POST /api/conversations/{id}/rename  (owner only)
+// Body: { "name": "New Name" }
+func (h *Handler) Rename(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	conversationID, ok := h.requireMember(w, r, session.Username)
+	if !ok {
+		return
+	}
+	if !h.requireOwner(w, r, conversationID, session.Username) {
+		return
+	}
+
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		http.Error(w, "invalid body: 'name' is required", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.DB.RenameConversation(conversationID, body.Name); err != nil {
+		slog.Error("failed to rename conversation", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("conversation renamed", "conversation_id", conversationID, "by", session.Username)
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]string{"name": body.Name})
+}
+
+// DELETE /api/conversations/{id}/members/{username}
+// Removing yourself = leave (any member). Removing someone else = owner only.
+// ponytail: if the last owner leaves, the group becomes unmanageable (no
+// rotate/rename/remove). Add ownership transfer if that ever bites.
+func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
+	session, ok := h.requireSession(w, r)
+	if !ok {
+		return
+	}
+	conversationID, ok := h.requireMember(w, r, session.Username)
+	if !ok {
+		return
+	}
+
+	target := r.PathValue("username")
+	if target == "" {
+		http.Error(w, "'username' is required", http.StatusBadRequest)
+		return
+	}
+	if target != session.Username && !h.requireOwner(w, r, conversationID, session.Username) {
+		return
+	}
+
+	if err := h.DB.RemoveMember(conversationID, target); err != nil {
+		slog.Error("failed to remove member", "error", err, "conversation_id", conversationID, "target", target)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	slog.Info("member removed", "conversation_id", conversationID, "target", target, "by", session.Username)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // POST /api/conversations/{id}/seen
 // Marks the conversation as seen by the caller, advancing their last_seen_at.
 func (h *Handler) Seen(w http.ResponseWriter, r *http.Request) {
@@ -338,10 +461,32 @@ func (h *Handler) sessionFromRequest(r *http.Request) (*auth.Session, bool) {
 	return h.Sessions.Get(token)
 }
 
+// requireOwner checks that the user is the owner of the conversation.
+func (h *Handler) requireOwner(w http.ResponseWriter, r *http.Request, conversationID, username string) bool {
+	role, err := h.DB.MemberRole(conversationID, username)
+	if err != nil {
+		slog.Error("failed to check member role", "error", err, "conversation_id", conversationID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return false
+	}
+	if role != "owner" {
+		http.Error(w, "forbidden: owner only", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 func generateID() (string, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generate id: %w", err)
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// isUniqueConstraintErr reports whether err is a SQLite UNIQUE constraint
+// failure. ponytail: string match on modernc's error message avoids pulling
+// in the driver's typed error; revisit if we switch drivers.
+func isUniqueConstraintErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint")
 }
