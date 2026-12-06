@@ -254,7 +254,9 @@ function consumeLoginErrorParam() {
     url.searchParams.delete('login_error');
     const query = url.searchParams.toString();
     window.history.replaceState({}, '', url.pathname + (query ? `?${query}` : '') + url.hash);
-    return LOGIN_ERROR_MESSAGES[code] || 'Sign-in failed. Please try again.';
+    return Object.hasOwn(LOGIN_ERROR_MESSAGES, code)
+        ? LOGIN_ERROR_MESSAGES[code]
+        : 'Sign-in failed. Please try again.';
 }
 
 // applyAuthOptions shows only the sign-in methods this server enabled. OAuth is
@@ -597,9 +599,23 @@ async function startOAuthLogin() {
             return;
         }
 
+        let redirectTarget = null;
+        try {
+            const parsed = new URL(data.redirect_url);
+            if (parsed.protocol === 'https:') {
+                redirectTarget = parsed.toString();
+            }
+        } catch {
+            redirectTarget = null;
+        }
+        if (!redirectTarget) {
+            setMessage('atproto-message', 'Sign-in failed. Please try again.');
+            return;
+        }
+
         // Leave the PDS URL and invite code in place: the browser restores this
         // page on a canceled sign-in, and a retry should not need retyping.
-        window.location.assign(data.redirect_url);
+        window.location.assign(redirectTarget);
     } catch (error) {
         console.error('OAuth sign in failed:', error);
         setMessage('atproto-message', 'Could not reach the server.');

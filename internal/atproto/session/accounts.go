@@ -341,15 +341,15 @@ func (a *PasswordAccounts) storeOAuth(did, handle string, tokens oauth.TokenSet)
 		return "", nil, err
 	}
 
-	access, err := a.sealer.Seal([]byte(tokens.AccessToken), AccountAAD(did, pds, oauthAccessColumn))
+	access, err := a.sealer.Seal([]byte(tokens.AccessToken), OAuthAccountAAD(did, pds, tokens.Issuer, oauthAccessColumn))
 	if err != nil {
 		return "", nil, err
 	}
-	refresh, err := a.sealer.Seal([]byte(tokens.RefreshToken), AccountAAD(did, pds, oauthRefreshColumn))
+	refresh, err := a.sealer.Seal([]byte(tokens.RefreshToken), OAuthAccountAAD(did, pds, tokens.Issuer, oauthRefreshColumn))
 	if err != nil {
 		return "", nil, err
 	}
-	dpopEnc, err := a.sealer.Seal(keyDER, AccountAAD(did, pds, dpopKeyColumn))
+	dpopEnc, err := a.sealer.Seal(keyDER, OAuthAccountAAD(did, pds, tokens.Issuer, dpopKeyColumn))
 	if err != nil {
 		return "", nil, err
 	}
@@ -490,15 +490,15 @@ func (a *PasswordAccounts) openOAuth(row *storage.ATPAccountRow) (oauthSecrets, 
 	if len(row.AccessJWTEnc) == 0 || len(row.RefreshJWTEnc) == 0 || len(row.DPoPKeyEnc) == 0 {
 		return oauthSecrets{}, fmt.Errorf("session: stored oauth session for %s is gone: %w", row.DID, ErrReauthRequired)
 	}
-	access, err := a.sealer.Open(row.AccessJWTEnc, AccountAAD(row.DID, pds, oauthAccessColumn))
+	access, err := a.sealer.Open(row.AccessJWTEnc, OAuthAccountAAD(row.DID, pds, row.OAuthIssuer, oauthAccessColumn))
 	if err != nil {
 		return oauthSecrets{}, err
 	}
-	refresh, err := a.sealer.Open(row.RefreshJWTEnc, AccountAAD(row.DID, pds, oauthRefreshColumn))
+	refresh, err := a.sealer.Open(row.RefreshJWTEnc, OAuthAccountAAD(row.DID, pds, row.OAuthIssuer, oauthRefreshColumn))
 	if err != nil {
 		return oauthSecrets{}, err
 	}
-	keyDER, err := a.sealer.Open(row.DPoPKeyEnc, AccountAAD(row.DID, pds, dpopKeyColumn))
+	keyDER, err := a.sealer.Open(row.DPoPKeyEnc, OAuthAccountAAD(row.DID, pds, row.OAuthIssuer, dpopKeyColumn))
 	if err != nil {
 		return oauthSecrets{}, err
 	}

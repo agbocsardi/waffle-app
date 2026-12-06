@@ -671,10 +671,22 @@ func TestValidateATProtoPublicURL(t *testing.T) {
 		t.Run("accept "+name, func(t *testing.T) {
 			base(t)
 			t.Setenv("WAFFLE_PUBLIC_URL", raw)
+			if raw != "" {
+				t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+			}
 
 			if err := config.Load().Validate(); err != nil {
 				t.Fatalf("expected public url %q to validate, got %v", raw, err)
 			}
 		})
 	}
+
+	t.Run("reject public url with insecure cookies even when dev login is enabled", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
+		t.Setenv("WAFFLE_SECURE_COOKIES", "false")
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("expected public url with insecure cookies to be rejected")
+		}
+	})
 }

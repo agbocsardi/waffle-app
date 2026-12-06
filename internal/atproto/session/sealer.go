@@ -51,6 +51,13 @@ func AccountAAD(did, canonicalPDS, column string) string {
 	return sealerAADPrefix + did + "\x00" + canonicalPDS + "\x00" + column
 }
 
+// OAuthAccountAAD binds an OAuth column in atp_accounts to its DID, canonical
+// PDS origin, authorization-server issuer, and column name so tampering with
+// oauth_issuer in SQLite fails decryption before any refresh request is sent.
+func OAuthAccountAAD(did, canonicalPDS, issuer, column string) string {
+	return sealerAADPrefix + "oauth\x00" + did + "\x00" + canonicalPDS + "\x00" + issuer + "\x00" + column
+}
+
 // Seal encrypts plaintext under aad with a fresh random nonce. The result is
 // version || nonce || ciphertext+tag.
 func (s *Sealer) Seal(plaintext []byte, aad string) ([]byte, error) {

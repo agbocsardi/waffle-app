@@ -579,7 +579,7 @@ func (c *Client) doAccount(ctx context.Context, acct Account, build func(attempt
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode > 299 {
-			wwwAuth := resp.Header.Get(wwwAuthenticateHeader)
+			wwwAuth := strings.Join(resp.Header.Values(wwwAuthenticateHeader), ", ")
 			status := resp.StatusCode
 			xerr := readXRPCError(resp)
 			resp.Body.Close()

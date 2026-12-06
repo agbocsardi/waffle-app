@@ -169,13 +169,13 @@ func (c Config) Validate() error {
 		if len(c.SecretKey) != 32 {
 			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SECRET_KEY decoding to exactly 32 bytes")
 		}
+		if c.PublicURL != "" && !c.SecureCookies {
+			return fmt.Errorf("config: WAFFLE_BACKEND=atproto OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
+		}
 		switch {
 		case c.ATProtoDevLogin:
 			// The password sign-in path is validated above; OAuth may also be on.
 		case c.PublicURL != "":
-			if !c.SecureCookies {
-				return fmt.Errorf("config: WAFFLE_BACKEND=atproto OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
-			}
 		case isLoopbackAddr(c.Addr):
 		default:
 			return fmt.Errorf("config: WAFFLE_BACKEND=atproto requires WAFFLE_ATPROTO_DEV_LOGIN=true, or OAuth served from a port-free HTTPS WAFFLE_PUBLIC_URL with WAFFLE_SECURE_COOKIES=true, or a loopback WAFFLE_ADDR (got %q)", c.Addr)

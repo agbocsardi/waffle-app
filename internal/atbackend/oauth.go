@@ -323,7 +323,14 @@ func (s *Server) sameOriginAllowed(r *http.Request) bool {
 		return true
 	}
 	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" {
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	wantScheme := "http"
+	if s.OAuthConfig.PublicURL != "" || s.Cookie.Secure {
+		wantScheme = "https"
+	}
+	if !strings.EqualFold(parsed.Scheme, wantScheme) {
 		return false
 	}
 	return strings.EqualFold(parsed.Host, r.Host)

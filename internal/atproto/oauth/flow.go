@@ -155,9 +155,15 @@ func (c *Client) Start(ctx context.Context, input string) (StartResult, error) {
 		return StartResult{}, fmt.Errorf("oauth: pushed authorization request returned an unusable request_uri: %w", ErrInvalidInput)
 	}
 
-	authorizeURL := target.Server.AuthorizationEndpoint +
-		"?client_id=" + url.QueryEscape(clientID) +
-		"&request_uri=" + url.QueryEscape(par.RequestURI)
+	authURL, err := url.Parse(target.Server.AuthorizationEndpoint)
+	if err != nil {
+		return StartResult{}, fmt.Errorf("oauth: parse authorization endpoint: %w", err)
+	}
+	q := authURL.Query()
+	q.Set("client_id", clientID)
+	q.Set("request_uri", par.RequestURI)
+	authURL.RawQuery = q.Encode()
+	authorizeURL := authURL.String()
 
 	return StartResult{
 		AuthorizeURL: authorizeURL,
@@ -373,8 +379,12 @@ func (c *Client) postDPoP(ctx context.Context, issuer, endpoint string, form url
 			prover.SetNonce(issuer, nonce)
 		}
 
-		if attempt == 0 && dpop.IsNonceError(resp.StatusCode, resp.Header.Get("WWW-Authenticate"), errorName(body)) {
-			continue
+		wwwAuth := strings.Join(resp.Header.Values("WWW-Authenticate"), ", ")
+		if dpop.IsNonceError(resp.StatusCode, wwwAuth, errorName(body)) {
+			if attempt == 0 && ok {
+				continue
+			}
+			return 0, nil, dpop.ErrNonceRequired
 		}
 		return resp.StatusCode, body, nil
 	}

@@ -187,26 +187,70 @@ func (db *DB) DeleteATPVideo(id string) error {
 // whose record key is in keepRKeys are kept regardless. It returns how many rows
 // were deleted.
 func (db *DB) PruneATPVideos(conversationID, authorDID string, keepRKeys []string, beforeWatermark int64) (int64, error) {
-	query := `
-		DELETE FROM atp_videos
-		WHERE conversation_id = ? AND author_did = ? AND indexed_at < ?`
-	args := []any{conversationID, authorDID, beforeWatermark}
-	if len(keepRKeys) > 0 {
-		query += ` AND rkey NOT IN (?` + strings.Repeat(",?", len(keepRKeys)-1) + `)`
-		for _, rkey := range keepRKeys {
-			args = append(args, rkey)
-		}
+	tx, err := db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("prune atproto videos: %w", err)
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`
+		SELECT id, rkey
+		FROM atp_videos
+		WHERE conversation_id = ? AND author_did = ? AND indexed_at < ?
+	`, conversationID, authorDID, beforeWatermark)
+	if err != nil {
+		return 0, fmt.Errorf("prune atproto videos: %w", err)
 	}
 
-	res, err := db.Exec(query, args...)
-	if err != nil {
+	keep := make(map[string]struct{}, len(keepRKeys))
+	for _, rkey := range keepRKeys {
+		keep[rkey] = struct{}{}
+	}
+	var staleIDs []string
+	for rows.Next() {
+		var id, rkey string
+		if err := rows.Scan(&id, &rkey); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("prune atproto videos: %w", err)
+		}
+		if _, ok := keep[rkey]; !ok {
+			staleIDs = append(staleIDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return 0, fmt.Errorf("prune atproto videos: %w", err)
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	rows.Close()
+
+	const chunkSize = 500
+	var deleted int64
+	for i := 0; i < len(staleIDs); i += chunkSize {
+		end := i + chunkSize
+		if end > len(staleIDs) {
+			end = len(staleIDs)
+		}
+		chunk := staleIDs[i:end]
+		args := make([]any, len(chunk))
+		for j, id := range chunk {
+			args[j] = id
+		}
+		query := `DELETE FROM atp_videos WHERE id IN (?` + strings.Repeat(",?", len(chunk)-1) + `)`
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return 0, fmt.Errorf("prune atproto videos: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("prune atproto videos: %w", err)
+		}
+		deleted += n
+	}
+
+	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("prune atproto videos: %w", err)
 	}
-	return n, nil
+	return deleted, nil
 }
 
 // ListATPVideos returns the videos of a conversation that its current members
