@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/session"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/auth"
@@ -112,6 +113,17 @@ type Server struct {
 	DefaultPDS string
 	DevLogin   bool
 	Now        func() time.Time
+
+	// OAuth is the AT Protocol OAuth client and OAuthStore persists completed
+	// grants. Sealer protects the per-login state both share.
+	OAuth       OAuthFlow
+	OAuthStore  OAuthStore
+	Sealer      *session.Sealer
+	OAuthConfig oauth.ClientConfig
+	// OAuthLogin mounts the OAuth routes; AllowedHost is the Host header they
+	// accept when the app is published behind a name.
+	OAuthLogin  bool
+	AllowedHost string
 
 	lockMu sync.Mutex
 	locks  map[string]*conversationLock
@@ -236,8 +248,14 @@ func (s *Server) Config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		Backend    string `json:"backend"`
 		DevLogin   bool   `json:"dev_login"`
+		OAuthLogin bool   `json:"oauth_login"`
 		DefaultPDS string `json:"default_pds"`
-	}{Backend: "atproto", DevLogin: s.DevLogin, DefaultPDS: s.DefaultPDS})
+	}{
+		Backend:    "atproto",
+		DevLogin:   s.DevLogin,
+		OAuthLogin: s.OAuthLogin,
+		DefaultPDS: s.DefaultPDS,
+	})
 }
 
 // Register mounts the AT Protocol backend's routes on mux.
@@ -245,6 +263,11 @@ func Register(mux *http.ServeMux, srv *Server) {
 	mux.HandleFunc("GET /api/config", srv.Config)
 	if srv.DevLogin {
 		mux.HandleFunc("POST /api/atproto/login", srv.Login)
+	}
+	if srv.OAuthLogin {
+		mux.HandleFunc("GET "+oauthClientMetadataPath, srv.OAuthClientMetadata)
+		mux.HandleFunc("POST /api/atproto/oauth/start", srv.OAuthStart)
+		mux.HandleFunc("GET /oauth/callback", srv.OAuthCallback)
 	}
 	mux.HandleFunc("GET /api/me", srv.Me)
 	mux.HandleFunc("POST /api/logout", srv.Logout)

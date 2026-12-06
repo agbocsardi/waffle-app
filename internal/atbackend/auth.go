@@ -36,26 +36,52 @@ var defaultSnowglobePDSOrigins = []string{
 	"https://pds-b.waffle.local.snowglobe.at",
 }
 
+// AuthWiring is the concrete dependency set of the AT Protocol auth layer. The
+// handlers only need the interfaces, but OAuth wiring has to reach the concrete
+// account store (to attach its refresher) and the sealer (to protect the
+// per-login state).
+type AuthWiring struct {
+	Accounts *session.PasswordAccounts
+	Login    PasswordLogin
+	Creds    CredentialSource
+	Sealer   *session.Sealer
+}
+
 // NewAuthWiring builds the AT Protocol session dependencies: the sealed account
 // store, password sign-in, and credential minting.
 func NewAuthWiring(db *storage.DB, cfg config.Config, httpClient *http.Client, resolve func(context.Context, string) (string, error), sp SpacesAPI) (AccountSource, PasswordLogin, CredentialSource, error) {
+	wiring, err := BuildAuthWiring(db, cfg, httpClient, resolve, sp)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return wiring.Accounts, wiring.Login, wiring.Creds, nil
+}
+
+// BuildAuthWiring is NewAuthWiring with the concrete account store and sealer,
+// so callers that wire OAuth can attach the refresher.
+func BuildAuthWiring(db *storage.DB, cfg config.Config, httpClient *http.Client, resolve func(context.Context, string) (string, error), sp SpacesAPI) (*AuthWiring, error) {
 	if db == nil {
-		return nil, nil, nil, errors.New("atbackend: database is required for auth wiring")
+		return nil, errors.New("atbackend: database is required for auth wiring")
 	}
 	if httpClient == nil {
-		return nil, nil, nil, errors.New("atbackend: http client is required for auth wiring")
+		return nil, errors.New("atbackend: http client is required for auth wiring")
 	}
 	if resolve == nil {
-		return nil, nil, nil, errors.New("atbackend: DID resolver is required for auth wiring")
+		return nil, errors.New("atbackend: DID resolver is required for auth wiring")
 	}
 
 	sealer, err := session.NewSealer(cfg.SecretKey)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 
 	accounts := session.NewPasswordAccounts(db, sealer, httpClient, resolve, defaultSnowglobePDSOrigins)
-	return accounts, accounts, NewCreds(accounts, sp), nil
+	return &AuthWiring{
+		Accounts: accounts,
+		Login:    accounts,
+		Creds:    NewCreds(accounts, sp),
+		Sealer:   sealer,
+	}, nil
 }
 
 // requireViewer resolves the signed-in viewer for a request. It writes a 401

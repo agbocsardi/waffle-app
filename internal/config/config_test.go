@@ -454,6 +454,83 @@ func TestValidateATProtoBackendRequirements(t *testing.T) {
 	})
 }
 
+// TestValidateATProtoOAuthOnlyStartup covers the OAuth-only ways in: a deployed
+// port-free HTTPS origin, and a loopback development server. Both keep the
+// password login off, so the Snowglobe pair is not required.
+func TestValidateATProtoOAuthOnlyStartup(t *testing.T) {
+	base := func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+	}
+
+	t.Run("public https with secure cookies", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
+		t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+
+		if err := config.Load().Validate(); err != nil {
+			t.Fatalf("public OAuth-only config should validate, got %v", err)
+		}
+	})
+
+	for _, addr := range []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"} {
+		t.Run("loopback "+addr, func(t *testing.T) {
+			base(t)
+			t.Setenv("WAFFLE_ADDR", addr)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("loopback OAuth config should validate, got %v", err)
+			}
+		})
+	}
+
+	t.Run("public https without secure cookies", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("public OAuth config without secure cookies must be rejected")
+		}
+	})
+
+	t.Run("no public url and not loopback", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_ADDR", ":8080")
+		t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("OAuth config that can publish no client_id must be rejected")
+		}
+	})
+
+	t.Run("missing secret key", func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
+		t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("OAuth-only atproto config without a secret key must be rejected")
+		}
+	})
+
+	t.Run("dev login and oauth together", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
+		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
+		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
+		t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+
+		if err := config.Load().Validate(); err != nil {
+			t.Fatalf("dev login plus OAuth should validate, got %v", err)
+		}
+	})
+}
+
 func TestValidateSQLiteDefaultPassesWithNoATProtoEnv(t *testing.T) {
 	clearBackendEnv(t)
 

@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 
 	"waffle-app/internal/atbackend"
 	"waffle-app/internal/atproto/identity"
+	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/atproto/transport"
 	"waffle-app/internal/auth"
@@ -135,9 +137,26 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 	if err != nil {
 		return fmt.Errorf("open atproto blob cache: %w", err)
 	}
-	accounts, loginSvc, creds, err := atbackend.NewAuthWiring(db, cfg, httpClient, resolver.PDSEndpoint, spacesClient)
+	wiring, err := atbackend.BuildAuthWiring(db, cfg, httpClient, resolver.PDSEndpoint, spacesClient)
 	if err != nil {
 		return fmt.Errorf("build atproto auth wiring: %w", err)
+	}
+
+	// OAuth needs a client_id the authorization server can fetch back. A
+	// deployment publishes it from its public origin; a loopback development
+	// server uses the port-based loopback client_id instead, which has no
+	// metadata document.
+	oauthConfig := oauth.ClientConfig{
+		PublicURL:    cfg.PublicURL,
+		LoopbackAddr: cfg.Addr,
+		Scope:        cfg.ATProtoOAuthScope,
+	}
+	oauthClient := &oauth.Client{HTTP: httpClient, ResolveDID: resolver.PDSEndpoint, Config: oauthConfig}
+	oauthClientID, err := atbackend.OAuthClientID(oauthConfig)
+	if err != nil {
+		slog.Warn("atproto: oauth login disabled, no client id can be published", "error", err)
+	} else {
+		wiring.Accounts.SetOAuth(oauthClient, oauthClientID)
 	}
 
 	tmpDir := filepath.Join(cfg.VideosDir, "atproto-uploads")
@@ -153,9 +172,9 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 	srv := &atbackend.Server{
 		DB:            db,
 		Cookie:        auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge},
-		Accounts:      accounts,
-		LoginSvc:      loginSvc,
-		Creds:         creds,
+		Accounts:      wiring.Accounts,
+		LoginSvc:      wiring.Login,
+		Creds:         wiring.Creds,
 		Spaces:        spacesClient,
 		Blobs:         blobs,
 		Queue:         queue,
@@ -166,6 +185,12 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 		BlobMaxBytes:  cfg.BlobMaxBytes,
 		DefaultPDS:    cfg.DefaultPDS,
 		DevLogin:      cfg.ATProtoDevLogin,
+		OAuth:         oauthClient,
+		OAuthStore:    wiring.Accounts,
+		Sealer:        wiring.Sealer,
+		OAuthConfig:   oauthConfig,
+		OAuthLogin:    oauthClientID != "",
+		AllowedHost:   oauthAllowedHost(cfg),
 	}
 	queue.RunJob = func(job videos.TranscodeJob) {
 		if err := srv.RunUploadJob(job.VideoID, job.InputPath, job.OutputPath, ""); err != nil {
@@ -183,4 +208,18 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 		slog.Warn("DEV PASSWORD LOGIN ENABLED")
 	}
 	return nil
+}
+
+// oauthAllowedHost is the Host header the OAuth routes must be addressed to. A
+// deployment publishes one name; a loopback development server takes any host,
+// because its redirect URI is already pinned to the loopback origin.
+func oauthAllowedHost(cfg config.Config) string {
+	if cfg.PublicURL == "" {
+		return ""
+	}
+	parsed, err := url.Parse(cfg.PublicURL)
+	if err != nil {
+		return ""
+	}
+	return parsed.Host
 }

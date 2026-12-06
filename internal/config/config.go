@@ -14,8 +14,8 @@ import (
 const (
 	// BackendSQLite stores everything in the local SQLite database (default).
 	BackendSQLite = "sqlite"
-	// BackendATProto is reserved for the AT Protocol backend. Selecting it is
-	// accepted by validation but the backend itself is not wired up yet.
+	// BackendATProto stores conversations and videos in AT Protocol spaces. It
+	// signs in with OAuth, or with a password behind the developer-only login.
 	BackendATProto = "atproto"
 )
 
@@ -161,15 +161,24 @@ func (c Config) Validate() error {
 		}
 	}
 
+	// The AT Protocol backend signs in either with a password (dev only) or with
+	// OAuth. OAuth needs a client_id the authorization server can fetch back, so
+	// it requires a port-free HTTPS public origin over secure cookies, or a
+	// loopback listen address for local development.
 	if c.Backend == BackendATProto {
 		if len(c.SecretKey) != 32 {
 			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SECRET_KEY decoding to exactly 32 bytes")
 		}
-		if !c.ATProtoDevLogin {
-			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_ATPROTO_DEV_LOGIN=true")
-		}
-		if !proxySet {
-			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SNOWGLOBE_PROXY and WAFFLE_SNOWGLOBE_CA")
+		switch {
+		case c.ATProtoDevLogin:
+			// The password sign-in path is validated above; OAuth may also be on.
+		case c.PublicURL != "":
+			if !c.SecureCookies {
+				return fmt.Errorf("config: WAFFLE_BACKEND=atproto OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
+			}
+		case isLoopbackAddr(c.Addr):
+		default:
+			return fmt.Errorf("config: WAFFLE_BACKEND=atproto requires WAFFLE_ATPROTO_DEV_LOGIN=true, or OAuth served from a port-free HTTPS WAFFLE_PUBLIC_URL with WAFFLE_SECURE_COOKIES=true, or a loopback WAFFLE_ADDR (got %q)", c.Addr)
 		}
 	}
 
