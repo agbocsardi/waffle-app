@@ -321,16 +321,41 @@
             font-size: 0.9rem;
             font-weight: 600;
         }
-        .dev-badge {
-            display: inline-block;
-            margin: 0 0 12px;
-            padding: 4px 10px;
-            border-radius: 999px;
-            background: #eef3ff;
-            color: #2f4a8a;
-            font-size: 0.78rem;
+        .dev-login {
+            padding-top: 14px;
+            border-top: 1px solid var(--line);
+        }
+        .dev-login summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            min-height: 44px;
+            color: var(--muted);
+            font-size: 0.95rem;
             font-weight: 700;
-            letter-spacing: 0.02em;
+            cursor: pointer;
+            list-style: none;
+        }
+        .dev-login summary::-webkit-details-marker {
+            display: none;
+        }
+        /* A dev-only deployment shows no disclosure, so the summary is hidden.
+           This must beat the flex rule above. */
+        .dev-login summary.hidden {
+            display: none;
+        }
+        .dev-login summary::after {
+            content: "›";
+            font-size: 1.4rem;
+            line-height: 1;
+            transform: rotate(90deg);
+            transition: transform 0.15s ease;
+        }
+        .dev-login[open] summary::after {
+            transform: rotate(-90deg);
+        }
+        .dev-login > .stack {
+            margin-top: 10px;
         }
         .new-dot {
             position: absolute;
@@ -388,6 +413,11 @@
             min-height: 1.4em;
             margin: 10px 0 0;
             color: var(--muted);
+        }
+        /* The sign-in card's status line sits mid-card, so it should not reserve
+           space while it is empty and leave a gap above the dev disclosure. */
+        #atproto-message:empty {
+            display: none;
         }
         .hidden {
             display: none;
@@ -489,18 +519,36 @@
             <div>
                 <h2>Sign in</h2>
                 <p class="subtle">Your groups live in your own AT Protocol space.</p>
-                <p id="dev-login-badge" class="dev-badge hidden">Dev login · Snowglobe</p>
-                <label class="field-label" for="atproto-pds">PDS URL</label>
-                <input type="url" id="atproto-pds" placeholder="https://pds.example.com" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false">
-                <label class="field-label" for="atproto-identifier">Handle</label>
-                <input type="text" id="atproto-identifier" placeholder="you.example.com" autocomplete="username" autocapitalize="none" spellcheck="false">
-                <label class="field-label" for="atproto-password">Password</label>
-                <input type="password" id="atproto-password" placeholder="App password" autocomplete="current-password">
-                <label class="field-label" for="atproto-invite">Invite code (optional)</label>
-                <input type="text" id="atproto-invite" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
-                <button id="atproto-login-button" type="button" onclick="signInWithATProto()">Sign In</button>
             </div>
+
+            <div id="atproto-oauth-block" class="stack hidden">
+                <label class="field-label" for="atproto-handle">Handle or PDS</label>
+                <input type="text" id="atproto-handle" placeholder="alice.bsky.social" autocomplete="username" autocapitalize="none" spellcheck="false">
+                <p class="subtle">Use a PDS URL instead if your handle doesn't resolve.</p>
+                <label class="field-label" for="atproto-oauth-invite">Invite code (optional)</label>
+                <input type="text" id="atproto-oauth-invite" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
+                <button id="atproto-oauth-button" type="button" onclick="startOAuthLogin()">Sign in with AT Protocol</button>
+                <p class="subtle">You'll approve the sign-in at your PDS, then come back here.</p>
+            </div>
+
             <p id="atproto-message" class="status-message" role="status"></p>
+
+            <details id="atproto-dev-login" class="dev-login hidden">
+                <summary id="atproto-dev-login-summary">Dev login · Snowglobe</summary>
+                <div class="stack">
+                    <div>
+                        <label class="field-label" for="atproto-pds">PDS URL</label>
+                        <input type="url" id="atproto-pds" placeholder="https://pds.example.com" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false">
+                        <label class="field-label" for="atproto-identifier">Handle</label>
+                        <input type="text" id="atproto-identifier" placeholder="you.example.com" autocomplete="username" autocapitalize="none" spellcheck="false">
+                        <label class="field-label" for="atproto-password">Password</label>
+                        <input type="password" id="atproto-password" placeholder="App password" autocomplete="current-password">
+                        <label class="field-label" for="atproto-invite">Invite code (optional)</label>
+                        <input type="text" id="atproto-invite" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
+                    </div>
+                    <button id="atproto-login-button" type="button" onclick="signInWithATProto()">Sign In</button>
+                </div>
+            </details>
         </div>
         
         <div id="app-section" class="stack hidden">

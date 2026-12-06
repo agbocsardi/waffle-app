@@ -1,4 +1,4 @@
-const CACHE_NAME = 'waffle-app-shell-v16';
+const CACHE_NAME = 'waffle-app-shell-v17';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -23,10 +23,17 @@ self.addEventListener('activate', event => {
   self.clients.claim();
 });
 
+// isBypassed reports paths that must never be cached or served from the app
+// shell: the API, and the OAuth routes (client metadata and callback), which
+// carry one-time credentials and always need the network.
+function isBypassed(pathname) {
+  return pathname.startsWith('/api/') || pathname.startsWith('/oauth/');
+}
+
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
 
-  if (event.request.method !== 'GET' || url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || isBypassed(url.pathname)) {
     return;
   }
 

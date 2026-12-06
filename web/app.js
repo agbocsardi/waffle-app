@@ -213,7 +213,7 @@ function prefillInviteCode() {
     if (!inviteCode) {
         return;
     }
-    ['invite-code', 'atproto-invite'].forEach(id => {
+    ['invite-code', 'atproto-oauth-invite', 'atproto-invite'].forEach(id => {
         const input = document.getElementById(id);
         if (input && !input.value) {
             input.value = inviteCode;
@@ -233,6 +233,63 @@ function currentAuthMessageId() {
     return backend === 'atproto' ? 'atproto-message' : 'auth-message';
 }
 
+// login_error messages map the coarse codes the OAuth callback redirects with
+// onto short, friendly copy. Unknown codes fall back to the generic failure line.
+const LOGIN_ERROR_MESSAGES = {
+    oauth_denied: 'Sign-in was canceled.',
+    oauth_expired: 'Sign-in expired. Please try again.',
+    oauth_invalid: 'Sign-in failed. Please try again.',
+    oauth_failed: 'Sign-in failed. Please try again.',
+};
+
+// consumeLoginErrorParam turns a failed OAuth redirect into a message and then
+// drops the query param, so a refresh doesn't repeat it. Returns '' when there
+// was no login error to report.
+function consumeLoginErrorParam() {
+    const code = new URLSearchParams(window.location.search).get('login_error');
+    if (!code) {
+        return '';
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete('login_error');
+    const query = url.searchParams.toString();
+    window.history.replaceState({}, '', url.pathname + (query ? `?${query}` : '') + url.hash);
+    return LOGIN_ERROR_MESSAGES[code] || 'Sign-in failed. Please try again.';
+}
+
+// applyAuthOptions shows only the sign-in methods this server enabled. OAuth is
+// the primary path; the dev password form sits behind a disclosure when both are
+// on, and is expanded when it is the only way in.
+function applyAuthOptions() {
+    const oauthBlock = document.getElementById('atproto-oauth-block');
+    const devLogin = document.getElementById('atproto-dev-login');
+    const oauthOn = !!(bootConfig && bootConfig.oauth_login);
+    const devOn = !!(bootConfig && bootConfig.dev_login);
+
+    if (oauthBlock) {
+        oauthBlock.classList.toggle('hidden', !oauthOn);
+    }
+    if (devLogin) {
+        devLogin.classList.toggle('hidden', !devOn);
+        devLogin.open = devOn && !oauthOn;
+    }
+    const devSummary = document.getElementById('atproto-dev-login-summary');
+    if (devSummary) {
+        // A dev-only deployment has nothing to disclose, so no summary is shown.
+        devSummary.classList.toggle('hidden', !oauthOn);
+    }
+
+    const defaultPDS = normalize(bootConfig && bootConfig.default_pds);
+    const pdsInput = document.getElementById('atproto-pds');
+    if (pdsInput && !pdsInput.value && defaultPDS) {
+        pdsInput.value = defaultPDS;
+    }
+
+    if (!oauthOn && !devOn) {
+        setMessage('atproto-message', 'Sign-in is not configured on this server.');
+    }
+}
+
 function showAuth() {
     document.getElementById('auth-loading').classList.add('hidden');
     document.getElementById('boot-error').classList.add('hidden');
@@ -242,14 +299,12 @@ function showAuth() {
     document.getElementById('auth-section').classList.toggle('hidden', isATP);
     document.getElementById('atproto-auth').classList.toggle('hidden', !isATP);
 
-    const devBadge = document.getElementById('dev-login-badge');
-    if (devBadge) {
-        devBadge.classList.toggle('hidden', !(bootConfig && bootConfig.dev_login));
-    }
-
-    const pdsInput = document.getElementById('atproto-pds');
-    if (pdsInput && !pdsInput.value && bootConfig && bootConfig.default_pds) {
-        pdsInput.value = bootConfig.default_pds;
+    if (isATP) {
+        applyAuthOptions();
+        const loginError = consumeLoginErrorParam();
+        if (loginError) {
+            setMessage('atproto-message', loginError);
+        }
     }
 
     prefillInviteCode();
@@ -363,6 +418,14 @@ function resetSession() {
     if (atpInvite) {
         atpInvite.value = '';
     }
+    const oauthInvite = document.getElementById('atproto-oauth-invite');
+    if (oauthInvite) {
+        oauthInvite.value = '';
+    }
+    const oauthHandle = document.getElementById('atproto-handle');
+    if (oauthHandle) {
+        oauthHandle.value = '';
+    }
 }
 
 function handleSessionExpired() {
@@ -474,6 +537,74 @@ async function submitPendingInvite() {
     } catch (error) {
         console.error('Error joining from invite link:', error);
         setMessage('app-message', 'Error joining group.');
+    }
+}
+
+// oauthStartErrorMessage turns a failed /api/atproto/oauth/start into one short
+// line. The server only sends coarse codes, never upstream text.
+function oauthStartErrorMessage(status, code) {
+    switch (code) {
+        case 'invalid_input':
+        case 'invalid_request':
+            return 'That handle or PDS URL was not recognised.';
+        case 'rate_limited':
+            return 'Too many sign-in attempts. Wait a moment, then try again.';
+        case 'oauth_capacity':
+            return 'Sign-in is busy right now. Please try again in a moment.';
+        case 'oauth_unavailable':
+            return 'AT Protocol sign-in is unavailable right now.';
+        default:
+            return status === 429
+                ? 'Too many sign-in attempts. Wait a moment, then try again.'
+                : 'Could not start sign-in. Please try again.';
+    }
+}
+
+// startOAuthLogin hands a handle or PDS URL to the server, which answers with the
+// PDS authorization URL to visit. The invite code travels in the request so the
+// callback can redeem it after the account is signed in.
+async function startOAuthLogin() {
+    const handleInput = document.getElementById('atproto-handle');
+    const inviteInput = document.getElementById('atproto-oauth-invite');
+    const identity = normalize(handleInput.value);
+    const inviteCode = normalize(inviteInput.value);
+
+    setMessage('atproto-message', '');
+    if (!identity) {
+        setMessage('atproto-message', 'Enter your handle or PDS URL.');
+        handleInput.focus();
+        return;
+    }
+
+    setLoading('atproto-oauth-button', true, 'Sign in with AT Protocol');
+    try {
+        const response = await fetch('/api/atproto/oauth/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ input: identity, invite_code: inviteCode })
+        });
+
+        if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            const code = (data && (data.error || data.message)) || '';
+            setMessage('atproto-message', oauthStartErrorMessage(response.status, code));
+            return;
+        }
+
+        const data = await response.json();
+        if (!data || !data.redirect_url) {
+            setMessage('atproto-message', 'Sign-in failed. Please try again.');
+            return;
+        }
+
+        // Leave the PDS URL and invite code in place: the browser restores this
+        // page on a canceled sign-in, and a retry should not need retyping.
+        window.location.assign(data.redirect_url);
+    } catch (error) {
+        console.error('OAuth sign in failed:', error);
+        setMessage('atproto-message', 'Could not reach the server.');
+    } finally {
+        setLoading('atproto-oauth-button', false);
     }
 }
 
@@ -974,9 +1105,17 @@ async function deleteVideo(videoId) {
             if (selectedConversation) {
                 loadVideos(selectedConversation.id);
             }
-        } else {
-            setMessage('upload-status', await readErrorMessage(response, 'Could not delete waffle.'));
+            return;
         }
+        if (response.status === 403) {
+            setMessage('upload-status', 'Only the uploader can delete this waffle.');
+            return;
+        }
+        if (response.status === 409) {
+            setMessage('upload-status', 'This waffle is still being published.');
+            return;
+        }
+        setMessage('upload-status', await readErrorMessage(response, 'Could not delete waffle.'));
     } catch (error) {
         console.error('Error deleting video:', error);
         setMessage('upload-status', 'Error deleting waffle.');
@@ -1138,9 +1277,11 @@ async function loadVideos(conversationId) {
             meta.appendChild(labelText);
             header.appendChild(meta);
 
-            // Published AT Protocol videos live in a space and cannot be deleted
-            // yet, so only failed uploads are deletable there.
-            const canDelete = mine && (backend === 'atproto' ? video.status === 'error' : true);
+            // A published AT Protocol video is a record in the author's own space,
+            // so their ready videos are deletable too. Videos still being
+            // published (pending/processing) are not, because the backend would
+            // reject the delete with 409 while the upload job is live.
+            const canDelete = mine && (backend === 'atproto' ? (video.status === 'error' || video.status === 'ready') : true);
             if (canDelete) {
                 const deleteButton = document.createElement('button');
                 deleteButton.type = 'button';
