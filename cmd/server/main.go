@@ -145,19 +145,38 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 		return fmt.Errorf("create atproto upload dir: %w", err)
 	}
 
+	rateLimiter := videos.NewRateLimiter(cfg.UploadRateLimit, time.Duration(cfg.UploadRateWindow)*time.Second)
+	loginLimiter := videos.NewRateLimiter(20, time.Minute)
+	inviteLimiter := videos.NewRateLimiter(20, time.Minute)
+	queue := videos.NewQueue(cfg.TranscodeWorkers, cfg.TranscodeQueue, db)
+
 	srv := &atbackend.Server{
-		DB:           db,
-		Cookie:       auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge},
-		Accounts:     accounts,
-		LoginSvc:     loginSvc,
-		Creds:        creds,
-		Spaces:       spacesClient,
-		Blobs:        blobs,
-		TmpDir:       tmpDir,
-		BlobMaxBytes: cfg.BlobMaxBytes,
-		DefaultPDS:   cfg.DefaultPDS,
-		DevLogin:     cfg.ATProtoDevLogin,
+		DB:            db,
+		Cookie:        auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge},
+		Accounts:      accounts,
+		LoginSvc:      loginSvc,
+		Creds:         creds,
+		Spaces:        spacesClient,
+		Blobs:         blobs,
+		Queue:         queue,
+		RateLimiter:   rateLimiter,
+		LoginLimiter:  loginLimiter,
+		InviteLimiter: inviteLimiter,
+		TmpDir:        tmpDir,
+		BlobMaxBytes:  cfg.BlobMaxBytes,
+		DefaultPDS:    cfg.DefaultPDS,
+		DevLogin:      cfg.ATProtoDevLogin,
 	}
+	queue.RunJob = func(job videos.TranscodeJob) {
+		if err := srv.RunUploadJob(job.VideoID, job.InputPath, job.OutputPath, ""); err != nil {
+			slog.Error("atproto upload job failed", "job_id", job.VideoID, "error", err)
+		}
+	}
+	if err := srv.RecoverJobs(); err != nil {
+		return fmt.Errorf("recover atproto upload jobs: %w", err)
+	}
+	queue.Start()
+
 	atbackend.Register(mux, srv)
 
 	if cfg.ATProtoDevLogin {

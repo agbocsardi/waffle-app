@@ -33,38 +33,6 @@ func TestSlice0ConfigHandler(t *testing.T) {
 	}
 }
 
-func TestSlice0StubsReturn501(t *testing.T) {
-	srv := &Server{DevLogin: true}
-	mux := http.NewServeMux()
-	Register(mux, srv)
-
-	cases := []struct{ method, path string }{
-		{http.MethodPost, "/api/atproto/login"},
-		{http.MethodGet, "/api/me"},
-		{http.MethodPost, "/api/logout"},
-		{http.MethodPost, "/api/conversations"},
-		{http.MethodGet, "/api/conversations"},
-		{http.MethodPost, "/api/conversations/join"},
-		{http.MethodGet, "/api/conversations/c1/members"},
-		{http.MethodPost, "/api/conversations/c1/seen"},
-		{http.MethodPost, "/api/conversations/c1/rotate-invite"},
-		{http.MethodPost, "/api/conversations/c1/rename"},
-		{http.MethodDelete, "/api/conversations/c1/members/bob"},
-		{http.MethodPost, "/api/upload"},
-		{http.MethodGet, "/api/videos"},
-		{http.MethodDelete, "/api/videos/v1"},
-		{http.MethodGet, "/api/videos/v1/stream"},
-		{http.MethodGet, "/api/videos/v1/poster"},
-	}
-	for _, tc := range cases {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
-		if rec.Code != http.StatusNotImplemented {
-			t.Errorf("%s %s = %d, want 501", tc.method, tc.path, rec.Code)
-		}
-	}
-}
-
 func TestSlice0LoginRouteOnlyWhenDevLogin(t *testing.T) {
 	mux := http.NewServeMux()
 	Register(mux, &Server{})
