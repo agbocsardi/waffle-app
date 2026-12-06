@@ -88,6 +88,7 @@ func clearBackendEnv(t *testing.T) {
 	for _, name := range []string{
 		"WAFFLE_BACKEND",
 		"WAFFLE_PLC_URL",
+		"WAFFLE_PUBLIC_URL",
 		"WAFFLE_SNOWGLOBE_PROXY",
 		"WAFFLE_SNOWGLOBE_CA",
 		"WAFFLE_BLOB_CACHE_DIR",
@@ -96,6 +97,7 @@ func clearBackendEnv(t *testing.T) {
 		"WAFFLE_ATPROTO_DEV_LOGIN",
 		"WAFFLE_SECRET_KEY",
 		"WAFFLE_ATPROTO_DEFAULT_PDS",
+		"WAFFLE_ATPROTO_OAUTH_SCOPE",
 	} {
 		t.Setenv(name, "")
 	}
@@ -512,5 +514,90 @@ func TestValidateIgnoresMalformedUnrelatedEnv(t *testing.T) {
 
 	if err := config.Load().Validate(); err != nil {
 		t.Fatalf("unrelated malformed env should not fail validation, got %v", err)
+	}
+}
+
+func TestLoadATProtoOAuthScope(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		clearBackendEnv(t)
+
+		if got := config.Load().ATProtoOAuthScope; got != "atproto transition:generic" {
+			t.Fatalf("ATProtoOAuthScope = %q, want the default scope", got)
+		}
+	})
+
+	t.Run("from env", func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_ATPROTO_OAUTH_SCOPE", "atproto transition:generic blob:image/*")
+
+		if got := config.Load().ATProtoOAuthScope; got != "atproto transition:generic blob:image/*" {
+			t.Fatalf("ATProtoOAuthScope = %q", got)
+		}
+	})
+}
+
+// TestValidatePublicURLIsLaxForSQLite guards the invite links the SQLite backend
+// builds from WAFFLE_PUBLIC_URL: they legitimately carry a port or a path.
+func TestValidatePublicURLIsLaxForSQLite(t *testing.T) {
+	for _, raw := range []string{
+		"https://waffle.example.com",
+		"http://localhost:8080",
+		"http://192.168.1.20:8080/waffle",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_PUBLIC_URL", raw)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("sqlite config with public url %q should validate, got %v", raw, err)
+			}
+		})
+	}
+}
+
+func TestValidateATProtoPublicURL(t *testing.T) {
+	base := func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
+		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
+		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+	}
+
+	for name, raw := range map[string]string{
+		"port":         "https://waffle.example.com:8443",
+		"http":         "http://waffle.example.com",
+		"path":         "https://waffle.example.com/waffle",
+		"query":        "https://waffle.example.com?x=1",
+		"fragment":     "https://waffle.example.com#frag",
+		"userinfo":     "https://user:pass@waffle.example.com",
+		"missing host": "https://",
+		"no scheme":    "waffle.example.com",
+	} {
+		t.Run("reject "+name, func(t *testing.T) {
+			base(t)
+			t.Setenv("WAFFLE_PUBLIC_URL", raw)
+
+			if err := config.Load().Validate(); err == nil {
+				t.Fatalf("expected public url %q to be rejected for the atproto backend", raw)
+			}
+		})
+	}
+
+	for name, raw := range map[string]string{
+		"empty":      "",
+		"bare":       "https://waffle.example.com",
+		"trailing /": "https://waffle.example.com/",
+	} {
+		t.Run("accept "+name, func(t *testing.T) {
+			base(t)
+			t.Setenv("WAFFLE_PUBLIC_URL", raw)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("expected public url %q to validate, got %v", raw, err)
+			}
+		})
 	}
 }

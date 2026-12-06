@@ -262,3 +262,112 @@ func TestATPSessionsCascadeWithAccount(t *testing.T) {
 		t.Fatalf("sessions = %d, want 0 after the account row was deleted", count)
 	}
 }
+
+func TestATPAccountDefaultsToPasswordAuthKind(t *testing.T) {
+	db := newTestDB(t)
+	seedATPAccount(t, db, "did:plc:alice")
+
+	row, err := db.GetATPAccount("did:plc:alice")
+	if err != nil {
+		t.Fatalf("GetATPAccount: %v", err)
+	}
+	if row.AuthKind != "password" {
+		t.Fatalf("AuthKind = %q, want password", row.AuthKind)
+	}
+	if row.OAuthIssuer != "" || row.DPoPKeyEnc != nil || !row.AccessExpiresAt.IsZero() {
+		t.Fatalf("unexpected OAuth fields %+v", row)
+	}
+}
+
+func TestATPAccountOAuthFieldsRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	expires := time.Date(2026, 5, 1, 12, 30, 0, 0, time.UTC)
+
+	if err := db.UpsertATPAccount(storage.ATPAccountRow{
+		DID:             "did:plc:alice",
+		Handle:          "alice.test",
+		PDSURL:          "https://pds-a.example.com",
+		AccessJWTEnc:    []byte("sealed-access"),
+		RefreshJWTEnc:   []byte("sealed-refresh"),
+		AuthKind:        "oauth",
+		OAuthIssuer:     "https://issuer.example.com",
+		DPoPKeyEnc:      []byte("sealed-dpop"),
+		AccessExpiresAt: expires,
+	}); err != nil {
+		t.Fatalf("UpsertATPAccount: %v", err)
+	}
+
+	row, err := db.GetATPAccount("did:plc:alice")
+	if err != nil {
+		t.Fatalf("GetATPAccount: %v", err)
+	}
+	if row.AuthKind != "oauth" {
+		t.Fatalf("AuthKind = %q, want oauth", row.AuthKind)
+	}
+	if row.OAuthIssuer != "https://issuer.example.com" {
+		t.Fatalf("OAuthIssuer = %q", row.OAuthIssuer)
+	}
+	if string(row.DPoPKeyEnc) != "sealed-dpop" {
+		t.Fatalf("DPoPKeyEnc = %q", row.DPoPKeyEnc)
+	}
+	if !row.AccessExpiresAt.Equal(expires) {
+		t.Fatalf("AccessExpiresAt = %v, want %v", row.AccessExpiresAt, expires)
+	}
+
+	// A plain password sign-in replaces the OAuth session it supersedes.
+	if err := db.UpsertATPAccount(storage.ATPAccountRow{
+		DID:           "did:plc:alice",
+		Handle:        "alice.test",
+		PDSURL:        "https://pds-a.example.com",
+		AccessJWTEnc:  []byte("pw-access"),
+		RefreshJWTEnc: []byte("pw-refresh"),
+	}); err != nil {
+		t.Fatalf("UpsertATPAccount (password): %v", err)
+	}
+
+	row, err = db.GetATPAccount("did:plc:alice")
+	if err != nil {
+		t.Fatalf("GetATPAccount: %v", err)
+	}
+	if row.AuthKind != "password" || row.OAuthIssuer != "" {
+		t.Fatalf("sign-in kind not replaced: %+v", row)
+	}
+	if row.DPoPKeyEnc != nil || !row.AccessExpiresAt.IsZero() {
+		t.Fatalf("OAuth secrets survived a password upsert: %+v", row)
+	}
+}
+
+func TestClearATPAccountTokensClearsOAuthSecrets(t *testing.T) {
+	db := newTestDB(t)
+	if err := db.UpsertATPAccount(storage.ATPAccountRow{
+		DID:             "did:plc:alice",
+		Handle:          "alice.test",
+		PDSURL:          "https://pds-a.example.com",
+		AccessJWTEnc:    []byte("sealed-access"),
+		RefreshJWTEnc:   []byte("sealed-refresh"),
+		AuthKind:        "oauth",
+		OAuthIssuer:     "https://issuer.example.com",
+		DPoPKeyEnc:      []byte("sealed-dpop"),
+		AccessExpiresAt: time.Now().UTC().Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("UpsertATPAccount: %v", err)
+	}
+
+	if err := db.ClearATPAccountTokens("did:plc:alice"); err != nil {
+		t.Fatalf("ClearATPAccountTokens: %v", err)
+	}
+
+	row, err := db.GetATPAccount("did:plc:alice")
+	if err != nil {
+		t.Fatalf("GetATPAccount: %v", err)
+	}
+	if len(row.AccessJWTEnc) != 0 || len(row.RefreshJWTEnc) != 0 {
+		t.Fatalf("tokens were not cleared: %+v", row)
+	}
+	if row.DPoPKeyEnc != nil {
+		t.Fatalf("DPoP key survived the purge: %q", row.DPoPKeyEnc)
+	}
+	if !row.AccessExpiresAt.IsZero() {
+		t.Fatalf("access expiry survived the purge: %v", row.AccessExpiresAt)
+	}
+}

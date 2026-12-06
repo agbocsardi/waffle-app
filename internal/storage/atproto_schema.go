@@ -100,9 +100,60 @@ func migrateATProto(db *sql.DB) error {
 
 		CREATE INDEX IF NOT EXISTS idx_atp_jobs_conv
 		ON atp_upload_jobs(conversation_id);
+
+		CREATE TABLE IF NOT EXISTS atp_oauth_states (
+			state_hash        TEXT PRIMARY KEY,
+			client_id         TEXT NOT NULL,
+			issuer            TEXT NOT NULL,
+			expected_did      TEXT NOT NULL DEFAULT '',
+			pds_url           TEXT NOT NULL DEFAULT '',
+			redirect_uri      TEXT NOT NULL,
+			invite_code       TEXT NOT NULL DEFAULT '',
+			dpop_nonce        TEXT NOT NULL DEFAULT '',
+			pkce_verifier_enc BLOB NOT NULL,
+			dpop_key_enc      BLOB NOT NULL,
+			expires_at        INTEGER NOT NULL
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_atp_oauth_states_exp
+		ON atp_oauth_states(expires_at);
 	`)
 	if err != nil {
 		return fmt.Errorf("create atproto tables: %w", err)
+	}
+
+	// OAuth support was added after the password-only backend shipped, so these
+	// columns are additive: existing DBs get them here, fresh DBs through the
+	// CREATE TABLE statements above plus these no-op ALTER checks.
+	for _, col := range []struct{ table, column, decl string }{
+		{"atp_accounts", "auth_kind", "TEXT NOT NULL DEFAULT 'password'"},
+		{"atp_accounts", "oauth_issuer", "TEXT NOT NULL DEFAULT ''"},
+		{"atp_accounts", "dpop_key_enc", "BLOB"},
+		{"atp_accounts", "access_expires_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"atp_videos", "indexed_at", "INTEGER NOT NULL DEFAULT 0"},
+	} {
+		if err := addColumnIfMissing(db, col.table, col.column, col.decl); err != nil {
+			return fmt.Errorf("add %s.%s: %w", col.table, col.column, err)
+		}
+	}
+
+	// Start the index clock above whatever this database already holds, so the
+	// strictly-increasing guarantee survives a restart or a backwards clock step.
+	return seedIndexWatermark(db)
+}
+
+// seedIndexWatermark advances the shared index clock past the highest indexed_at
+// already stored.
+func seedIndexWatermark(db *sql.DB) error {
+	var maxIndexed sql.NullInt64
+	if err := db.QueryRow(`SELECT MAX(indexed_at) FROM atp_videos`).Scan(&maxIndexed); err != nil {
+		return fmt.Errorf("read atp_videos.indexed_at: %w", err)
+	}
+
+	watermarkMu.Lock()
+	defer watermarkMu.Unlock()
+	if maxIndexed.Int64 > lastWatermark {
+		lastWatermark = maxIndexed.Int64
 	}
 	return nil
 }

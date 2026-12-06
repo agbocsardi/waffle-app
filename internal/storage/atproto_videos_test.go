@@ -3,6 +3,7 @@ package storage_test
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -402,5 +403,218 @@ func TestFailStaleATPUploadJobs(t *testing.T) {
 	}
 	if again != 0 {
 		t.Fatalf("second run marked %d jobs, want 0", again)
+	}
+}
+
+func indexedAt(t *testing.T, db *storage.DB, id string) int64 {
+	t.Helper()
+	var at int64
+	if err := db.QueryRow(`SELECT indexed_at FROM atp_videos WHERE id = ?`, id).Scan(&at); err != nil {
+		t.Fatalf("select indexed_at for %s: %v", id, err)
+	}
+	return at
+}
+
+func TestVideoIndexWatermarkIsStrictlyIncreasing(t *testing.T) {
+	db := newTestDB(t)
+
+	prev := db.VideoIndexWatermark()
+	for i := 0; i < 100; i++ {
+		next := db.VideoIndexWatermark()
+		if next <= prev {
+			t.Fatalf("watermark went backwards: %d then %d", prev, next)
+		}
+		prev = next
+	}
+}
+
+func TestATPVideoIndexWriteStampsWatermark(t *testing.T) {
+	db := newTestDB(t)
+	convID := seedATPConversation(t, db, "did:plc:alice")
+
+	video := storage.ATPVideo{
+		ID: "video-1", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "3abc",
+		RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC(),
+	}
+	if err := db.UpsertATPVideo(video); err != nil {
+		t.Fatalf("UpsertATPVideo: %v", err)
+	}
+	first := indexedAt(t, db, "video-1")
+	if first <= 0 {
+		t.Fatalf("indexed_at = %d, want a positive watermark", first)
+	}
+
+	// Re-indexing the same record key must move it forward, so a post-upsert scan
+	// watermark does not prune it.
+	if err := db.UpsertATPVideo(video); err != nil {
+		t.Fatalf("UpsertATPVideo (again): %v", err)
+	}
+	if second := indexedAt(t, db, "video-1"); second <= first {
+		t.Fatalf("indexed_at = %d after re-index, want > %d", second, first)
+	}
+
+	// A finalized upload is stamped the same way.
+	job := storage.ATPUploadJob{
+		ID: "3job", ConversationID: convID, AuthorDID: "did:plc:alice", Status: "publishing",
+	}
+	if err := db.CreateATPUploadJob(job); err != nil {
+		t.Fatalf("CreateATPUploadJob: %v", err)
+	}
+	if err := db.FinalizeATPUpload(storage.ATPVideo{
+		ID: "video-2", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "3job",
+		RecordCID: "rec2", VideoCID: "cid2", VideoSize: 20, CreatedAt: time.Now().UTC(),
+	}, job.ID); err != nil {
+		t.Fatalf("FinalizeATPUpload: %v", err)
+	}
+	if finalized := indexedAt(t, db, "video-2"); finalized <= 0 {
+		t.Fatalf("finalized indexed_at = %d, want a positive watermark", finalized)
+	}
+}
+
+func TestPruneATPVideosKeepsConcurrentWrites(t *testing.T) {
+	db := newTestDB(t)
+	convID := seedATPConversation(t, db, "did:plc:alice", "did:plc:bob")
+
+	for _, v := range []storage.ATPVideo{
+		{ID: "alice-old-1", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "old1",
+			RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC()},
+		{ID: "alice-old-2", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "old2",
+			RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC()},
+		{ID: "bob-old", ConversationID: convID, AuthorDID: "did:plc:bob", RKey: "old3",
+			RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC()},
+	} {
+		if err := db.UpsertATPVideo(v); err != nil {
+			t.Fatalf("UpsertATPVideo(%s): %v", v.ID, err)
+		}
+	}
+
+	// The scan captures the watermark before it enumerates records.
+	watermark := db.VideoIndexWatermark()
+
+	// An upload that finalizes mid-scan, and a record discovered by another scan,
+	// both index at or after the watermark.
+	job := storage.ATPUploadJob{
+		ID: "3fresh", ConversationID: convID, AuthorDID: "did:plc:alice", Status: "publishing",
+	}
+	if err := db.CreateATPUploadJob(job); err != nil {
+		t.Fatalf("CreateATPUploadJob: %v", err)
+	}
+	if err := db.FinalizeATPUpload(storage.ATPVideo{
+		ID: "alice-fresh", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "3fresh",
+		RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC(),
+	}, job.ID); err != nil {
+		t.Fatalf("FinalizeATPUpload: %v", err)
+	}
+	if err := db.UpsertATPVideo(storage.ATPVideo{
+		ID: "alice-late", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "late",
+		RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertATPVideo(late): %v", err)
+	}
+
+	// The scan saw only the two stale records.
+	deleted, err := db.PruneATPVideos(convID, "did:plc:alice", []string{"old1", "old2"}, watermark)
+	if err != nil {
+		t.Fatalf("PruneATPVideos: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("pruned %d kept rows, want 0", deleted)
+	}
+
+	deleted, err = db.PruneATPVideos(convID, "did:plc:alice", nil, watermark)
+	if err != nil {
+		t.Fatalf("PruneATPVideos: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("pruned %d rows, want the 2 stale ones", deleted)
+	}
+
+	for _, id := range []string{"alice-fresh", "alice-late", "bob-old"} {
+		if _, err := db.GetATPVideo(id); err != nil {
+			t.Fatalf("%s was pruned: %v", id, err)
+		}
+	}
+	for _, id := range []string{"alice-old-1", "alice-old-2"} {
+		if _, err := db.GetATPVideo(id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("%s survived the prune: %v", id, err)
+		}
+	}
+
+	// A second prune with the same watermark is a no-op.
+	again, err := db.PruneATPVideos(convID, "did:plc:alice", nil, watermark)
+	if err != nil {
+		t.Fatalf("PruneATPVideos (again): %v", err)
+	}
+	if again != 0 {
+		t.Fatalf("second prune removed %d rows, want 0", again)
+	}
+}
+
+func TestPruneATPVideosKeepsListedRKeys(t *testing.T) {
+	db := newTestDB(t)
+	convID := seedATPConversation(t, db, "did:plc:alice")
+
+	for _, rkey := range []string{"keep-me", "drop-1", "drop-2"} {
+		if err := db.UpsertATPVideo(storage.ATPVideo{
+			ID: "video-" + rkey, ConversationID: convID, AuthorDID: "did:plc:alice", RKey: rkey,
+			RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatalf("UpsertATPVideo(%s): %v", rkey, err)
+		}
+	}
+
+	watermark := db.VideoIndexWatermark()
+	deleted, err := db.PruneATPVideos(convID, "did:plc:alice", []string{"keep-me"}, watermark)
+	if err != nil {
+		t.Fatalf("PruneATPVideos: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("pruned %d rows, want 2", deleted)
+	}
+
+	videos, err := db.ListATPVideos(convID)
+	if err != nil {
+		t.Fatalf("ListATPVideos: %v", err)
+	}
+	if len(videos) != 1 || videos[0].RKey != "keep-me" {
+		t.Fatalf("kept videos = %+v", videos)
+	}
+}
+
+func TestVideoIndexWatermarkSurvivesReopen(t *testing.T) {
+	f, err := os.CreateTemp("", "waffle_watermark_*.db")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	path := f.Name()
+	f.Close()
+	t.Cleanup(func() { os.Remove(path) })
+
+	db, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	convID := seedATPConversation(t, db, "did:plc:alice")
+	if err := db.UpsertATPVideo(storage.ATPVideo{
+		ID: "video-1", ConversationID: convID, AuthorDID: "did:plc:alice", RKey: "3abc",
+		RecordCID: "rec", VideoCID: "cid", VideoSize: 10, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertATPVideo: %v", err)
+	}
+	stored := indexedAt(t, db, "video-1")
+	if err := db.Close(); err != nil {
+		t.Fatalf("close db: %v", err)
+	}
+
+	// A restarted process must never hand out a watermark at or below an already
+	// stored indexed_at, or a concurrent finalize could be pruned by a stale scan.
+	reopened, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+
+	if watermark := reopened.VideoIndexWatermark(); watermark <= stored {
+		t.Fatalf("watermark after reopen = %d, want > stored %d", watermark, stored)
 	}
 }

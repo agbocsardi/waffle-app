@@ -3,8 +3,40 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 )
+
+// watermarkMu serializes nextIndexWatermark so indexed_at values are strictly
+// increasing within this process.
+var (
+	watermarkMu   sync.Mutex
+	lastWatermark int64
+)
+
+// nextIndexWatermark returns a strictly increasing nanosecond timestamp used as
+// atp_videos.indexed_at. Upserts and prunes share this clock, so a row committed
+// while a scan is in flight always lands at or after the scan's watermark and
+// therefore survives that scan's prune.
+func nextIndexWatermark() int64 {
+	watermarkMu.Lock()
+	defer watermarkMu.Unlock()
+
+	now := time.Now().UTC().UnixNano()
+	if now <= lastWatermark {
+		now = lastWatermark + 1
+	}
+	lastWatermark = now
+	return now
+}
+
+// VideoIndexWatermark returns the watermark a feed scan must capture before it
+// enumerates records. PruneATPVideos with this value can never delete a row that
+// was indexed after the capture, including a concurrent upload finalize.
+func (db *DB) VideoIndexWatermark() int64 {
+	return nextIndexWatermark()
+}
 
 // ATPVideo indexes one published app.waffle.video record so the AT Protocol
 // backend can authorize and serve its blobs without trusting the caller.
@@ -41,18 +73,20 @@ func (db *DB) UpsertATPVideo(v ATPVideo) error {
 	_, err := db.Exec(`
 		INSERT INTO atp_videos (
 			id, conversation_id, author_did, rkey, record_cid,
-			video_cid, video_size, poster_cid, poster_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			video_cid, video_size, poster_cid, poster_size, created_at, indexed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (conversation_id, author_did, rkey) DO UPDATE SET
 			record_cid  = excluded.record_cid,
 			video_cid   = excluded.video_cid,
 			video_size  = excluded.video_size,
 			poster_cid  = excluded.poster_cid,
 			poster_size = excluded.poster_size,
-			created_at  = excluded.created_at
+			created_at  = excluded.created_at,
+			indexed_at  = excluded.indexed_at
 	`,
 		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
 		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
+		nextIndexWatermark(),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert atproto video: %w", err)
@@ -73,18 +107,20 @@ func (db *DB) FinalizeATPUpload(v ATPVideo, jobID string) error {
 	if _, err := tx.Exec(`
 		INSERT INTO atp_videos (
 			id, conversation_id, author_did, rkey, record_cid,
-			video_cid, video_size, poster_cid, poster_size, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			video_cid, video_size, poster_cid, poster_size, created_at, indexed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (conversation_id, author_did, rkey) DO UPDATE SET
 			record_cid  = excluded.record_cid,
 			video_cid   = excluded.video_cid,
 			video_size  = excluded.video_size,
 			poster_cid  = excluded.poster_cid,
 			poster_size = excluded.poster_size,
-			created_at  = excluded.created_at
+			created_at  = excluded.created_at,
+			indexed_at  = excluded.indexed_at
 	`,
 		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
 		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
+		nextIndexWatermark(),
 	); err != nil {
 		return fmt.Errorf("finalize atproto upload: %w", err)
 	}
@@ -143,6 +179,34 @@ func (db *DB) DeleteATPVideo(id string) error {
 		return fmt.Errorf("delete atproto video: %w", err)
 	}
 	return nil
+}
+
+// PruneATPVideos drops the indexed rows one author's feed scan no longer saw. Only
+// rows indexed before beforeWatermark are eligible, so an upload that finalized
+// mid-scan (it stamps indexed_at at or after the watermark) is never pruned. Rows
+// whose record key is in keepRKeys are kept regardless. It returns how many rows
+// were deleted.
+func (db *DB) PruneATPVideos(conversationID, authorDID string, keepRKeys []string, beforeWatermark int64) (int64, error) {
+	query := `
+		DELETE FROM atp_videos
+		WHERE conversation_id = ? AND author_did = ? AND indexed_at < ?`
+	args := []any{conversationID, authorDID, beforeWatermark}
+	if len(keepRKeys) > 0 {
+		query += ` AND rkey NOT IN (?` + strings.Repeat(",?", len(keepRKeys)-1) + `)`
+		for _, rkey := range keepRKeys {
+			args = append(args, rkey)
+		}
+	}
+
+	res, err := db.Exec(query, args...)
+	if err != nil {
+		return 0, fmt.Errorf("prune atproto videos: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("prune atproto videos: %w", err)
+	}
+	return n, nil
 }
 
 // ListATPVideos returns the videos of a conversation that its current members

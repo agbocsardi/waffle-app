@@ -52,6 +52,8 @@ type Config struct {
 	SecretKey []byte
 	// DefaultPDS is the PDS origin suggested to users at sign-in.
 	DefaultPDS string
+	// ATProtoOAuthScope is the OAuth scope requested from the user's PDS.
+	ATProtoOAuthScope string
 
 	// parseErr records numeric env vars that were set but could not be parsed.
 	// Load falls back to the default so the value stays usable, and Validate
@@ -98,9 +100,10 @@ func Load() Config {
 		BlobCacheMaxBytes: blobCacheMaxBytes,
 		BlobMaxBytes:      blobMaxBytes,
 
-		ATProtoDevLogin: envBool("WAFFLE_ATPROTO_DEV_LOGIN", false),
-		SecretKey:       secretKey,
-		DefaultPDS:      envString("WAFFLE_ATPROTO_DEFAULT_PDS", ""),
+		ATProtoDevLogin:   envBool("WAFFLE_ATPROTO_DEV_LOGIN", false),
+		SecretKey:         secretKey,
+		DefaultPDS:        envString("WAFFLE_ATPROTO_DEFAULT_PDS", ""),
+		ATProtoOAuthScope: envString("WAFFLE_ATPROTO_OAUTH_SCOPE", "atproto transition:generic"),
 
 		parseErr: errors.Join(parseErrs...),
 	}
@@ -135,6 +138,15 @@ func (c Config) Validate() error {
 	if c.DefaultPDS != "" {
 		if err := validateOrigin(c.DefaultPDS, "https"); err != nil {
 			return fmt.Errorf("config: invalid WAFFLE_ATPROTO_DEFAULT_PDS: %w", err)
+		}
+	}
+
+	// AT Protocol OAuth derives its client_id from this origin, which must be a
+	// bare host: no port, path, query or fragment. The SQLite backend keeps its
+	// laxer invite-link use of the same setting.
+	if c.Backend == BackendATProto && c.PublicURL != "" {
+		if err := validatePortFreeOrigin(c.PublicURL, "https"); err != nil {
+			return fmt.Errorf("config: invalid WAFFLE_PUBLIC_URL: %w", err)
 		}
 	}
 
@@ -191,6 +203,22 @@ func validateOrigin(raw, scheme string) error {
 	}
 	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
 		return errors.New("must be a bare origin without a path, query or fragment")
+	}
+	return nil
+}
+
+// validatePortFreeOrigin requires raw to be a bare scheme://host origin without a
+// port, so callers can derive an exact client identifier from it.
+func validatePortFreeOrigin(raw, scheme string) error {
+	if err := validateOrigin(raw, scheme); err != nil {
+		return err
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Port() != "" || strings.HasSuffix(u.Host, ":") {
+		return errors.New("must be a bare origin without a port")
 	}
 	return nil
 }

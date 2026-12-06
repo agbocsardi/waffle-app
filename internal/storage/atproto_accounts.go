@@ -17,22 +17,44 @@ type ATPAccountRow struct {
 	// stored session is no longer usable and the user must sign in again.
 	AccessJWTEnc  []byte
 	RefreshJWTEnc []byte
-	UpdatedAt     time.Time
+	// AuthKind is how the account signed in: "password" (the default) or
+	// "oauth". An empty value is stored as "password".
+	AuthKind string
+	// OAuthIssuer is the issuer the OAuth session belongs to; empty for
+	// password accounts.
+	OAuthIssuer string
+	// DPoPKeyEnc is the sealed DPoP key of an OAuth session, nil for password
+	// accounts.
+	DPoPKeyEnc []byte
+	// AccessExpiresAt is when the access token expires. The zero time is stored
+	// as 0 and means "unknown".
+	AccessExpiresAt time.Time
+	UpdatedAt       time.Time
 }
 
 // UpsertATPAccount stores an account and its sealed tokens, replacing any
 // previous row for the DID.
 func (db *DB) UpsertATPAccount(row ATPAccountRow) error {
 	_, err := db.Exec(`
-		INSERT INTO atp_accounts (did, handle, pds_url, access_jwt_enc, refresh_jwt_enc, updated_at)
-		VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+		INSERT INTO atp_accounts (
+			did, handle, pds_url, access_jwt_enc, refresh_jwt_enc,
+			auth_kind, oauth_issuer, dpop_key_enc, access_expires_at, updated_at
+		)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
 		ON CONFLICT(did) DO UPDATE SET
-			handle          = excluded.handle,
-			pds_url         = excluded.pds_url,
-			access_jwt_enc  = excluded.access_jwt_enc,
-			refresh_jwt_enc = excluded.refresh_jwt_enc,
-			updated_at      = CURRENT_TIMESTAMP
-	`, row.DID, row.Handle, row.PDSURL, row.AccessJWTEnc, row.RefreshJWTEnc)
+			handle            = excluded.handle,
+			pds_url           = excluded.pds_url,
+			access_jwt_enc    = excluded.access_jwt_enc,
+			refresh_jwt_enc   = excluded.refresh_jwt_enc,
+			auth_kind         = excluded.auth_kind,
+			oauth_issuer      = excluded.oauth_issuer,
+			dpop_key_enc      = excluded.dpop_key_enc,
+			access_expires_at = excluded.access_expires_at,
+			updated_at        = CURRENT_TIMESTAMP
+	`,
+		row.DID, row.Handle, row.PDSURL, row.AccessJWTEnc, row.RefreshJWTEnc,
+		authKindOrDefault(row.AuthKind), row.OAuthIssuer, row.DPoPKeyEnc, unixOrZero(row.AccessExpiresAt),
+	)
 	if err != nil {
 		return fmt.Errorf("upsert atproto account: %w", err)
 	}
@@ -43,16 +65,22 @@ func (db *DB) UpsertATPAccount(row ATPAccountRow) error {
 // exist.
 func (db *DB) GetATPAccount(did string) (*ATPAccountRow, error) {
 	row := &ATPAccountRow{}
+	var accessExpiresAt int64
 	err := db.QueryRow(`
-		SELECT did, handle, pds_url, access_jwt_enc, refresh_jwt_enc, updated_at
+		SELECT did, handle, pds_url, access_jwt_enc, refresh_jwt_enc,
+		       auth_kind, oauth_issuer, dpop_key_enc, access_expires_at, updated_at
 		FROM atp_accounts WHERE did = ?
-	`, did).Scan(&row.DID, &row.Handle, &row.PDSURL, &row.AccessJWTEnc, &row.RefreshJWTEnc, &row.UpdatedAt)
+	`, did).Scan(
+		&row.DID, &row.Handle, &row.PDSURL, &row.AccessJWTEnc, &row.RefreshJWTEnc,
+		&row.AuthKind, &row.OAuthIssuer, &row.DPoPKeyEnc, &accessExpiresAt, &row.UpdatedAt,
+	)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows
 		}
 		return nil, fmt.Errorf("get atproto account: %w", err)
 	}
+	row.AccessExpiresAt = unixTimeOrZero(accessExpiresAt)
 	return row, nil
 }
 
@@ -62,13 +90,41 @@ func (db *DB) GetATPAccount(did string) (*ATPAccountRow, error) {
 func (db *DB) ClearATPAccountTokens(did string) error {
 	_, err := db.Exec(`
 		UPDATE atp_accounts
-		SET access_jwt_enc = X'', refresh_jwt_enc = X'', updated_at = CURRENT_TIMESTAMP
+		SET access_jwt_enc = X'', refresh_jwt_enc = X'',
+		    dpop_key_enc = NULL, access_expires_at = 0,
+		    updated_at = CURRENT_TIMESTAMP
 		WHERE did = ?
 	`, did)
 	if err != nil {
 		return fmt.Errorf("clear atproto account tokens: %w", err)
 	}
 	return nil
+}
+
+// authKindOrDefault keeps the stored sign-in kind explicit, so a row written
+// before the column existed (or by a caller that left it empty) still reports
+// the password login it was created by.
+func authKindOrDefault(kind string) string {
+	if kind == "" {
+		return "password"
+	}
+	return kind
+}
+
+// unixOrZero stores the zero time as 0 so the column stays NOT NULL.
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UTC().Unix()
+}
+
+// unixTimeOrZero reverses unixOrZero.
+func unixTimeOrZero(secs int64) time.Time {
+	if secs == 0 {
+		return time.Time{}
+	}
+	return time.Unix(secs, 0).UTC()
 }
 
 // CreateATPSession records a browser session for an AT Protocol account. The
