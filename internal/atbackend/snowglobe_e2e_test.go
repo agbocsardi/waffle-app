@@ -24,6 +24,7 @@ import (
 
 	"waffle-app/internal/atproto/httpsig"
 	"waffle-app/internal/atproto/identity"
+	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/atproto/transport"
 	"waffle-app/internal/auth"
@@ -143,22 +144,42 @@ func TestSnowglobeE2E(t *testing.T) {
 			t.Fatalf("blobcache.New: %v", err)
 		}
 		cfg := config.Config{
-			Backend:         config.BackendATProto,
-			ATProtoDevLogin: true,
-			SecretKey:       secretKey,
-			DefaultPDS:      e2ePDSA,
+			Backend:           config.BackendATProto,
+			ATProtoDevLogin:   true,
+			SecretKey:         secretKey,
+			DefaultPDS:        e2ePDSA,
+			ATProtoOAuthScope: oauth.ScopeDefault,
+			Addr:              "127.0.0.1:8080",
 		}
-		accounts, loginSvc, creds, err := NewAuthWiring(d, cfg, httpClient, resolver.PDSEndpoint, sp)
+		wiring, err := BuildAuthWiring(d, cfg, httpClient, resolver.PDSEndpoint, sp)
 		if err != nil {
-			t.Fatalf("NewAuthWiring: %v", err)
+			t.Fatalf("BuildAuthWiring: %v", err)
+		}
+		oauthCfg := oauth.ClientConfig{
+			LoopbackAddr: cfg.Addr,
+			Scope:        cfg.ATProtoOAuthScope,
+			ClientName:   "Wednesday Waffle",
+		}
+		oauthClient := &oauth.Client{
+			HTTP:       httpClient,
+			ResolveDID: resolver.PDSEndpoint,
+			Config:     oauthCfg,
+		}
+		if clientID, err := OAuthClientID(oauthCfg); err == nil {
+			wiring.Accounts.SetOAuth(oauthClient, clientID)
 		}
 		q := videos.NewQueue(1, 8, d)
 		srv := &Server{
 			DB:           d,
 			Cookie:       auth.CookieConfig{Secure: false, MaxAge: 3600},
-			Accounts:     accounts,
-			LoginSvc:     loginSvc,
-			Creds:        creds,
+			Accounts:     wiring.Accounts,
+			LoginSvc:     wiring.Accounts,
+			OAuthStore:   wiring.Accounts,
+			Sealer:       wiring.Sealer,
+			Creds:        wiring.Creds,
+			OAuth:        oauthClient,
+			OAuthConfig:  oauthCfg,
+			OAuthLogin:   true,
 			Spaces:       sp,
 			Blobs:        blobs,
 			Queue:        q,
@@ -362,14 +383,32 @@ func TestSnowglobeE2E(t *testing.T) {
 		}
 	}
 
-	// 7. Alice removes Bob -> Bob's next stream returns 403 AND host-side credential exchange is forbidden.
+	// 6b. Non-author (Alice) cannot delete Bob's published video (403); author (Bob) deletes it (204) and Alice's feed refreshes empty.
+	delAliceResp, _ := doJSON(t, aliceClient, http.MethodDelete, ts.URL+"/api/videos/"+readyVideoID, nil)
+	if delAliceResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("alice delete bob video = %d, want 403", delAliceResp.StatusCode)
+	}
+	delBobResp, delBobBody := doJSON(t, bobClient, http.MethodDelete, ts.URL+"/api/videos/"+readyVideoID, nil)
+	if delBobResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("bob delete own video = %d body=%s, want 204", delBobResp.StatusCode, string(delBobBody))
+	}
+	afterDelResp, afterDelBody := doJSON(t, aliceClient, http.MethodGet, ts.URL+"/api/videos?conversation_id="+url.QueryEscape(conv.ID), nil)
+	if afterDelResp.StatusCode != http.StatusOK {
+		t.Fatalf("alice list after delete = %d", afterDelResp.StatusCode)
+	}
+	var afterDelList []json.RawMessage
+	if err := json.Unmarshal(afterDelBody, &afterDelList); err != nil || len(afterDelList) != 0 {
+		t.Fatalf("expected empty video list after author delete, got %s", string(afterDelBody))
+	}
+
+	// 7. Alice removes Bob -> host-side credential exchange is forbidden.
 	remResp, remBody := doJSON(t, aliceClient, http.MethodDelete, ts.URL+"/api/conversations/"+conv.ID+"/members/"+url.PathEscape(bobLogin.DID), nil)
 	if remResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("remove bob status = %d body=%s", remResp.StatusCode, string(remBody))
 	}
-	bobStreamResp, _ := doJSON(t, bobClient, http.MethodGet, ts.URL+"/api/videos/"+readyVideoID+"/stream", nil)
-	if bobStreamResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("removed bob stream = %d, want 403", bobStreamResp.StatusCode)
+	bobListResp, _ := doJSON(t, bobClient, http.MethodGet, ts.URL+"/api/videos?conversation_id="+url.QueryEscape(conv.ID), nil)
+	if bobListResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("removed bob list = %d, want 403", bobListResp.StatusCode)
 	}
 	// Prove revocation at the space host directly with a fresh credential exchange.
 	bobAcct, err := srv.Accounts.Account(context.Background(), bobLogin.DID)
@@ -380,6 +419,20 @@ func TestSnowglobeE2E(t *testing.T) {
 	signer, _ := httpsig.NewSigner(key)
 	if _, err := sp.GetSpaceCredential(context.Background(), bobAcct, conv.SpaceURI, signer); !errors.Is(err, spaces.ErrForbidden) {
 		t.Fatalf("host-side GetSpaceCredential for removed bob = %v, want ErrForbidden", err)
+	}
+
+	// 8. Live OAuth PAR start against pds-a on Snowglobe (exercises real DPoP + PAR + nonce retry).
+	parResp, parBody := doJSON(t, newCookieClient(t), http.MethodPost, ts.URL+"/api/atproto/oauth/start", map[string]string{
+		"input": e2ePDSA,
+	})
+	if parResp.StatusCode != http.StatusOK {
+		t.Fatalf("live OAuth PAR start = %d body=%s", parResp.StatusCode, string(parBody))
+	}
+	var parOut struct {
+		RedirectURL string `json:"redirect_url"`
+	}
+	if err := json.Unmarshal(parBody, &parOut); err != nil || !strings.HasPrefix(parOut.RedirectURL, e2ePDSA+"/oauth/authorize?") || !strings.Contains(parOut.RedirectURL, "request_uri=") {
+		t.Fatalf("unexpected OAuth redirect_url: %s", string(parBody))
 	}
 
 	// 8. Restart simulation: new Server + fresh in-memory signers + same DB; Alice's stream still works.
