@@ -64,3 +64,14 @@ Picked up from the polish pass on 2026-06-13. Current state: backups, human-read
 ---
 
 When resuming, run `go test ./...` and check Rodney screenshots on `390x844` before committing.
+
+
+## ATProto Spaces Backend (`atproto-spaces` branch — 2026-12-06)
+
+- [x] **Phase 1 (Core ATProto Spaces packages, stdlib-only):** `internal/atproto/{transport,httpsig,identity,spaces}` + `internal/blobcache` (verified disk cache, singleflight, Range `206` serving) + live Snowglobe cross-PDS test against `uhl`.
+- [x] **Phase 2 (Live server wiring & UI):** `internal/atproto/session` (AES-256-GCM sealed tokens), `internal/atbackend` (separate `waffle_atp_session` cookie, conversations/invites, ffmpeg→PDS upload pipeline, auth-before-cache scoped Range proxy), `web/` ATProto UI + boot config, live Snowglobe E2E (`TestSnowglobeE2E`).
+- [x] **Phase 3 (OAuth 2.0 + DPoP & Published Video Deletion):** `internal/atproto/dpop` (RFC 9449 ES256), `internal/atproto/oauth` (PAR, PKCE S256, anti-mix-up checks, loopback & public client metadata, refresh), `com.atproto.space.deleteRecord` + watermarked chunked upstream pruning, `web/` OAuth login UI + SW `/oauth/` bypass (`v18`), full Gemini 4 Neon audits & fixes.
+- [ ] **Phase 4 (Next):**
+  - Confidential OAuth client (`private_key_jwt` + JWKS) for longer owner refresh lifetimes.
+  - Real-device iPhone standalone PWA OAuth redirect + cookie test.
+  - Optional `atgrp` (`gh.waffle.local.snowglobe.at`) group-host integration for group-owned Spaces independent of a single creator's PDS.
