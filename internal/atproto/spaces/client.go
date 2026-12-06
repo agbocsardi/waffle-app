@@ -490,7 +490,8 @@ func (c *Client) do(req *http.Request, out any) error {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	const maxJSONResponseBytes = 8 << 20
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(out); err != nil {
 		return fmt.Errorf("spaces: decode %s response: %w", req.URL.Path, err)
 	}
 	return nil

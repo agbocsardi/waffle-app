@@ -52,7 +52,7 @@ func (db *DB) UpsertATPVideo(v ATPVideo) error {
 			created_at  = excluded.created_at
 	`,
 		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
-		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), v.CreatedAt,
+		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert atproto video: %w", err)
@@ -84,7 +84,7 @@ func (db *DB) FinalizeATPUpload(v ATPVideo, jobID string) error {
 			created_at  = excluded.created_at
 	`,
 		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
-		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), v.CreatedAt,
+		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
 	); err != nil {
 		return fmt.Errorf("finalize atproto upload: %w", err)
 	}

@@ -181,20 +181,6 @@ func (s *Server) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conversations := make([]conversationResponse, 0, len(summaries))
-	for _, summary := range summaries {
-		conversations = append(conversations, conversationResponse{
-			ID:         summary.ID,
-			SpaceURI:   summary.SpaceURI,
-			Title:      summary.Title,
-			InviteCode: summary.InviteCode,
-			Role:       summary.Role,
-			OwnerDID:   summary.OwnerDID,
-			NewCount:   summary.NewCount,
-			CreatedAt:  summary.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
-		})
-	}
-
 	writeJSON(w, http.StatusOK, struct {
 		DID           string                 `json:"did"`
 		Handle        string                 `json:"handle"`
@@ -204,7 +190,7 @@ func (s *Server) Me(w http.ResponseWriter, r *http.Request) {
 		DID:           viewer.DID,
 		Handle:        viewer.Handle,
 		Username:      viewer.Handle,
-		Conversations: conversations,
+		Conversations: toConversationResponses(summaries),
 	})
 }
 

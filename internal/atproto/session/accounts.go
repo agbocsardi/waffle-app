@@ -97,6 +97,8 @@ func (a *PasswordAccounts) Login(ctx context.Context, pdsURL, identifier, passwo
 	}
 
 	handle := a.handleFor(tokens)
+	unlock := a.locks.lock(tokens.DID)
+	defer unlock()
 	if err := a.store(tokens, handle); err != nil {
 		return "", "", err
 	}

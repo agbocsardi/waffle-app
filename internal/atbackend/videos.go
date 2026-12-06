@@ -441,6 +441,15 @@ func (s *Server) serveVideoBlob(w http.ResponseWriter, r *http.Request, v Viewer
 	cid := blob.Ref.Link
 	fetch := func(fetchCtx context.Context) (io.ReadCloser, error) {
 		body, _, err := s.Spaces.GetBlob(fetchCtx, cred, video.AuthorDID, cid)
+		if err == nil || !errors.Is(err, spaces.ErrUnauthorized) {
+			return body, err
+		}
+		freshCred, credErr := s.Creds.Get(fetchCtx, v, conv.SpaceURI)
+		if credErr != nil {
+			return nil, credErr
+		}
+		cred = freshCred
+		body, _, err = s.Spaces.GetBlob(fetchCtx, cred, video.AuthorDID, cid)
 		return body, err
 	}
 
@@ -448,6 +457,11 @@ func (s *Server) serveVideoBlob(w http.ResponseWriter, r *http.Request, v Viewer
 	switch {
 	case err == nil:
 		return
+	case errors.Is(err, ErrReauthRequired):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error":   "reauth_required",
+			"message": "sign in again",
+		})
 	case errors.Is(err, blobcache.ErrIntegrity):
 		http.Error(w, "upstream error", http.StatusBadGateway)
 	case errors.Is(err, blobcache.ErrTooLarge):
@@ -634,6 +648,7 @@ func (s *Server) RunUploadJob(jobID, inputPath, outputPath, posterPath string) e
 		return fmt.Errorf("atproto upload %s: load job: %w", jobID, err)
 	}
 	if err := s.DB.UpdateATPUploadJobStatus(jobID, "processing"); err != nil {
+		s.failJob(jobID)
 		return fmt.Errorf("atproto upload %s: mark processing: %w", jobID, err)
 	}
 
@@ -641,7 +656,6 @@ func (s *Server) RunUploadJob(jobID, inputPath, outputPath, posterPath string) e
 	if transcode == nil {
 		transcode = ffmpegTranscode
 	}
-	ctx := context.Background()
 	if err := transcode(inputPath, outputPath, posterPath); err != nil {
 		s.failJob(jobID)
 		return fmt.Errorf("atproto upload %s: transcode: %w", jobID, err)
@@ -654,10 +668,13 @@ func (s *Server) RunUploadJob(jobID, inputPath, outputPath, posterPath string) e
 	}
 
 	if err := s.DB.UpdateATPUploadJobStatus(jobID, "publishing"); err != nil {
+		s.failJob(jobID)
 		return fmt.Errorf("atproto upload %s: mark publishing: %w", jobID, err)
 	}
 
-	published, err := s.publishUpload(ctx, job, conv, outputPath, posterPath)
+	pubCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	published, err := s.publishUpload(pubCtx, job, conv, outputPath, posterPath)
 	if err != nil {
 		s.failJob(jobID)
 		return fmt.Errorf("atproto upload %s: publish: %w", jobID, err)
@@ -686,6 +703,13 @@ func (s *Server) publishUpload(ctx context.Context, job *storage.ATPUploadJob, c
 		videoRef = spaces.BlobRef{}
 		posterRef = nil
 		recordRef = spaces.RecordRef{}
+
+		// Fail fast before uploading blobs if the author was already removed.
+		if _, ok, err := s.DB.ATPMemberRole(job.ConversationID, job.AuthorDID); err != nil {
+			return err
+		} else if !ok {
+			return errAuthorRemoved
+		}
 
 		ref, err := s.uploadBlobFromFile(ctx, acct, outputPath, videoMimeType)
 		if err != nil {
@@ -758,6 +782,9 @@ func (s *Server) uploadBlobFromFile(ctx context.Context, acct spaces.Account, pa
 	}
 	if info.Size() <= 0 {
 		return spaces.BlobRef{}, fmt.Errorf("%s is empty", filepath.Base(path))
+	}
+	if s.BlobMaxBytes > 0 && info.Size() > s.BlobMaxBytes {
+		return spaces.BlobRef{}, fmt.Errorf("%w: %s size %d exceeds limit %d", blobcache.ErrTooLarge, filepath.Base(path), info.Size(), s.BlobMaxBytes)
 	}
 	return s.Spaces.UploadBlob(ctx, acct, mimeType, f, info.Size())
 }

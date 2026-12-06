@@ -36,6 +36,28 @@ type conversationResponse struct {
 	OwnerDID   string `json:"owner_did"`
 	NewCount   int    `json:"new_count"`
 	CreatedAt  string `json:"created_at,omitempty"`
+	LastSeenAt string `json:"last_seen_at,omitempty"`
+}
+
+func toConversationResponses(summaries []storage.ATPConversationSummary) []conversationResponse {
+	out := make([]conversationResponse, 0, len(summaries))
+	for _, summary := range summaries {
+		item := conversationResponse{
+			ID:         summary.ID,
+			SpaceURI:   summary.SpaceURI,
+			Title:      summary.Title,
+			InviteCode: summary.InviteCode,
+			Role:       summary.Role,
+			OwnerDID:   summary.OwnerDID,
+			NewCount:   summary.NewCount,
+			CreatedAt:  summary.CreatedAt.UTC().Format(time.RFC3339),
+		}
+		if summary.LastSeenAt != nil {
+			item.LastSeenAt = summary.LastSeenAt.UTC().Format(time.RFC3339)
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 // memberResponse is one member in a member listing.
@@ -45,16 +67,8 @@ type memberResponse struct {
 	Role   string `json:"role"`
 }
 
-// conversationList loads the conversations the viewer belongs to. It keeps the
-// signature Me resolves today; a package-level function has no Server and so no
-// database handle, so it reports errNotImplemented until Me calls
-// s.conversationSummaries instead.
-func conversationList(ctx context.Context, v Viewer) ([]storage.ATPConversation, error) {
-	return nil, errNotImplemented
-}
-
 // conversationSummaries loads the conversations the viewer belongs to, with
-// their role, unread count and last activity. ListConversations uses it.
+// their role, unread count and last activity. ListConversations and Me use it.
 func (s *Server) conversationSummaries(ctx context.Context, v Viewer) ([]storage.ATPConversationSummary, error) {
 	return s.DB.ListATPConversationsForDID(v.DID)
 }
@@ -70,6 +84,7 @@ func (s *Server) CreateConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) createConversation(w http.ResponseWriter, r *http.Request, v Viewer) {
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	body := struct {
 		Title string `json:"title"`
 	}{}
@@ -162,20 +177,7 @@ func (s *Server) listConversations(w http.ResponseWriter, r *http.Request, v Vie
 		return
 	}
 
-	out := make([]conversationResponse, 0, len(summaries))
-	for _, summary := range summaries {
-		out = append(out, conversationResponse{
-			ID:         summary.ID,
-			SpaceURI:   summary.SpaceURI,
-			Title:      summary.Title,
-			InviteCode: summary.InviteCode,
-			Role:       summary.Role,
-			OwnerDID:   summary.OwnerDID,
-			NewCount:   summary.NewCount,
-			CreatedAt:  summary.CreatedAt.UTC().Format(time.RFC3339),
-		})
-	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, toConversationResponses(summaries))
 }
 
 // JoinConversation handles POST /api/conversations/join. The space membership is
@@ -194,6 +196,7 @@ func (s *Server) joinConversation(w http.ResponseWriter, r *http.Request, v View
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	body := struct {
 		InviteCode string `json:"invite_code"`
 	}{}
@@ -424,6 +427,7 @@ func (s *Server) renameConversation(w http.ResponseWriter, r *http.Request, v Vi
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	body := struct {
 		Title string `json:"title"`
 	}{}
@@ -514,15 +518,19 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, v Viewer) 
 		return s.Spaces.RemoveMember(r.Context(), owner, conv.SpaceURI, targetDID)
 	})
 	if err != nil {
-		if errors.Is(err, ErrReauthRequired) {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"error":   "owner_reauth_required",
-				"message": "conversation owner must sign in again",
-			})
+		var xerr *spaces.XRPCError
+		alreadyGone := errors.Is(err, spaces.ErrNotFound) && (!errors.As(err, &xerr) || (xerr.Name != "SpaceNotFound" && xerr.Name != "SpaceDeleted"))
+		if !alreadyGone {
+			if errors.Is(err, ErrReauthRequired) {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error":   "owner_reauth_required",
+					"message": "conversation owner must sign in again",
+				})
+				return
+			}
+			writeUpstreamErr(w, err)
 			return
 		}
-		writeUpstreamErr(w, err)
-		return
 	}
 
 	if err := s.DB.RemoveATPMember(id, targetDID); err != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"waffle-app/internal/atproto/httpsig"
 	"waffle-app/internal/atproto/spaces"
@@ -18,12 +19,22 @@ import (
 // It remembers only the per-session request signing key: the signed credential
 // itself is fetched fresh on every call, because it is short-lived and a cached
 // one would turn a single upstream rejection into a stale cache for everyone.
+const (
+	maxCachedSigners = 1024
+	signerIdleTTL    = 2 * time.Hour
+)
+
+type cachedSigner struct {
+	signer   *httpsig.Signer
+	lastUsed time.Time
+}
+
 type Creds struct {
 	accounts AccountSource
 	spaces   SpacesAPI
 
 	mu      sync.Mutex
-	signers map[string]*httpsig.Signer
+	signers map[string]cachedSigner
 }
 
 // NewCreds returns a CredentialSource backed by accounts.
@@ -31,7 +42,7 @@ func NewCreds(accounts AccountSource, sp SpacesAPI) *Creds {
 	return &Creds{
 		accounts: accounts,
 		spaces:   sp,
-		signers:  make(map[string]*httpsig.Signer),
+		signers:  make(map[string]cachedSigner),
 	}
 }
 
@@ -87,10 +98,34 @@ func (c *Creds) signer(sessionKey string) (*httpsig.Signer, error) {
 		return nil, errors.New("atbackend: session key is required")
 	}
 
+	now := time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if signer, ok := c.signers[sessionKey]; ok {
-		return signer, nil
+	if entry, ok := c.signers[sessionKey]; ok {
+		entry.lastUsed = now
+		c.signers[sessionKey] = entry
+		return entry.signer, nil
+	}
+
+	if len(c.signers) >= maxCachedSigners {
+		cutoff := now.Add(-signerIdleTTL)
+		for k, v := range c.signers {
+			if v.lastUsed.Before(cutoff) {
+				delete(c.signers, k)
+			}
+		}
+		if len(c.signers) >= maxCachedSigners {
+			var oldestKey string
+			var oldestUsed time.Time
+			for k, v := range c.signers {
+				if oldestKey == "" || v.lastUsed.Before(oldestUsed) {
+					oldestKey, oldestUsed = k, v.lastUsed
+				}
+			}
+			if oldestKey != "" {
+				delete(c.signers, oldestKey)
+			}
+		}
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -101,6 +136,6 @@ func (c *Creds) signer(sessionKey string) (*httpsig.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("atbackend: build request signer: %w", err)
 	}
-	c.signers[sessionKey] = signer
+	c.signers[sessionKey] = cachedSigner{signer: signer, lastUsed: now}
 	return signer, nil
 }

@@ -73,8 +73,29 @@ func (r *Resolver) PDSEndpoint(ctx context.Context, did string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	const maxCacheEntries = 1024
+	now := r.now()
 	r.mu.Lock()
-	r.cache[did] = cacheEntry{endpoint: endpoint, expires: r.now().Add(r.ttl)}
+	if len(r.cache) >= maxCacheEntries {
+		for k, v := range r.cache {
+			if !now.Before(v.expires) {
+				delete(r.cache, k)
+			}
+		}
+		if len(r.cache) >= maxCacheEntries {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, v := range r.cache {
+				if oldestKey == "" || v.expires.Before(oldestExp) {
+					oldestKey, oldestExp = k, v.expires
+				}
+			}
+			if oldestKey != "" {
+				delete(r.cache, oldestKey)
+			}
+		}
+	}
+	r.cache[did] = cacheEntry{endpoint: endpoint, expires: now.Add(r.ttl)}
 	r.mu.Unlock()
 	return endpoint, nil
 }

@@ -10,6 +10,14 @@ let selectedConversation = null;
 // opens it. Used to badge feed videos as "New". Captured (not refetched) so the
 // 3s auto-refresh during transcoding doesn't wipe the dots mid-session.
 let currentFeedSeenAt = null;
+let videoPollTimer = null;
+
+function clearVideoPollTimer() {
+    if (videoPollTimer) {
+        clearTimeout(videoPollTimer);
+        videoPollTimer = null;
+    }
+}
 
 // ---- Pull-to-refresh ----
 const PULL_THRESHOLD = 70;
@@ -324,6 +332,7 @@ function applyIdentity(data) {
 // resetSession clears all signed-in state and view data without touching the
 // server. Used by logout and by session-expiry handling.
 function resetSession() {
+    clearVideoPollTimer();
     currentUser = null;
     currentUserId = null;
     selectedConversation = null;
@@ -412,11 +421,7 @@ async function restoreSession() {
         document.getElementById('auth-section').classList.add('hidden');
         document.getElementById('atproto-auth').classList.add('hidden');
         document.getElementById('app-section').classList.remove('hidden');
-        if (backend === 'atproto') {
-            await loadConversations();
-        } else {
-            renderConversations(data.conversations || []);
-        }
+        renderConversations(data.conversations || []);
         submitPendingInvite();
     } catch (error) {
         console.error('Error restoring session:', error);
@@ -706,6 +711,7 @@ function timeAgo(date) {
 }
 
 function showHome() {
+    clearVideoPollTimer();
     selectedConversation = null;
     currentFeedSeenAt = null;
     document.getElementById('home-panel').classList.remove('hidden');
@@ -720,6 +726,7 @@ function showHome() {
 }
 
 function selectConversation(conversation) {
+    clearVideoPollTimer();
     selectedConversation = conversation;
     // Capture the threshold for per-video "New" dots BEFORE marking seen, so
     // this session's dots reflect what was new when the user opened.
@@ -798,6 +805,9 @@ async function loadMembers(conversationId) {
             return;
         }
         const rawMembers = await response.json();
+        if (!selectedConversation || selectedConversation.id !== conversationId) {
+            return;
+        }
         const members = (Array.isArray(rawMembers) ? rawMembers : (rawMembers && rawMembers.members) || []).map(normalizeMember);
         const conversation = selectedConversation || {};
         const ownerId = conversation.owner_did || conversation.owner_id || conversation.owner || '';
@@ -1082,6 +1092,9 @@ async function loadVideos(conversationId) {
         }
 
         const videos = await response.json();
+        if (!selectedConversation || selectedConversation.id !== conversationId) {
+            return;
+        }
         const videosList = document.getElementById('videos-list');
         videosList.innerHTML = '';
 
@@ -1169,8 +1182,12 @@ async function loadVideos(conversationId) {
             videosList.appendChild(div);
         });
 
+        clearVideoPollTimer();
         if (hasActiveVideos && selectedConversation && selectedConversation.id === conversationId) {
-            setTimeout(() => loadVideos(conversationId), 3000);
+            videoPollTimer = setTimeout(() => {
+                videoPollTimer = null;
+                loadVideos(conversationId);
+            }, 3000);
         }
     } catch (error) {
         console.error('Error loading videos:', error);

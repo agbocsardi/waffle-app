@@ -19,6 +19,7 @@ type ATPConversationSummary struct {
 	CreatedAt     time.Time
 	NewCount      int
 	LatestVideoAt *time.Time
+	LastSeenAt    *time.Time
 }
 
 // CreateATPConversation inserts a conversation and its owner membership in one
@@ -82,7 +83,7 @@ func (db *DB) GetATPConversationByInvite(inviteCode string) (*ATPConversation, e
 // same resolution the SQLite backend's upload timestamps have.
 func (db *DB) ListATPConversationsForDID(did string) ([]ATPConversationSummary, error) {
 	rows, err := db.Query(`
-		SELECT c.id, c.space_uri, c.owner_did, c.title, c.invite_code, c.created_at, m.role,
+		SELECT c.id, c.space_uri, c.owner_did, c.title, c.invite_code, c.created_at, m.role, m.last_seen_at,
 		       (
 		           SELECT COUNT(*)
 		           FROM atp_videos v
@@ -117,12 +118,16 @@ func (db *DB) ListATPConversationsForDID(did string) ([]ATPConversationSummary, 
 	summaries := make([]ATPConversationSummary, 0)
 	for rows.Next() {
 		s := ATPConversationSummary{}
-		var latest sql.NullTime
+		var lastSeen, latest sql.NullTime
 		if err := rows.Scan(
-			&s.ID, &s.SpaceURI, &s.OwnerDID, &s.Title, &s.InviteCode, &s.CreatedAt, &s.Role,
+			&s.ID, &s.SpaceURI, &s.OwnerDID, &s.Title, &s.InviteCode, &s.CreatedAt, &s.Role, &lastSeen,
 			&s.NewCount, &latest,
 		); err != nil {
 			return nil, fmt.Errorf("scan atproto conversation: %w", err)
+		}
+		if lastSeen.Valid {
+			at := lastSeen.Time
+			s.LastSeenAt = &at
 		}
 		if latest.Valid {
 			at := latest.Time
