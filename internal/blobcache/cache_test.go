@@ -984,3 +984,155 @@ func TestOpenAndServe_ZeroLengthBlob(t *testing.T) {
 		t.Fatalf("got status %d len %d, want 200 len 0", rec.Code, rec.Body.Len())
 	}
 }
+
+// countingErrFetcher counts calls and always fails.
+type countingErrFetcher struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (f *countingErrFetcher) fetch() FetchFunc {
+	return func(context.Context) (io.ReadCloser, error) {
+		f.mu.Lock()
+		f.calls++
+		f.mu.Unlock()
+		return nil, f.err
+	}
+}
+
+func (f *countingErrFetcher) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func TestOpenScopedNamespacesDoNotShareHits(t *testing.T) {
+	c := newTestCache(t, 1<<20, 1<<20)
+	bl := makeBlob(t, 'p', 4096)
+
+	goodA := &fetcher{}
+	fa, err := c.OpenScoped(context.Background(), "at://did:plc:alice/space/app.waffle.conversation/a", bl.cid, bl.size, goodA.fetch(bl.data))
+	if err != nil {
+		t.Fatalf("OpenScoped namespace A: %v", err)
+	}
+	if got := readFile(t, fa); !bytes.Equal(got, bl.data) {
+		t.Fatal("namespace A content mismatch")
+	}
+	fa.Close()
+	if goodA.count() != 1 {
+		t.Fatalf("namespace A fetches = %d, want 1", goodA.count())
+	}
+
+	// Namespace B carries the same CID but must run its own fetch. Its failure
+	// must surface instead of being masked by namespace A's warm entry.
+	boom := errors.New("namespace B upstream down")
+	failingB := &countingErrFetcher{err: boom}
+	if _, err := c.OpenScoped(context.Background(), "at://did:plc:bob/space/app.waffle.conversation/b", bl.cid, bl.size, failingB.fetch()); !errors.Is(err, boom) {
+		t.Fatalf("namespace B OpenScoped = %v, want %v", err, boom)
+	}
+	if failingB.count() != 1 {
+		t.Fatalf("namespace B fetches = %d, want 1", failingB.count())
+	}
+
+	// An unfetched namespace must not hit either, even when fetches are refused.
+	if _, err := c.OpenScoped(context.Background(), "", bl.cid, bl.size, (&countingErrFetcher{err: boom}).fetch()); !errors.Is(err, boom) {
+		t.Fatalf("unscoped Open = %v, want %v", err, boom)
+	}
+
+	// A successful namespace B fill is stored under its own key alongside A.
+	goodB := &fetcher{}
+	fb, err := c.OpenScoped(context.Background(), "at://did:plc:bob/space/app.waffle.conversation/b", bl.cid, bl.size, goodB.fetch(bl.data))
+	if err != nil {
+		t.Fatalf("OpenScoped namespace B: %v", err)
+	}
+	fb.Close()
+	if goodB.count() != 1 {
+		t.Fatalf("namespace B fetches = %d, want 1", goodB.count())
+	}
+
+	if names := dirEntries(t, c.dir); len(names) != 2 {
+		t.Fatalf("cache files = %v, want one file per namespace", names)
+	}
+	if c.used != 2*bl.size {
+		t.Fatalf("used = %d, want %d", c.used, 2*bl.size)
+	}
+
+	// A's entry is still a hit for A.
+	goodA2 := &countingErrFetcher{err: errors.New("must not fetch")}
+	fa2, err := c.OpenScoped(context.Background(), "at://did:plc:alice/space/app.waffle.conversation/a", bl.cid, bl.size, goodA2.fetch())
+	if err != nil {
+		t.Fatalf("namespace A hit: %v", err)
+	}
+	fa2.Close()
+	if goodA2.count() != 0 {
+		t.Fatalf("namespace A refetched %d times", goodA2.count())
+	}
+}
+
+func TestServeScopedUsesNamespace(t *testing.T) {
+	c := newTestCache(t, 1<<20, 1<<20)
+	bl := makeBlob(t, 'q', 512)
+
+	fetch := (&fetcher{}).fetch(bl.data)
+	rec := httptest.NewRecorder()
+	if err := c.ServeScoped(rec, httptest.NewRequest(http.MethodGet, "/x", nil), "ns-a", bl.cid, bl.size, "video/mp4", fetch); err != nil {
+		t.Fatalf("ServeScoped ns-a: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200", rec.Code)
+	}
+
+	// A different namespace must fetch on its own, so a failing fetch is an error.
+	boom := errors.New("other namespace down")
+	err := c.ServeScoped(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/x", nil), "ns-b", bl.cid, bl.size, "video/mp4", (&countingErrFetcher{err: boom}).fetch())
+	if !errors.Is(err, boom) {
+		t.Fatalf("ServeScoped ns-b = %v, want %v", err, boom)
+	}
+}
+
+func TestScopedNamespacesShareGlobalBudget(t *testing.T) {
+	// The global budget fits exactly two 100-byte blobs.
+	c := newTestCache(t, 200, 100)
+	a := makeBlob(t, 'r', 100)
+	b := makeBlob(t, 's', 100)
+	d := makeBlob(t, 't', 100)
+	f := &fetcher{}
+
+	openScoped := func(namespace string, bl testBlob, fetch FetchFunc) (*os.File, error) {
+		return c.OpenScoped(context.Background(), namespace, bl.cid, bl.size, fetch)
+	}
+
+	fa, err := openScoped("ns-1", a, f.fetch(a.data))
+	if err != nil {
+		t.Fatalf("fill ns-1: %v", err)
+	}
+	fa.Close()
+	fb, err := openScoped("ns-2", b, f.fetch(b.data))
+	if err != nil {
+		t.Fatalf("fill ns-2: %v", err)
+	}
+	fb.Close()
+	if c.used != 200 {
+		t.Fatalf("used = %d, want 200", c.used)
+	}
+
+	// A third fill in a different namespace evicts from the same global budget.
+	fd, err := openScoped("ns-3", d, f.fetch(d.data))
+	if err != nil {
+		t.Fatalf("fill ns-3: %v", err)
+	}
+	fd.Close()
+	if c.used != 200 || c.used > c.maxBytes {
+		t.Fatalf("used = %d, want 200 (max %d)", c.used, c.maxBytes)
+	}
+	if names := dirEntries(t, c.dir); len(names) != 2 {
+		t.Fatalf("cache files = %v, want 2", names)
+	}
+
+	// The evicted blob's namespace must fetch again rather than hit.
+	boom := errors.New("evicted")
+	if _, err := openScoped("ns-1", a, (&countingErrFetcher{err: boom}).fetch()); !errors.Is(err, boom) {
+		t.Fatalf("evicted ns-1 OpenScoped = %v, want %v", err, boom)
+	}
+}

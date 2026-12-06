@@ -1,11 +1,20 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
+
+	"waffle-app/internal/atbackend"
+	"waffle-app/internal/atproto/identity"
+	"waffle-app/internal/atproto/spaces"
+	"waffle-app/internal/atproto/transport"
 	"waffle-app/internal/auth"
+	"waffle-app/internal/blobcache"
 	"waffle-app/internal/config"
 	"waffle-app/internal/conversations"
 	"waffle-app/internal/storage"
@@ -20,9 +29,12 @@ func main() {
 	slog.SetDefault(logger)
 
 	cfg := config.Load()
-	cookieConfig := auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge}
+	if err := cfg.Validate(); err != nil {
+		slog.Error("invalid configuration", "error", err)
+		os.Exit(1)
+	}
 
-	slog.Info("starting waffle server", "addr", cfg.Addr)
+	slog.Info("starting waffle server", "addr", cfg.Addr, "backend", cfg.Backend)
 
 	// Create videos directory
 	if err := os.MkdirAll(cfg.VideosDir, 0755); err != nil {
@@ -38,11 +50,36 @@ func main() {
 	}
 	defer db.Close()
 
+	mux := http.NewServeMux()
+	switch cfg.Backend {
+	case config.BackendATProto:
+		if err := registerATProto(mux, cfg, db); err != nil {
+			slog.Error("failed to configure atproto backend", "error", err)
+			os.Exit(1)
+		}
+	default:
+		if err := registerSQLite(mux, cfg, db); err != nil {
+			slog.Error("failed to configure sqlite backend", "error", err)
+			os.Exit(1)
+		}
+	}
+
+	// Serve static files
+	mux.Handle("/", http.FileServer(http.Dir("web")))
+
+	slog.Info("server listening", "addr", cfg.Addr)
+	if err := http.ListenAndServe(cfg.Addr, mux); err != nil {
+		slog.Error("server error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// registerSQLite wires the original invite-code backend.
+func registerSQLite(mux *http.ServeMux, cfg config.Config, db *storage.DB) error {
 	// Initialize session store
 	sessions, err := auth.NewStore(db.DB)
 	if err != nil {
-		slog.Error("failed to initialize session store", "error", err)
-		os.Exit(1)
+		return fmt.Errorf("initialize session store: %w", err)
 	}
 
 	// Initialize transcoding queue
@@ -50,6 +87,7 @@ func main() {
 	transcodeQueue.Start()
 
 	// Initialize upload limits
+	cookieConfig := auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge}
 	rateLimiter := videos.NewRateLimiter(cfg.UploadRateLimit, time.Duration(cfg.UploadRateWindow)*time.Second)
 	quota := videos.NewQuota(db, cfg.UploadQuotaBytes)
 
@@ -59,7 +97,10 @@ func main() {
 	videoHandler := videos.NewHandler(db, sessions, transcodeQueue, rateLimiter, quota, cfg.VideosDir)
 
 	// Routes
-	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"backend": "sqlite"})
+	})
 	mux.HandleFunc("POST /api/conversations/join", convHandler.Join)
 	mux.HandleFunc("GET /api/me", convHandler.Me)
 	mux.HandleFunc("POST /api/logout", convHandler.Logout)
@@ -75,13 +116,52 @@ func main() {
 	mux.HandleFunc("DELETE /api/videos/{id}", videoHandler.Delete)
 	mux.HandleFunc("GET /api/videos/{id}/stream", videoHandler.Stream)
 	mux.HandleFunc("GET /api/videos/{id}/poster", videoHandler.Poster)
+	return nil
+}
 
-	// Serve static files
-	mux.Handle("/", http.FileServer(http.Dir("web")))
-
-	slog.Info("server listening", "addr", cfg.Addr)
-	if err := http.ListenAndServe(cfg.Addr, mux); err != nil {
-		slog.Error("server error", "error", err)
-		os.Exit(1)
+// registerATProto wires the AT Protocol backend. The upload queue is left for
+// its own slice, which starts it after RecoverJobs.
+func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) error {
+	httpClient, err := transport.NewClient(transport.Options{ProxyURL: cfg.SnowglobeProxy, CAFile: cfg.SnowglobeCA})
+	if err != nil {
+		return fmt.Errorf("build atproto transport: %w", err)
 	}
+	resolver, err := identity.NewResolver(httpClient, cfg.PLCURL)
+	if err != nil {
+		return fmt.Errorf("build atproto identity resolver: %w", err)
+	}
+	spacesClient := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
+	blobs, err := blobcache.New(cfg.BlobCacheDir, cfg.BlobCacheMaxBytes, cfg.BlobMaxBytes)
+	if err != nil {
+		return fmt.Errorf("open atproto blob cache: %w", err)
+	}
+	accounts, loginSvc, creds, err := atbackend.NewAuthWiring(db, cfg, httpClient, resolver.PDSEndpoint, spacesClient)
+	if err != nil {
+		return fmt.Errorf("build atproto auth wiring: %w", err)
+	}
+
+	tmpDir := filepath.Join(cfg.VideosDir, "atproto-uploads")
+	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
+		return fmt.Errorf("create atproto upload dir: %w", err)
+	}
+
+	srv := &atbackend.Server{
+		DB:           db,
+		Cookie:       auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge},
+		Accounts:     accounts,
+		LoginSvc:     loginSvc,
+		Creds:        creds,
+		Spaces:       spacesClient,
+		Blobs:        blobs,
+		TmpDir:       tmpDir,
+		BlobMaxBytes: cfg.BlobMaxBytes,
+		DefaultPDS:   cfg.DefaultPDS,
+		DevLogin:     cfg.ATProtoDevLogin,
+	}
+	atbackend.Register(mux, srv)
+
+	if cfg.ATProtoDevLogin {
+		slog.Warn("DEV PASSWORD LOGIN ENABLED")
+	}
+	return nil
 }

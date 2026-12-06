@@ -115,6 +115,10 @@ func migrate(db *sql.DB) error {
 		return fmt.Errorf("add members.role: %w", err)
 	}
 
+	if err := migrateATProto(db); err != nil {
+		return err
+	}
+
 	slog.Info("migrations complete")
 	return nil
 }

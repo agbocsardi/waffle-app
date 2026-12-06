@@ -18,6 +18,7 @@ import (
 const (
 	nsidCreateSpace        = "com.atproto.simplespace.createSpace"
 	nsidPutMember          = "com.atproto.simplespace.putMember"
+	nsidRemoveMember       = "com.atproto.simplespace.removeMember"
 	nsidListMembers        = "com.atproto.simplespace.listMembers"
 	nsidDeleteSpace        = "com.atproto.simplespace.deleteSpace"
 	nsidUploadBlob         = "com.atproto.repo.uploadBlob"
@@ -129,6 +130,26 @@ func (c *Client) PutMember(ctx context.Context, owner Account, space, did string
 		Write bool   `json:"write"`
 	}{Space: space, DID: did, Read: read, Write: write}
 	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodPost, xrpcURL(origin, nsidPutMember, nil), body)
+	if err != nil {
+		return err
+	}
+	return c.do(req, nil)
+}
+
+// RemoveMember revokes a DID's membership of space.
+func (c *Client) RemoveMember(ctx context.Context, owner Account, space, did string) error {
+	if space == "" || did == "" {
+		return errors.New("spaces: space and member DID are required")
+	}
+	origin, err := accountOrigin(owner)
+	if err != nil {
+		return err
+	}
+	body := struct {
+		Space string `json:"space"`
+		DID   string `json:"did"`
+	}{Space: space, DID: did}
+	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodPost, xrpcURL(origin, nsidRemoveMember, nil), body)
 	if err != nil {
 		return err
 	}

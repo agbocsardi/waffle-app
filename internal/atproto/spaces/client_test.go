@@ -916,6 +916,121 @@ func TestErrorMapping(t *testing.T) {
 	}
 }
 
+func TestRemoveMember(t *testing.T) {
+	server, fake := newFakePDS(t, func(capturedRequest) (int, string) {
+		return http.StatusOK, `{}`
+	})
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	if err := client.RemoveMember(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, memberDID); err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+
+	if fake.count() != 1 {
+		t.Fatalf("requests = %d, want 1", fake.count())
+	}
+	request := fake.last(t)
+	if request.Method != http.MethodPost {
+		t.Errorf("method = %s, want POST", request.Method)
+	}
+	if want := "/xrpc/com.atproto.simplespace.removeMember"; request.Path != want {
+		t.Errorf("path = %q, want %q", request.Path, want)
+	}
+	if got, want := request.Header.Get("Authorization"), "Bearer "+ownerToken; got != want {
+		t.Errorf("Authorization = %q, want %q", got, want)
+	}
+	if got := request.Header.Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+	if len(request.Query) != 0 {
+		t.Errorf("query = %v, want none", request.Query)
+	}
+	body := decodeBody(t, request.Body)
+	if body["space"] != spaceURI || body["did"] != memberDID {
+		t.Errorf("removeMember body = %v", body)
+	}
+	if len(body) != 2 {
+		t.Errorf("removeMember body keys = %v", body)
+	}
+}
+
+func TestRemoveMemberValidatesArguments(t *testing.T) {
+	server, fake := newFakePDS(t, func(capturedRequest) (int, string) {
+		return http.StatusOK, `{}`
+	})
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	if err := client.RemoveMember(context.Background(), bearerAccount(server.URL, ownerToken), "", memberDID); err == nil {
+		t.Error("expected empty space to be rejected")
+	}
+	if err := client.RemoveMember(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, ""); err == nil {
+		t.Error("expected empty member DID to be rejected")
+	}
+
+	accounts := []Account{
+		{DID: "", PDS: server.URL, AccessJWT: ownerToken},
+		{DID: ownerDID, PDS: "", AccessJWT: ownerToken},
+		{DID: ownerDID, PDS: server.URL, AccessJWT: ""},
+		{DID: ownerDID, PDS: "http://127.0.0.1:1", AccessJWT: ownerToken},
+		{DID: ownerDID, PDS: server.URL + "/path", AccessJWT: ownerToken},
+	}
+	for _, account := range accounts {
+		if err := client.RemoveMember(context.Background(), account, spaceURI, memberDID); err == nil {
+			t.Errorf("expected an error for account %+v", account)
+		}
+	}
+
+	if fake.count() != 0 {
+		t.Errorf("requests = %d, want 0", fake.count())
+	}
+}
+
+func TestRemoveMemberErrorMapping(t *testing.T) {
+	mapped := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{name: "401", status: http.StatusUnauthorized, body: `{"error":"AuthenticationRequired"}`, want: ErrUnauthorized},
+		{name: "403", status: http.StatusForbidden, body: `{"error":"Forbidden"}`, want: ErrForbidden},
+		{name: "404", status: http.StatusNotFound, body: `{"error":"NotFound"}`, want: ErrNotFound},
+	}
+	for _, test := range mapped {
+		t.Run(test.name, func(t *testing.T) {
+			server, _ := newFakePDS(t, func(capturedRequest) (int, string) {
+				return test.status, test.body
+			})
+			client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+			err := client.RemoveMember(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, memberDID)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("error = %v, want %v", err, test.want)
+			}
+		})
+	}
+
+	t.Run("500 does not leak upstream text", func(t *testing.T) {
+		server, _ := newFakePDS(t, func(capturedRequest) (int, string) {
+			return http.StatusInternalServerError, `{"error":"InternalServerError","message":"raw-upstream-secret-token"}`
+		})
+		client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+		err := client.RemoveMember(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, memberDID)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound) {
+			t.Errorf("error must not be mapped: %v", err)
+		}
+		var xerr *XRPCError
+		if !errors.As(err, &xerr) || xerr.Status != http.StatusInternalServerError {
+			t.Fatalf("error = %v, want *XRPCError with status 500", err)
+		}
+		if strings.Contains(err.Error(), "raw-upstream-secret-token") {
+			t.Errorf("error leaks upstream message: %v", err)
+		}
+	})
+}
+
 func TestXRPCErrorIs(t *testing.T) {
 	tests := []struct {
 		err    error

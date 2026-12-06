@@ -6,6 +6,7 @@ import (
 	"container/list"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -59,15 +60,19 @@ type Cache struct {
 	fills map[fillKey]*fill
 }
 
-// entry is one cached blob.
+// entry is one cached blob. id is the storage key and cid the raw content CID.
 type entry struct {
+	id   string
 	cid  string
 	size int64
 }
 
-// fillKey identifies an in-flight fill. Content for a given CID is fixed, but
-// the declared size participates so mismatched callers cannot join.
+// fillKey identifies an in-flight fill. Content for a given cache entry is
+// fixed, but the declared size participates so mismatched callers cannot join.
+// id is the storage key (the CID, or a namespace-scoped digest of it) and cid
+// is the raw blob CID that the bytes are verified against.
 type fillKey struct {
+	id   string
 	cid  string
 	size int64
 }
@@ -155,6 +160,14 @@ func isTempName(name string) bool {
 // Open returns a handle to the blob for cid, fetching and verifying it on a miss.
 // The caller owns the returned file and must close it.
 func (c *Cache) Open(ctx context.Context, cid string, size int64, fetch FetchFunc) (*os.File, error) {
+	return c.OpenScoped(ctx, "", cid, size, fetch)
+}
+
+// OpenScoped is Open for a blob read through namespace (a space URI). Blobs are
+// keyed by namespace and CID, so two spaces claiming the same CID never share a
+// warm cache hit. They still share the one global maxBytes budget, and fetched
+// bytes are still verified against cid and size.
+func (c *Cache) OpenScoped(ctx context.Context, namespace, cid string, size int64, fetch FetchFunc) (*os.File, error) {
 	if err := validateCID(cid); err != nil {
 		return nil, err
 	}
@@ -168,14 +181,15 @@ func (c *Cache) Open(ctx context.Context, cid string, size int64, fetch FetchFun
 		return nil, errNilFetch
 	}
 
-	key := fillKey{cid: cid, size: size}
+	id := cacheID(namespace, cid)
+	key := fillKey{id: id, cid: cid, size: size}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 
 		c.mu.Lock()
-		f, ok, err := c.hitLocked(cid, size)
+		f, ok, err := c.hitLocked(id, cid, size)
 		if err != nil {
 			c.mu.Unlock()
 			return nil, err
@@ -207,8 +221,8 @@ func (c *Cache) Open(ctx context.Context, cid string, size int64, fetch FetchFun
 // hitLocked opens a cached blob and promotes it in the LRU. The file is opened
 // while the lock is held, so an eviction immediately afterwards cannot
 // invalidate the returned descriptor on POSIX.
-func (c *Cache) hitLocked(cid string, size int64) (*os.File, bool, error) {
-	el, ok := c.files[cid]
+func (c *Cache) hitLocked(id, cid string, size int64) (*os.File, bool, error) {
+	el, ok := c.files[id]
 	if !ok {
 		return nil, false, nil
 	}
@@ -219,7 +233,7 @@ func (c *Cache) hitLocked(cid string, size int64) (*os.File, bool, error) {
 		// valid cached blob.
 		return nil, false, fmt.Errorf("%w: cached size %d != requested %d for %s", ErrIntegrity, e.size, size, cid)
 	}
-	f, err := os.Open(c.pathFor(cid))
+	f, err := os.Open(c.pathFor(id))
 	if err != nil {
 		c.dropEntryLocked(el)
 		return nil, false, nil
@@ -299,7 +313,7 @@ func (c *Cache) stage(ctx context.Context, key fillKey, fetch FetchFunc) (string
 func (c *Cache) publish(key fillKey, tmpPath string) (*os.File, error) {
 	c.mu.Lock()
 
-	if el, ok := c.files[key.cid]; ok {
+	if el, ok := c.files[key.id]; ok {
 		c.dropEntryLocked(el)
 	}
 
@@ -311,7 +325,7 @@ func (c *Cache) publish(key fillKey, tmpPath string) (*os.File, error) {
 		return nil, fmt.Errorf("%w: %d bytes do not fit in %d", ErrTooLarge, key.size, c.maxBytes)
 	}
 
-	finalPath := c.pathFor(key.cid)
+	finalPath := c.pathFor(key.id)
 	if err := os.Rename(tmpPath, finalPath); err != nil {
 		c.mu.Unlock()
 		os.Remove(tmpPath)
@@ -324,7 +338,7 @@ func (c *Cache) publish(key fillKey, tmpPath string) (*os.File, error) {
 		return nil, fmt.Errorf("blobcache: open %s: %w", key.cid, err)
 	}
 
-	c.files[key.cid] = c.lru.PushFront(&entry{cid: key.cid, size: key.size})
+	c.files[key.id] = c.lru.PushFront(&entry{id: key.id, cid: key.cid, size: key.size})
 	c.used += key.size
 	c.mu.Unlock()
 	return file, nil
@@ -355,15 +369,26 @@ func (c *Cache) evictOldestLocked() bool {
 func (c *Cache) dropEntryLocked(el *list.Element) {
 	e := el.Value.(*entry)
 	c.lru.Remove(el)
-	if cur, ok := c.files[e.cid]; ok && cur == el {
-		delete(c.files, e.cid)
+	if cur, ok := c.files[e.id]; ok && cur == el {
+		delete(c.files, e.id)
 	}
 	c.used -= e.size
-	os.Remove(c.pathFor(e.cid))
+	os.Remove(c.pathFor(e.id))
 }
 
-func (c *Cache) pathFor(cid string) string {
-	return filepath.Join(c.dir, cid+blobSuffix)
+// cacheID returns the storage key for a blob. Without a namespace it is the CID
+// itself; with one it is a digest binding the namespace to the CID so equal CIDs
+// in different namespaces are independent entries and files.
+func cacheID(namespace, cid string) string {
+	if namespace == "" {
+		return cid
+	}
+	sum := sha256.Sum256([]byte(namespace + "\x00" + cid))
+	return hex.EncodeToString(sum[:])
+}
+
+func (c *Cache) pathFor(id string) string {
+	return filepath.Join(c.dir, id+blobSuffix)
 }
 
 // hasTypeSubtype reports whether mediaType looks like "type/subtype".
@@ -376,6 +401,13 @@ func hasTypeSubtype(mediaType string) bool {
 // and conditional requests. Errors from Open are returned before any header or
 // body is written so callers can map them to a response.
 func (c *Cache) Serve(w http.ResponseWriter, r *http.Request, cid string, size int64, contentType string, fetch FetchFunc) error {
+	return c.ServeScoped(w, r, "", cid, size, contentType, fetch)
+}
+
+// ServeScoped is Serve for a blob read through namespace. The blob is fetched
+// through OpenScoped, so a namespace never serves another namespace's cached
+// bytes. The ETag stays the content CID: the bytes are identical either way.
+func (c *Cache) ServeScoped(w http.ResponseWriter, r *http.Request, namespace, cid string, size int64, contentType string, fetch FetchFunc) error {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -390,7 +422,7 @@ func (c *Cache) Serve(w http.ResponseWriter, r *http.Request, cid string, size i
 		return fmt.Errorf("blobcache: invalid content type %q: missing subtype", contentType)
 	}
 
-	f, err := c.Open(r.Context(), cid, size, fetch)
+	f, err := c.OpenScoped(r.Context(), namespace, cid, size, fetch)
 	if err != nil {
 		return err
 	}

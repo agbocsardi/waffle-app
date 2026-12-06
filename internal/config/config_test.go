@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"bytes"
+	"encoding/base64"
 	"testing"
 	"waffle-app/internal/config"
 )
@@ -91,10 +93,16 @@ func clearBackendEnv(t *testing.T) {
 		"WAFFLE_BLOB_CACHE_DIR",
 		"WAFFLE_BLOB_CACHE_MAX_BYTES",
 		"WAFFLE_BLOB_MAX_BYTES",
+		"WAFFLE_ATPROTO_DEV_LOGIN",
+		"WAFFLE_SECRET_KEY",
+		"WAFFLE_ATPROTO_DEFAULT_PDS",
 	} {
 		t.Setenv(name, "")
 	}
 }
+
+// testSecretKey is a valid 32-byte key in standard base64.
+var testSecretKey = base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
 
 func TestLoadBackendDefaults(t *testing.T) {
 	clearBackendEnv(t)
@@ -133,6 +141,10 @@ func TestLoadBackendFromEnv(t *testing.T) {
 	t.Setenv("WAFFLE_BLOB_CACHE_DIR", "/var/cache/waffle/blobs")
 	t.Setenv("WAFFLE_BLOB_CACHE_MAX_BYTES", "1073741824")
 	t.Setenv("WAFFLE_BLOB_MAX_BYTES", "10485760")
+	t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+	t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+	t.Setenv("WAFFLE_ATPROTO_DEFAULT_PDS", "https://pds.example.com")
+	t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
 
 	cfg := config.Load()
 
@@ -156,6 +168,15 @@ func TestLoadBackendFromEnv(t *testing.T) {
 	}
 	if cfg.BlobMaxBytes != 10<<20 {
 		t.Fatalf("expected 10MiB blob max, got %d", cfg.BlobMaxBytes)
+	}
+	if !cfg.ATProtoDevLogin {
+		t.Fatal("expected dev login enabled")
+	}
+	if len(cfg.SecretKey) != 32 {
+		t.Fatalf("expected 32-byte secret key, got %d", len(cfg.SecretKey))
+	}
+	if cfg.DefaultPDS != "https://pds.example.com" {
+		t.Fatalf("unexpected default PDS %q", cfg.DefaultPDS)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("env config should validate, got %v", err)
@@ -234,9 +255,208 @@ func TestValidateAcceptsSnowglobePair(t *testing.T) {
 	t.Setenv("WAFFLE_BACKEND", "atproto")
 	t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
 	t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
+	t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+	t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+	t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
 
 	if err := config.Load().Validate(); err != nil {
 		t.Fatalf("expected snowglobe pair to validate, got %v", err)
+	}
+}
+
+func TestLoadATProtoDefaults(t *testing.T) {
+	clearBackendEnv(t)
+
+	cfg := config.Load()
+
+	if cfg.ATProtoDevLogin {
+		t.Fatal("dev login should default off")
+	}
+	if cfg.SecretKey != nil {
+		t.Fatalf("secret key should default empty, got %d bytes", len(cfg.SecretKey))
+	}
+	if cfg.DefaultPDS != "" {
+		t.Fatalf("default PDS should default empty, got %q", cfg.DefaultPDS)
+	}
+}
+
+func TestValidateATProtoDevLoginRequiresSnowglobePair(t *testing.T) {
+	for name, set := range map[string]func(*testing.T){
+		"no proxy": func(*testing.T) {},
+		"ca only":  func(t *testing.T) { t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+			set(t)
+
+			if err := config.Load().Validate(); err == nil {
+				t.Fatal("expected dev login without the snowglobe pair to be rejected")
+			}
+		})
+	}
+}
+
+func TestValidateATProtoDevLoginRequiresSecureCookiesOffLoopback(t *testing.T) {
+	cases := []struct {
+		name     string
+		addr     string
+		secure   bool
+		wantPass bool
+	}{
+		{"ipv4 loopback", "127.0.0.1:8080", false, true},
+		{"localhost", "localhost:8080", false, true},
+		{"ipv6 loopback", "[::1]:8080", false, true},
+		{"all interfaces", ":8080", false, false},
+		{"public", "0.0.0.0:8080", false, false},
+		{"all interfaces secure", ":8080", true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_ADDR", tc.addr)
+			t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
+			t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
+			t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+			if tc.secure {
+				t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+			}
+
+			err := config.Load().Validate()
+			if tc.wantPass && err != nil {
+				t.Fatalf("expected config to validate, got %v", err)
+			}
+			if !tc.wantPass && err == nil {
+				t.Fatal("expected insecure dev login off loopback to be rejected")
+			}
+		})
+	}
+}
+
+func TestValidateSecretKey(t *testing.T) {
+	valid := map[string]string{
+		"standard base64": testSecretKey,
+		"with padding":    testSecretKey,
+	}
+	for name, encoded := range valid {
+		t.Run(name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_SECRET_KEY", encoded)
+
+			cfg := config.Load()
+			if len(cfg.SecretKey) != 32 {
+				t.Fatalf("secret key length = %d, want 32", len(cfg.SecretKey))
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("valid secret key should validate, got %v", err)
+			}
+		})
+	}
+
+	invalid := map[string]string{
+		"short":          base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x01}, 31)),
+		"long":           base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x01}, 33)),
+		"invalid base64": "not base64!!",
+	}
+	for name, encoded := range invalid {
+		t.Run(name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_SECRET_KEY", encoded)
+
+			if err := config.Load().Validate(); err == nil {
+				t.Fatalf("expected secret key %q to be rejected", encoded)
+			}
+		})
+	}
+}
+
+func TestValidateDefaultPDS(t *testing.T) {
+	canceled := map[string]string{
+		"http":         "http://pds.example.com",
+		"missing host": "https://",
+		"userinfo":     "https://user:pass@pds.example.com",
+		"query":        "https://pds.example.com?x=1",
+		"fragment":     "https://pds.example.com#frag",
+		"path":         "https://pds.example.com/pds",
+		"no scheme":    "pds.example.com",
+	}
+	for name, raw := range canceled {
+		t.Run(name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_ATPROTO_DEFAULT_PDS", raw)
+
+			if err := config.Load().Validate(); err == nil {
+				t.Fatalf("expected default PDS %q to be rejected", raw)
+			}
+		})
+	}
+
+	for _, raw := range []string{"https://pds.example.com", "https://pds.example.com:8443", "https://pds.example.com/"} {
+		t.Run("accept "+raw, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_ATPROTO_DEFAULT_PDS", raw)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("expected default PDS %q to validate, got %v", raw, err)
+			}
+		})
+	}
+}
+
+func TestValidateATProtoBackendRequirements(t *testing.T) {
+	base := func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
+		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
+	}
+
+	t.Run("missing secret key", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("expected atproto backend without a secret key to be rejected")
+		}
+	})
+
+	t.Run("missing dev login", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("expected atproto backend without dev login to be rejected")
+		}
+	})
+
+	t.Run("missing snowglobe pair", func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+
+		if err := config.Load().Validate(); err == nil {
+			t.Fatal("expected atproto backend without the snowglobe pair to be rejected")
+		}
+	})
+
+	t.Run("complete", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+
+		if err := config.Load().Validate(); err != nil {
+			t.Fatalf("complete atproto config should validate, got %v", err)
+		}
+	})
+}
+
+func TestValidateSQLiteDefaultPassesWithNoATProtoEnv(t *testing.T) {
+	clearBackendEnv(t)
+
+	if err := config.Load().Validate(); err != nil {
+		t.Fatalf("default sqlite config should validate, got %v", err)
 	}
 }
 

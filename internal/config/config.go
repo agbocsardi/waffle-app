@@ -1,11 +1,14 @@
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 )
 
 const (
@@ -41,6 +44,15 @@ type Config struct {
 	// BlobMaxBytes bounds a single blob (upload or downloaded video).
 	BlobMaxBytes int64
 
+	// ATProtoDevLogin enables username/password sign-in against a PDS. It is a
+	// development aid and fails closed outside loopback without secure cookies.
+	ATProtoDevLogin bool
+	// SecretKey encrypts stored AT Protocol credentials. Exactly 32 bytes;
+	// empty when unset.
+	SecretKey []byte
+	// DefaultPDS is the PDS origin suggested to users at sign-in.
+	DefaultPDS string
+
 	// parseErr records numeric env vars that were set but could not be parsed.
 	// Load falls back to the default so the value stays usable, and Validate
 	// surfaces the mistake instead of silently ignoring it.
@@ -55,6 +67,10 @@ func Load() Config {
 		parseErrs = append(parseErrs, err)
 	}
 	blobMaxBytes, err := envInt64Checked("WAFFLE_BLOB_MAX_BYTES", 100<<20) // 100 MiB
+	if err != nil {
+		parseErrs = append(parseErrs, err)
+	}
+	secretKey, err := envSecretKey("WAFFLE_SECRET_KEY")
 	if err != nil {
 		parseErrs = append(parseErrs, err)
 	}
@@ -81,6 +97,10 @@ func Load() Config {
 		BlobCacheDir:      envString("WAFFLE_BLOB_CACHE_DIR", "./blobcache"),
 		BlobCacheMaxBytes: blobCacheMaxBytes,
 		BlobMaxBytes:      blobMaxBytes,
+
+		ATProtoDevLogin: envBool("WAFFLE_ATPROTO_DEV_LOGIN", false),
+		SecretKey:       secretKey,
+		DefaultPDS:      envString("WAFFLE_ATPROTO_DEFAULT_PDS", ""),
 
 		parseErr: errors.Join(parseErrs...),
 	}
@@ -112,6 +132,35 @@ func (c Config) Validate() error {
 		}
 	}
 
+	if c.DefaultPDS != "" {
+		if err := validateOrigin(c.DefaultPDS, "https"); err != nil {
+			return fmt.Errorf("config: invalid WAFFLE_ATPROTO_DEFAULT_PDS: %w", err)
+		}
+	}
+
+	// Password sign-in handles real credentials, so it requires the Snowglobe
+	// proxy pair and must never run over plaintext cookies on a public address.
+	if c.ATProtoDevLogin {
+		if !proxySet {
+			return errors.New("config: WAFFLE_ATPROTO_DEV_LOGIN requires WAFFLE_SNOWGLOBE_PROXY and WAFFLE_SNOWGLOBE_CA")
+		}
+		if !isLoopbackAddr(c.Addr) && !c.SecureCookies {
+			return fmt.Errorf("config: WAFFLE_ATPROTO_DEV_LOGIN on non-loopback address %q requires WAFFLE_SECURE_COOKIES=true", c.Addr)
+		}
+	}
+
+	if c.Backend == BackendATProto {
+		if len(c.SecretKey) != 32 {
+			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SECRET_KEY decoding to exactly 32 bytes")
+		}
+		if !c.ATProtoDevLogin {
+			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_ATPROTO_DEV_LOGIN=true")
+		}
+		if !proxySet {
+			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SNOWGLOBE_PROXY and WAFFLE_SNOWGLOBE_CA")
+		}
+	}
+
 	if c.BlobCacheMaxBytes <= 0 {
 		return fmt.Errorf("config: WAFFLE_BLOB_CACHE_MAX_BYTES must be positive, got %d", c.BlobCacheMaxBytes)
 	}
@@ -123,6 +172,45 @@ func (c Config) Validate() error {
 	}
 
 	return nil
+}
+
+// validateOrigin requires raw to be a bare scheme://host origin.
+func validateOrigin(raw, scheme string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != scheme {
+		return fmt.Errorf("scheme %q not allowed, want %q", u.Scheme, scheme)
+	}
+	if u.Hostname() == "" {
+		return errors.New("missing host")
+	}
+	if u.User != nil {
+		return errors.New("credentials in URL are not allowed")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return errors.New("must be a bare origin without a path, query or fragment")
+	}
+	return nil
+}
+
+// isLoopbackAddr reports whether addr binds only to the loopback interface. An
+// empty host (as in ":8080") binds every interface and is not loopback.
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.Trim(host, "[]")
+	switch host {
+	case "":
+		return false
+	case "localhost":
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func validateURL(raw string, schemes ...string) error {
@@ -187,6 +275,23 @@ func envInt64(name string, fallback int64) int64 {
 		return fallback
 	}
 	return parsed
+}
+
+// envSecretKey decodes a standard base64 secret of exactly 32 bytes. Unset is
+// not an error; malformed values are reported so Validate can reject them.
+func envSecretKey(name string) ([]byte, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return nil, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid base64", name)
+	}
+	if len(decoded) != 32 {
+		return nil, fmt.Errorf("%s must decode to exactly 32 bytes, got %d", name, len(decoded))
+	}
+	return decoded, nil
 }
 
 // envInt64Checked is envInt64 but reports malformed values instead of silently

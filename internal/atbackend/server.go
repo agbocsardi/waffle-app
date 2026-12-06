@@ -1,0 +1,265 @@
+// Package atbackend serves the Waffle API on top of the AT Protocol: spaces as
+// conversations and space records as videos.
+package atbackend
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"waffle-app/internal/atproto/session"
+	"waffle-app/internal/atproto/spaces"
+	"waffle-app/internal/auth"
+	"waffle-app/internal/blobcache"
+	"waffle-app/internal/storage"
+	"waffle-app/internal/videos"
+)
+
+const (
+	// ATPSessionCookieName is the browser session cookie for this backend. It is
+	// deliberately distinct from the SQLite backend cookie.
+	ATPSessionCookieName = "waffle_atp_session"
+	// CollectionVideo is the space record collection holding video posts.
+	CollectionVideo = "app.waffle.video"
+	// SpaceType is the space type used for one Waffle conversation.
+	SpaceType = "app.waffle.conversation"
+)
+
+// ErrReauthRequired means the stored AT Protocol credentials are no longer
+// usable and the user must sign in again.
+var ErrReauthRequired = session.ErrReauthRequired
+
+// errNotImplemented marks handlers and helpers that later slices will fill in.
+var errNotImplemented = errors.New("atbackend: not implemented")
+
+// AccountSource loads and refreshes the stored credentials for an account.
+type AccountSource interface {
+	Account(ctx context.Context, did string) (spaces.Account, error)
+	ForceRefresh(ctx context.Context, did, rejectedAccessJWT string) (spaces.Account, error)
+}
+
+// PasswordLogin signs a user in against their PDS with a password.
+type PasswordLogin interface {
+	Login(ctx context.Context, pdsURL, identifier, password string) (did, handle string, err error)
+}
+
+// CredentialSource mints and drops space-scoped credentials for a viewer.
+type CredentialSource interface {
+	Get(ctx context.Context, v Viewer, space string) (spaces.Credential, error)
+	DropSession(sessionKey string)
+}
+
+// SpacesAPI is the subset of the spaces client this backend uses.
+type SpacesAPI interface {
+	CreateSpace(ctx context.Context, owner spaces.Account, spaceType string) (string, error)
+	PutMember(ctx context.Context, owner spaces.Account, space, did string, read, write bool) error
+	RemoveMember(ctx context.Context, owner spaces.Account, space, did string) error
+	ListMembers(ctx context.Context, owner spaces.Account, space, cursor string) ([]spaces.Member, string, error)
+	DeleteSpace(ctx context.Context, owner spaces.Account, space string) error
+	UploadBlob(ctx context.Context, author spaces.Account, mime string, body io.Reader, size int64) (spaces.BlobRef, error)
+	CreateRecord(ctx context.Context, author spaces.Account, space, collection, rkey string, record any) (spaces.RecordRef, error)
+	GetSpaceCredential(ctx context.Context, viewer spaces.Account, space string, signer spaces.RequestSigner) (spaces.Credential, error)
+	GetRecord(ctx context.Context, cred spaces.Credential, repoDID, collection, rkey string, out any) (spaces.RecordRef, error)
+	ListRecords(ctx context.Context, cred spaces.Credential, repoDID, collection, cursor string) ([]spaces.Record, string, error)
+	GetBlob(ctx context.Context, cred spaces.Credential, repoDID, cid string) (io.ReadCloser, int64, error)
+}
+
+// Viewer is one signed-in account as seen by a request.
+type Viewer struct {
+	DID        string
+	Handle     string
+	SessionKey string
+}
+
+// VideoRecord is the app.waffle.video record stored in a space.
+type VideoRecord struct {
+	Type      string          `json:"$type"`
+	CreatedAt string          `json:"createdAt"`
+	Video     spaces.BlobRef  `json:"video"`
+	Poster    *spaces.BlobRef `json:"poster,omitempty"`
+}
+
+// Server holds the AT Protocol backend's dependencies.
+type Server struct {
+	DB     *storage.DB
+	Cookie auth.CookieConfig
+
+	Accounts AccountSource
+	LoginSvc PasswordLogin
+	Creds    CredentialSource
+	Spaces   SpacesAPI
+
+	Blobs *blobcache.Cache
+	Queue *videos.Queue
+
+	RateLimiter   *videos.RateLimiter
+	LoginLimiter  *videos.RateLimiter
+	InviteLimiter *videos.RateLimiter
+
+	TmpDir       string
+	BlobMaxBytes int64
+
+	DefaultPDS string
+	DevLogin   bool
+	Now        func() time.Time
+
+	lockMu sync.Mutex
+	locks  map[string]*conversationLock
+}
+
+// conversationLock is a reference-counted mutex for one conversation.
+type conversationLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockConversation serialises state-changing work for one conversation and
+// returns the matching unlock func.
+func (s *Server) lockConversation(convID string) func() {
+	s.lockMu.Lock()
+	if s.locks == nil {
+		s.locks = make(map[string]*conversationLock)
+	}
+	lock, ok := s.locks[convID]
+	if !ok {
+		lock = &conversationLock{}
+		s.locks[convID] = lock
+	}
+	lock.refs++
+	s.lockMu.Unlock()
+
+	lock.mu.Lock()
+	return func() {
+		lock.mu.Unlock()
+		s.lockMu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(s.locks, convID)
+		}
+		s.lockMu.Unlock()
+	}
+}
+
+// now returns the server clock, falling back to time.Now.
+func (s *Server) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+// withAccount runs fn with the account's credentials, refreshing them once if
+// the PDS rejects the access token.
+func (s *Server) withAccount(ctx context.Context, did string, fn func(spaces.Account) error) error {
+	account, err := s.Accounts.Account(ctx, did)
+	if err != nil {
+		return err
+	}
+	err = fn(account)
+	if err == nil || !errors.Is(err, spaces.ErrUnauthorized) {
+		return err
+	}
+	account, err = s.Accounts.ForceRefresh(ctx, did, account.AccessJWT)
+	if err != nil {
+		return err
+	}
+	return fn(account)
+}
+
+// tidAlphabet is the AT Protocol base32-sortable alphabet.
+const tidAlphabet = "234567abcdefghijklmnopqrstuvwxyz"
+
+// newTID returns a 13-character AT Protocol TID: a 53-bit microsecond timestamp
+// with a random 10-bit clock id, base32-sortable encoded.
+func newTID() string {
+	micros := uint64(time.Now().UnixMicro()) & (1<<53 - 1)
+	var clock [2]byte
+	if _, err := rand.Read(clock[:]); err != nil {
+		slog.Warn("newTID: no randomness available", "error", err)
+	}
+	value := micros<<10 | uint64(binary.BigEndian.Uint16(clock[:]))&0x3ff
+
+	out := make([]byte, 13)
+	for i := len(out) - 1; i >= 0; i-- {
+		out[i] = tidAlphabet[value&0x1f]
+		value >>= 5
+	}
+	return string(out)
+}
+
+// videoID derives the stable local ID for a video record.
+func videoID(space, did, rkey string) string {
+	sum := sha256.Sum256([]byte(space + "\n" + did + "\n" + rkey))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// writeJSON writes v as a JSON response with the given status.
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		slog.Warn("writeJSON: marshal response", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+// writeUpstreamErr maps backend errors onto client responses. Upstream error
+// text is never forwarded.
+func writeUpstreamErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrReauthRequired):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "reauth_required"})
+	case errors.Is(err, spaces.ErrForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+	case errors.Is(err, spaces.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+	default:
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream_error"})
+	}
+}
+
+// Config reports which backend this server runs and how to sign in.
+func (s *Server) Config(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, struct {
+		Backend    string `json:"backend"`
+		DevLogin   bool   `json:"dev_login"`
+		DefaultPDS string `json:"default_pds"`
+	}{Backend: "atproto", DevLogin: s.DevLogin, DefaultPDS: s.DefaultPDS})
+}
+
+// Register mounts the AT Protocol backend's routes on mux.
+func Register(mux *http.ServeMux, srv *Server) {
+	mux.HandleFunc("GET /api/config", srv.Config)
+	if srv.DevLogin {
+		mux.HandleFunc("POST /api/atproto/login", srv.Login)
+	}
+	mux.HandleFunc("GET /api/me", srv.Me)
+	mux.HandleFunc("POST /api/logout", srv.Logout)
+
+	mux.HandleFunc("POST /api/conversations", srv.CreateConversation)
+	mux.HandleFunc("GET /api/conversations", srv.ListConversations)
+	mux.HandleFunc("POST /api/conversations/join", srv.JoinConversation)
+	mux.HandleFunc("GET /api/conversations/{id}/members", srv.ConversationMembers)
+	mux.HandleFunc("POST /api/conversations/{id}/seen", srv.MarkSeen)
+	mux.HandleFunc("POST /api/conversations/{id}/rotate-invite", srv.RotateInvite)
+	mux.HandleFunc("POST /api/conversations/{id}/rename", srv.RenameConversation)
+	mux.HandleFunc("DELETE /api/conversations/{id}/members/{username}", srv.RemoveMember)
+
+	mux.HandleFunc("POST /api/upload", srv.UploadVideo)
+	mux.HandleFunc("GET /api/videos", srv.ListVideos)
+	mux.HandleFunc("DELETE /api/videos/{id}", srv.DeleteVideo)
+	mux.HandleFunc("GET /api/videos/{id}/stream", srv.StreamVideo)
+	mux.HandleFunc("GET /api/videos/{id}/poster", srv.PosterVideo)
+}
