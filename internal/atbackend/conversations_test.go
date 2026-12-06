@@ -1,0 +1,944 @@
+package atbackend
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"waffle-app/internal/atproto/spaces"
+	"waffle-app/internal/storage"
+	"waffle-app/internal/videos"
+)
+
+// convAccounts is a fake AccountSource keyed by DID.
+type convAccounts struct {
+	mu        sync.Mutex
+	accounts  map[string]spaces.Account
+	errs      map[string]error
+	refreshed []string
+}
+
+func (a *convAccounts) Account(ctx context.Context, did string) (spaces.Account, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err, ok := a.errs[did]; ok {
+		return spaces.Account{}, err
+	}
+	acct, ok := a.accounts[did]
+	if !ok {
+		return spaces.Account{}, errors.New("no account for " + did)
+	}
+	return acct, nil
+}
+
+func (a *convAccounts) ForceRefresh(ctx context.Context, did, rejectedAccessJWT string) (spaces.Account, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.refreshed = append(a.refreshed, did)
+	if err, ok := a.errs[did]; ok {
+		return spaces.Account{}, err
+	}
+	acct := a.accounts[did]
+	acct.AccessJWT = "fresh"
+	a.accounts[did] = acct
+	return acct, nil
+}
+
+// convSpaces is a fake SpacesAPI that records the calls the handlers make.
+type convSpaces struct {
+	mu sync.Mutex
+
+	nextSpaceURI string
+
+	createSpaceErr  error
+	putMemberErr    error
+	removeMemberErr error
+	deleteSpaceErr  error
+
+	createdSpaces []string
+	putCalls      []string
+	removeCalls   []string
+	deletedSpaces []string
+
+	// onPutMember and onRemoveMember run inside the matching call, so a test
+	// can assert ordering or force a failure at that point.
+	onPutMember    func()
+	onRemoveMember func()
+}
+
+func (f *convSpaces) CreateSpace(ctx context.Context, owner spaces.Account, spaceType string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createSpaceErr != nil {
+		return "", f.createSpaceErr
+	}
+	if spaceType != SpaceType {
+		return "", errors.New("unexpected space type " + spaceType)
+	}
+	uri := f.nextSpaceURI
+	if uri == "" {
+		uri = "at://" + owner.DID + "/space/app.waffle.conversation/new"
+	}
+	f.createdSpaces = append(f.createdSpaces, uri)
+	return uri, nil
+}
+
+func (f *convSpaces) PutMember(ctx context.Context, owner spaces.Account, space, did string, read, write bool) error {
+	if f.onPutMember != nil {
+		f.onPutMember()
+	}
+	f.mu.Lock()
+	f.putCalls = append(f.putCalls, space+"|"+did)
+	err := f.putMemberErr
+	f.mu.Unlock()
+	if !read || !write {
+		return errors.New("PutMember must grant read and write")
+	}
+	return err
+}
+
+func (f *convSpaces) RemoveMember(ctx context.Context, owner spaces.Account, space, did string) error {
+	if f.onRemoveMember != nil {
+		f.onRemoveMember()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removeCalls = append(f.removeCalls, space+"|"+did)
+	return f.removeMemberErr
+}
+
+func (f *convSpaces) DeleteSpace(ctx context.Context, owner spaces.Account, space string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedSpaces = append(f.deletedSpaces, space)
+	return f.deleteSpaceErr
+}
+
+func (f *convSpaces) ListMembers(ctx context.Context, owner spaces.Account, space, cursor string) ([]spaces.Member, string, error) {
+	return nil, "", nil
+}
+
+func (f *convSpaces) UploadBlob(ctx context.Context, author spaces.Account, mime string, body io.Reader, size int64) (spaces.BlobRef, error) {
+	return spaces.BlobRef{}, nil
+}
+
+func (f *convSpaces) CreateRecord(ctx context.Context, author spaces.Account, space, collection, rkey string, record any) (spaces.RecordRef, error) {
+	return spaces.RecordRef{}, nil
+}
+
+func (f *convSpaces) GetSpaceCredential(ctx context.Context, viewer spaces.Account, space string, signer spaces.RequestSigner) (spaces.Credential, error) {
+	return spaces.Credential{}, nil
+}
+
+func (f *convSpaces) GetRecord(ctx context.Context, cred spaces.Credential, repoDID, collection, rkey string, out any) (spaces.RecordRef, error) {
+	return spaces.RecordRef{}, nil
+}
+
+func (f *convSpaces) ListRecords(ctx context.Context, cred spaces.Credential, repoDID, collection, cursor string) ([]spaces.Record, string, error) {
+	return nil, "", nil
+}
+
+func (f *convSpaces) GetBlob(ctx context.Context, cred spaces.Credential, space, cid string) (io.ReadCloser, int64, error) {
+	return nil, 0, nil
+}
+
+// convFixture is one test server plus its fakes and database.
+type convFixture struct {
+	srv      *Server
+	db       *storage.DB
+	spaces   *convSpaces
+	accounts *convAccounts
+}
+
+const (
+	convAliceDID    = "did:plc:alice"
+	convBobDID      = "did:plc:bob"
+	convMalloryDID  = "did:plc:mallory"
+	convAliceHandle = "alice.test"
+	convBobHandle   = "bob.test"
+)
+
+var (
+	convAlice   = Viewer{DID: convAliceDID, Handle: convAliceHandle}
+	convBob     = Viewer{DID: convBobDID, Handle: convBobHandle}
+	convMallory = Viewer{DID: convMalloryDID, Handle: "mallory.test"}
+	// convNow is the fixed server clock for these tests.
+	convNow = time.Date(2026, 5, 4, 12, 0, 0, 0, time.UTC)
+)
+
+func newConvFixture(t *testing.T) *convFixture {
+	t.Helper()
+
+	f, err := os.CreateTemp("", "waffle_conv_*.db")
+	if err != nil {
+		t.Fatalf("create temp db: %v", err)
+	}
+	f.Close()
+	t.Cleanup(func() { os.Remove(f.Name()) })
+
+	db, err := storage.New(f.Name())
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for _, acct := range []struct{ did, handle string }{
+		{convAliceDID, convAliceHandle},
+		{convBobDID, convBobHandle},
+		{convMalloryDID, "mallory.test"},
+	} {
+		if _, err := db.Exec(
+			`INSERT INTO atp_accounts (did, handle, pds_url, access_jwt_enc, refresh_jwt_enc)
+			 VALUES (?, ?, 'https://pds.test', x'00', x'00')`,
+			acct.did, acct.handle,
+		); err != nil {
+			t.Fatalf("insert account: %v", err)
+		}
+	}
+
+	spaceClient := &convSpaces{}
+	accounts := &convAccounts{
+		accounts: map[string]spaces.Account{
+			convAliceDID:   {DID: convAliceDID, PDS: "https://pds.test", AccessJWT: "alice-token"},
+			convBobDID:     {DID: convBobDID, PDS: "https://pds.test", AccessJWT: "bob-token"},
+			convMalloryDID: {DID: convMalloryDID, PDS: "https://pds.test", AccessJWT: "mallory-token"},
+		},
+		errs: map[string]error{},
+	}
+
+	srv := &Server{
+		DB:       db,
+		Accounts: accounts,
+		Spaces:   spaceClient,
+		Now:      func() time.Time { return convNow },
+	}
+	return &convFixture{srv: srv, db: db, spaces: spaceClient, accounts: accounts}
+}
+
+// seedConversation stores a conversation owned by alice without touching the
+// fake space client.
+func (f *convFixture) seedConversation(t *testing.T, id, spaceURI, inviteCode, title string) {
+	t.Helper()
+	if err := f.db.CreateATPConversation(id, spaceURI, convAliceDID, convAliceHandle, title, inviteCode); err != nil {
+		t.Fatalf("seed conversation: %v", err)
+	}
+}
+
+// call runs a handler core with a path parameter and JSON body.
+func call(t *testing.T, core func(http.ResponseWriter, *http.Request, Viewer), method, target string, pathValues map[string]string, v Viewer, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *http.Request
+	if body == "" {
+		r = httptest.NewRequest(method, target, nil)
+	} else {
+		r = httptest.NewRequest(method, target, strings.NewReader(body))
+	}
+	for k, val := range pathValues {
+		r.SetPathValue(k, val)
+	}
+	rec := httptest.NewRecorder()
+	core(rec, r, v)
+	return rec
+}
+
+func decodeBody[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+	t.Helper()
+	var out T
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	return out
+}
+
+func TestConvCreateConversation(t *testing.T) {
+	f := newConvFixture(t)
+	f.spaces.nextSpaceURI = "at://did:plc:alice/space/app.waffle.conversation/1"
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice,
+		`{"title":"  Friends  "}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+
+	got := decodeBody[map[string]any](t, rec)
+	if got["title"] != "Friends" || got["role"] != "owner" || got["owner_did"] != convAliceDID {
+		t.Fatalf("body = %v", got)
+	}
+	if got["space_uri"] != f.spaces.nextSpaceURI {
+		t.Fatalf("space_uri = %v, want %s", got["space_uri"], f.spaces.nextSpaceURI)
+	}
+	id, _ := got["id"].(string)
+	code, _ := got["invite_code"].(string)
+	if id == "" || code == "" {
+		t.Fatalf("missing id or invite_code: %v", got)
+	}
+
+	conv, err := f.db.GetATPConversation(id)
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.Title != "Friends" || conv.InviteCode != code || conv.OwnerDID != convAliceDID {
+		t.Fatalf("stored conversation = %+v", conv)
+	}
+	role, isMember, err := f.db.ATPMemberRole(id, convAliceDID)
+	if err != nil || !isMember || role != "owner" {
+		t.Fatalf("owner membership = %q %v %v", role, isMember, err)
+	}
+	if len(f.spaces.createdSpaces) != 1 {
+		t.Fatalf("created spaces = %v", f.spaces.createdSpaces)
+	}
+}
+
+func TestConvCreateConversationDefaultsTitle(t *testing.T) {
+	f := newConvFixture(t)
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, "")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[map[string]any](t, rec)
+	if got["title"] != defaultConversationTitle {
+		t.Fatalf("title = %v, want %q", got["title"], defaultConversationTitle)
+	}
+}
+
+func TestConvCreateConversationTruncatesLongTitle(t *testing.T) {
+	f := newConvFixture(t)
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice,
+		`{"title":"`+strings.Repeat("x", maxConversationTitle+20)+`"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[map[string]any](t, rec)
+	if title, _ := got["title"].(string); len(title) != maxConversationTitle {
+		t.Fatalf("title length = %d, want %d", len(title), maxConversationTitle)
+	}
+}
+
+func TestConvCreateConversationSpaceFailure(t *testing.T) {
+	f := newConvFixture(t)
+	f.spaces.createSpaceErr = spaces.ErrForbidden
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if got := f.conversationCount(t); got != 0 {
+		t.Fatalf("conversations = %d, want 0", got)
+	}
+}
+
+func TestConvCreateConversationReauthSignsOut(t *testing.T) {
+	f := newConvFixture(t)
+	f.accounts.errs[convAliceDID] = ErrReauthRequired
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d (%s), want 401", rec.Code, rec.Body.String())
+	}
+}
+
+func TestConvCreateConversationCleansUpSpaceOnDBFailure(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "existing", "at://space/existing", "code-existing", "Existing")
+	f.spaces.nextSpaceURI = "at://space/existing" // force the UNIQUE space_uri failure
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.deletedSpaces) != 1 || f.spaces.deletedSpaces[0] != "at://space/existing" {
+		t.Fatalf("deleted spaces = %v, want cleanup of the new space", f.spaces.deletedSpaces)
+	}
+	if got := f.conversationCount(t); got != 1 {
+		t.Fatalf("conversations = %d, want only the existing one", got)
+	}
+}
+
+func TestConvListConversationsEmptyArray(t *testing.T) {
+	f := newConvFixture(t)
+
+	rec := call(t, f.srv.listConversations, http.MethodGet, "/api/conversations", nil,
+		Viewer{DID: "did:plc:nobody", Handle: "nobody.test"}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if body := strings.TrimSpace(rec.Body.String()); body != "[]" {
+		t.Fatalf("body = %q, want []", body)
+	}
+}
+
+func TestConvListConversationsNewCount(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	seedConvVideo(t, f.db, "c1", "v1", convBobDID, convNow.Add(-time.Hour))
+
+	rec := call(t, f.srv.listConversations, http.MethodGet, "/api/conversations", nil, convAlice, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[[]map[string]any](t, rec)
+	if len(got) != 1 {
+		t.Fatalf("conversations = %v", got)
+	}
+	c := got[0]
+	if c["id"] != "c1" || c["title"] != "Friends" || c["invite_code"] != "code-one" ||
+		c["role"] != "owner" || c["owner_did"] != convAliceDID {
+		t.Fatalf("conversation = %v", c)
+	}
+	if c["new_count"] != float64(1) {
+		t.Fatalf("new_count = %v, want 1", c["new_count"])
+	}
+	if _, ok := c["created_at"].(string); !ok {
+		t.Fatalf("created_at missing: %v", c)
+	}
+}
+
+func TestJoinConversation(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"  code-one  "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[map[string]any](t, rec)
+	if got["id"] != "c1" || got["role"] != "member" || got["owner_did"] != convAliceDID || got["title"] != "Friends" {
+		t.Fatalf("body = %v", got)
+	}
+	if len(f.spaces.putCalls) != 1 || f.spaces.putCalls[0] != "at://space/1|"+convBobDID {
+		t.Fatalf("put calls = %v", f.spaces.putCalls)
+	}
+	role, isMember, err := f.db.ATPMemberRole("c1", convBobDID)
+	if err != nil || !isMember || role != "member" {
+		t.Fatalf("membership = %q %v %v", role, isMember, err)
+	}
+}
+
+func TestJoinConversationIdempotent(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	for i := 0; i < 2; i++ {
+		rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+			`{"invite_code":"code-one"}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("join %d status = %d (%s), want 200", i, rec.Code, rec.Body.String())
+		}
+		if role := decodeBody[map[string]any](t, rec)["role"]; role != "member" {
+			t.Fatalf("join %d role = %v", i, role)
+		}
+	}
+	if len(f.spaces.putCalls) != 1 {
+		t.Fatalf("put calls = %v, want exactly one", f.spaces.putCalls)
+	}
+}
+
+func TestJoinConversationOwnerStaysOwner(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convAlice,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if role := decodeBody[map[string]any](t, rec)["role"]; role != "owner" {
+		t.Fatalf("role = %v, want owner", role)
+	}
+	if len(f.spaces.putCalls) != 0 {
+		t.Fatalf("put calls = %v, want none", f.spaces.putCalls)
+	}
+}
+
+func TestJoinConversationUnknownInvite(t *testing.T) {
+	f := newConvFixture(t)
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"nope"}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.putCalls) != 0 {
+		t.Fatalf("put calls = %v, want none", f.spaces.putCalls)
+	}
+}
+
+func TestJoinConversationRequiresCode(t *testing.T) {
+	f := newConvFixture(t)
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"   "}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d (%s), want 400", rec.Code, rec.Body.String())
+	}
+}
+
+func TestJoinConversationRateLimited(t *testing.T) {
+	f := newConvFixture(t)
+	f.srv.InviteLimiter = videos.NewRateLimiter(1, time.Minute)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	first := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob, `{"invite_code":"nope"}`)
+	if first.Code != http.StatusNotFound {
+		t.Fatalf("first status = %d, want 404", first.Code)
+	}
+	second := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob, `{"invite_code":"code-one"}`)
+	if second.Code != http.StatusTooManyRequests {
+		t.Fatalf("second status = %d (%s), want 429", second.Code, second.Body.String())
+	}
+}
+
+func TestJoinConversationRotatedInviteRaces(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	// Hold the conversation lock so the join resolves the code, then waits.
+	unlock := f.srv.lockConversation("c1")
+
+	type result struct {
+		rec *httptest.ResponseRecorder
+	}
+	done := make(chan result, 1)
+	go func() {
+		done <- result{call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil,
+			convBob, `{"invite_code":"code-one"}`)}
+	}()
+
+	// Give the join goroutine time to look up the invite and block on the lock.
+	time.Sleep(100 * time.Millisecond)
+	if err := f.db.RotateATPInviteCode("c1", "code-rotated"); err != nil {
+		t.Fatalf("rotate invite: %v", err)
+	}
+	unlock()
+
+	got := <-done
+	if got.rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d (%s), want 404 for a rotated-away code", got.rec.Code, got.rec.Body.String())
+	}
+	if len(f.spaces.putCalls) != 0 {
+		t.Fatalf("put calls = %v, want none", f.spaces.putCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestJoinConversationOwnerReauth(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.accounts.errs[convAliceDID] = ErrReauthRequired
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestJoinConversationLocalFailureRevokesRemotely(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	// Closing the database after the remote grant makes the local member write
+	// fail, which must trigger the compensating RemoveMember.
+	f.spaces.onPutMember = func() { f.db.Close() }
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.removeCalls) != 1 || f.spaces.removeCalls[0] != "at://space/1|"+convBobDID {
+		t.Fatalf("remove calls = %v, want the compensating revoke", f.spaces.removeCalls)
+	}
+}
+
+func TestMembers(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	rec := call(t, f.srv.conversationMembers, http.MethodGet, "/api/conversations/c1/members",
+		map[string]string{"id": "c1"}, convBob, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[struct {
+		Members []map[string]any `json:"members"`
+	}](t, rec)
+	if len(got.Members) != 2 {
+		t.Fatalf("members = %v", got.Members)
+	}
+	first := got.Members[0]
+	if first["did"] != convAliceDID || first["handle"] != convAliceHandle || first["role"] != "owner" {
+		t.Fatalf("owner row = %v", first)
+	}
+	second := got.Members[1]
+	if second["did"] != convBobDID || second["handle"] != convBobHandle || second["role"] != "member" {
+		t.Fatalf("member row = %v", second)
+	}
+}
+
+func TestMembersRejectsNonMember(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.conversationMembers, http.MethodGet, "/api/conversations/c1/members",
+		map[string]string{"id": "c1"}, convMallory, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMarkSeen(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	seedConvVideo(t, f.db, "c1", "v1", convAliceDID, convNow.Add(-time.Hour))
+
+	if got := f.newCount(t, convBobDID); got != 1 {
+		t.Fatalf("new_count before seen = %d, want 1", got)
+	}
+
+	rec := call(t, f.srv.markSeen, http.MethodPost, "/api/conversations/c1/seen",
+		map[string]string{"id": "c1"}, convBob, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+
+	members, err := f.db.ListATPMembers("c1")
+	if err != nil {
+		t.Fatalf("ListATPMembers: %v", err)
+	}
+	var bobSeen *time.Time
+	for _, m := range members {
+		if m.DID == convBobDID {
+			bobSeen = m.LastSeenAt
+		}
+	}
+	if bobSeen == nil || !bobSeen.Equal(convNow) {
+		t.Fatalf("last_seen_at = %v, want %v", bobSeen, convNow)
+	}
+
+	// A video older than the seen time is no longer new.
+	if got := f.newCount(t, convBobDID); got != 0 {
+		t.Fatalf("new_count after seen = %d, want 0", got)
+	}
+}
+
+func TestMarkSeenRejectsNonMember(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.markSeen, http.MethodPost, "/api/conversations/c1/seen",
+		map[string]string{"id": "c1"}, convMallory, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRotateInvite(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.rotateInvite, http.MethodPost, "/api/conversations/c1/rotate-invite",
+		map[string]string{"id": "c1"}, convAlice, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	code, _ := decodeBody[map[string]any](t, rec)["invite_code"].(string)
+	if code == "" || code == "code-one" {
+		t.Fatalf("new code = %q", code)
+	}
+	conv, err := f.db.GetATPConversation("c1")
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.InviteCode != code {
+		t.Fatalf("stored code = %q, want %q", conv.InviteCode, code)
+	}
+	if _, err := f.db.GetATPConversationByInvite("code-one"); err == nil {
+		t.Fatal("old invite code still resolves")
+	}
+}
+
+func TestRotateInviteOwnerOnly(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	rec := call(t, f.srv.rotateInvite, http.MethodPost, "/api/conversations/c1/rotate-invite",
+		map[string]string{"id": "c1"}, convBob, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	conv, err := f.db.GetATPConversation("c1")
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.InviteCode != "code-one" {
+		t.Fatalf("invite code changed to %q", conv.InviteCode)
+	}
+}
+
+func TestRenameConversation(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.renameConversation, http.MethodPost, "/api/conversations/c1/rename",
+		map[string]string{"id": "c1"}, convAlice, `{"title":"  Old Friends  "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if title := decodeBody[map[string]any](t, rec)["title"]; title != "Old Friends" {
+		t.Fatalf("title = %v", title)
+	}
+	conv, err := f.db.GetATPConversation("c1")
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.Title != "Old Friends" {
+		t.Fatalf("stored title = %q", conv.Title)
+	}
+}
+
+func TestRenameConversationOwnerOnly(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	rec := call(t, f.srv.renameConversation, http.MethodPost, "/api/conversations/c1/rename",
+		map[string]string{"id": "c1"}, convBob, `{"title":"Hijacked"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	conv, err := f.db.GetATPConversation("c1")
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.Title != "Friends" {
+		t.Fatalf("title changed to %q", conv.Title)
+	}
+}
+
+func TestRenameConversationRejectsBadTitles(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	for _, body := range []string{`{"title":"   "}`, `{"title":"` + strings.Repeat("x", maxConversationTitle+1) + `"}`} {
+		rec := call(t, f.srv.renameConversation, http.MethodPost, "/api/conversations/c1/rename",
+			map[string]string{"id": "c1"}, convAlice, body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status for %s = %d (%s), want 400", body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestRemoveMemberOwnerRemovesMember(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	// The remote revoke must happen while the local membership still exists.
+	memberPresentAtRevoke := false
+	f.spaces.onRemoveMember = func() {
+		_, isMember, _ := f.db.ATPMemberRole("c1", convBobDID)
+		memberPresentAtRevoke = isMember
+	}
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+	if !memberPresentAtRevoke {
+		t.Fatal("local membership was deleted before the remote revoke")
+	}
+	if len(f.spaces.removeCalls) != 1 || f.spaces.removeCalls[0] != "at://space/1|"+convBobDID {
+		t.Fatalf("remove calls = %v", f.spaces.removeCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestRemoveMemberSelf(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convBob, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.removeCalls) != 1 || f.spaces.removeCalls[0] != "at://space/1|"+convBobDID {
+		t.Fatalf("remove calls = %v", f.spaces.removeCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestRemoveMemberCannotRemoveOther(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	for _, member := range []struct{ did, handle string }{{convBobDID, convBobHandle}, {convMalloryDID, "mallory.test"}} {
+		if err := f.db.AddATPMember("c1", member.did, member.handle, "member"); err != nil {
+			t.Fatalf("add member: %v", err)
+		}
+	}
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convMalloryDID,
+		map[string]string{"id": "c1", "username": convMalloryDID}, convBob, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.removeCalls) != 0 {
+		t.Fatalf("remove calls = %v, want none", f.spaces.removeCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convMalloryDID); err != nil || !isMember {
+		t.Fatalf("mallory membership = %v, %v; want intact", isMember, err)
+	}
+}
+
+func TestRemoveMemberOwnerCannotLeave(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convAliceDID,
+		map[string]string{"id": "c1", "username": convAliceDID}, convAlice, "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d (%s), want 409", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.removeCalls) != 0 {
+		t.Fatalf("remove calls = %v, want none", f.spaces.removeCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convAliceDID); err != nil || !isMember {
+		t.Fatalf("owner membership = %v, %v; want intact", isMember, err)
+	}
+}
+
+func TestRemoveMemberUnknownTarget(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d (%s), want 404", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.removeCalls) != 0 {
+		t.Fatalf("remove calls = %v, want none", f.spaces.removeCalls)
+	}
+}
+
+func TestRemoveMemberRejectsNonMember(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convAliceDID,
+		map[string]string{"id": "c1", "username": convAliceDID}, convMallory, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+}
+
+func TestRemoveMemberRemoteFailureKeepsLocal(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	f.spaces.removeMemberErr = spaces.ErrForbidden
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember {
+		t.Fatalf("membership = %v, %v; want intact after a remote failure", isMember, err)
+	}
+}
+
+func TestRemoveMemberOwnerReauth(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	f.accounts.errs[convAliceDID] = ErrReauthRequired
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convBob, "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember {
+		t.Fatalf("membership = %v, %v; want intact", isMember, err)
+	}
+}
+
+// conversationCount reports how many atp_conversations rows exist.
+func (f *convFixture) conversationCount(t *testing.T) int {
+	t.Helper()
+	var count int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM atp_conversations`).Scan(&count); err != nil {
+		t.Fatalf("count conversations: %v", err)
+	}
+	return count
+}
+
+// newCount reports the viewer's unread count for the only seeded conversation.
+func (f *convFixture) newCount(t *testing.T, did string) int {
+	t.Helper()
+	summaries, err := f.db.ListATPConversationsForDID(did)
+	if err != nil {
+		t.Fatalf("ListATPConversationsForDID: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("conversations = %+v, want 1", summaries)
+	}
+	return summaries[0].NewCount
+}
+
+// seedConvVideo inserts an atp_videos row, standing in for the upload slice.
+func seedConvVideo(t *testing.T, db *storage.DB, convID, id, authorDID string, createdAt time.Time) {
+	t.Helper()
+	if _, err := db.Exec(
+		`INSERT INTO atp_videos
+		   (id, conversation_id, author_did, rkey, record_cid, video_cid, video_size, created_at)
+		 VALUES (?, ?, ?, ?, 'bafyrec', 'bafyvid', 100, ?)`,
+		id, convID, authorDID, id, createdAt.Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("seed video: %v", err)
+	}
+}
