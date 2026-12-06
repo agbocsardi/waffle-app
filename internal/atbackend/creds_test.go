@@ -122,6 +122,10 @@ func (s *credsSpaces) CreateRecord(context.Context, spaces.Account, string, stri
 	return spaces.RecordRef{}, errors.New("unused")
 }
 
+func (s *credsSpaces) DeleteRecord(context.Context, spaces.Account, string, string, string) error {
+	return errors.New("unused")
+}
+
 func (s *credsSpaces) GetRecord(context.Context, spaces.Credential, string, string, string, any) (spaces.RecordRef, error) {
 	return spaces.RecordRef{}, errors.New("unused")
 }

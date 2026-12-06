@@ -180,17 +180,26 @@ func (s *Server) refreshIndex(ctx context.Context, v Viewer, conv *storage.ATPCo
 	return partial
 }
 
-// refreshMemberVideos indexes one member's published video records. It returns
-// false when that member's records could not be read.
+// refreshMemberVideos indexes one member's published video records and prunes
+// the rows of that member's records the repository no longer holds. It returns
+// false when that member's records could not be read completely.
 func (s *Server) refreshMemberVideos(ctx context.Context, cred spaces.Credential, conv *storage.ATPConversation, member storage.ATPMember) bool {
+	// The watermark is taken before any record is enumerated, so a row committed
+	// by a concurrent upload finalize is never pruned by this scan.
+	watermark := s.DB.VideoIndexWatermark()
+
+	seenRKeys := make([]string, 0, 8)
+	seenCursors := make(map[string]bool, 4)
 	cursor := ""
 	for page := 0; page < maxFeedPagesPerMember; page++ {
 		records, next, err := s.Spaces.ListRecords(ctx, cred, member.DID, CollectionVideo, cursor)
 		if err != nil {
-			// A member who never posted has no repository yet. Only RepoNotFound
-			// is treated as an empty repo; SpaceNotFound/SpaceDeleted/404 mark partial.
+			// A member who never posted has no repository yet. Only a first-page
+			// RepoNotFound proves the repository is empty; anything else leaves
+			// the index alone.
 			var xerr *spaces.XRPCError
-			if errors.As(err, &xerr) && xerr.Name == "RepoNotFound" {
+			if page == 0 && errors.As(err, &xerr) && xerr.Name == "RepoNotFound" {
+				s.pruneMemberVideos(conv, member, nil, watermark)
 				return true
 			}
 			slog.Warn("atproto list videos: list records", "error", err, "did", member.DID)
@@ -198,15 +207,44 @@ func (s *Server) refreshMemberVideos(ctx context.Context, cred spaces.Credential
 		}
 
 		for _, record := range records {
+			// Without a record key the scan cannot prove any row stale, so it is
+			// no longer a complete view of the repository.
+			if record.RKey == "" {
+				slog.Warn("atproto list videos: listed record without a record key", "did", member.DID)
+				return false
+			}
+			seenRKeys = append(seenRKeys, record.RKey)
 			s.indexVideoRecord(conv, member, record)
 		}
 
-		if next == "" || next == cursor {
+		if next == "" {
+			s.pruneMemberVideos(conv, member, seenRKeys, watermark)
 			return true
 		}
+		if next == cursor || seenCursors[next] {
+			slog.Warn("atproto list videos: pagination revisited a cursor", "did", member.DID)
+			return false
+		}
+		seenCursors[next] = true
 		cursor = next
 	}
+	// The page cap stopped the walk early: what was read is indexed, but it is
+	// not the whole repository.
 	return false
+}
+
+// pruneMemberVideos drops the index rows of one member that a complete scan no
+// longer saw. Rows indexed after the scan's watermark, including an upload that
+// finalized mid-scan, survive because PruneATPVideos only drops older rows.
+func (s *Server) pruneMemberVideos(conv *storage.ATPConversation, member storage.ATPMember, keepRKeys []string, watermark int64) {
+	pruned, err := s.DB.PruneATPVideos(conv.ID, member.DID, keepRKeys, watermark)
+	if err != nil {
+		slog.Error("atproto list videos: prune stale index rows", "error", err, "did", member.DID)
+		return
+	}
+	if pruned > 0 {
+		slog.Debug("atproto list videos: pruned stale index rows", "count", pruned, "did", member.DID)
+	}
 }
 
 // indexVideoRecord validates one listed record and upserts it into the index.
@@ -824,8 +862,8 @@ func (s *Server) RecoverJobs() error {
 	return nil
 }
 
-// deleteVideo drops the viewer's own failed upload job. Published videos cannot
-// be deleted yet.
+// deleteVideo drops the viewer's own failed upload job or their own published
+// video record.
 func (s *Server) deleteVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -868,14 +906,53 @@ func (s *Server) deleteVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	// Authorship is decided locally and before any upstream call: an author may
+	// delete their own record even after leaving the conversation.
 	if video.AuthorDID != v.DID {
 		http.Error(w, "only the uploader can delete this video", http.StatusForbidden)
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.WriteHeader(http.StatusNotImplemented)
-	_, _ = io.WriteString(w, "deleting published ATProto videos is not supported yet")
+	conv, err := s.DB.GetATPConversation(video.ConversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		slog.Error("atproto delete: load conversation", "error", err, "id", id)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	err = s.withAccount(r.Context(), v.DID, func(acct spaces.Account) error {
+		return s.Spaces.DeleteRecord(r.Context(), acct, conv.SpaceURI, CollectionVideo, video.RKey)
+	})
+	switch {
+	case err == nil:
+	case isTypedRecordNotFound(err):
+		// The record is already gone upstream, which is what the caller wanted.
+		slog.Debug("atproto delete: record already deleted upstream", "id", id)
+	default:
+		// Never drop the index row while the upstream record may still exist.
+		slog.Warn("atproto delete: delete record", "error", err, "id", id)
+		writeUpstreamErr(w, err)
+		return
+	}
+
+	if err := s.DB.DeleteATPVideo(video.ID); err != nil {
+		slog.Error("atproto delete: drop video", "error", err, "id", id)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// isTypedRecordNotFound reports whether err is specifically a RecordNotFound
+// XRPC answer, the only upstream result that makes a delete idempotent. A bare
+// 404 or any other not-found name is not proof that this record is gone.
+func isTypedRecordNotFound(err error) bool {
+	var xerr *spaces.XRPCError
+	return errors.As(err, &xerr) && xerr.Name == "RecordNotFound"
 }
 
 // removeJobDir deletes one job's private working directory, never anything else.

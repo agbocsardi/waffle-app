@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -957,14 +958,7 @@ func TestDeleteVideoCases(t *testing.T) {
 	env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
 	env.seedVideo(t, "video-bob", videoTestConvID, "did:plc:bob", "3b", []byte("bob"))
 
-	rec := env.delete(t, videoTestAlice, "video-alice")
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("delete own published video = %d, want 501", rec.Code)
-	}
-	if !strings.Contains(rec.Body.String(), "not supported yet") {
-		t.Fatalf("unexpected 501 body %q", rec.Body.String())
-	}
-	if rec := env.delete(t, videoTestAlice, "video-bob"); rec.Code != http.StatusForbidden {
+	if rec := env.delete(t, videoTestBob, "video-alice"); rec.Code != http.StatusForbidden {
 		t.Fatalf("delete another's published video = %d, want 403", rec.Code)
 	}
 	if rec := env.delete(t, videoTestAlice, "missing"); rec.Code != http.StatusNotFound {
@@ -1109,11 +1103,28 @@ type fakeVideoSpaces struct {
 	liveErrs map[string]error
 	blobs    map[string][]byte
 
+	// pages replaces records for a DID with a scripted ListRecords walk.
+	pages map[string][]listPage
+	// pageCalls counts ListRecords calls per DID.
+	pageCalls map[string]int
+	// deleteErrs fails DeleteRecord for one author and record key.
+	deleteErrs map[string]error
+
 	fetches    int
 	calls      []string
 	created    []string
+	deleted    []string
 	uploads    []uploadedBlob
 	hookUpload func()
+	hookList   func()
+}
+
+// listPage is one scripted ListRecords page. A cursor is the decimal index of
+// the page it points at, so next is the page the backend should request next.
+type listPage struct {
+	records []spaces.Record
+	next    string
+	err     error
 }
 
 // uploadedBlob records one UploadBlob call.
@@ -1124,12 +1135,43 @@ type uploadedBlob struct {
 
 func newFakeVideoSpaces() *fakeVideoSpaces {
 	return &fakeVideoSpaces{
-		records:  make(map[string][]spaces.Record),
-		listErrs: make(map[string]error),
-		live:     make(map[string]VideoRecord),
-		liveErrs: make(map[string]error),
-		blobs:    make(map[string][]byte),
+		records:    make(map[string][]spaces.Record),
+		listErrs:   make(map[string]error),
+		live:       make(map[string]VideoRecord),
+		liveErrs:   make(map[string]error),
+		blobs:      make(map[string][]byte),
+		pages:      make(map[string][]listPage),
+		pageCalls:  make(map[string]int),
+		deleteErrs: make(map[string]error),
 	}
+}
+
+// setPages scripts one member's whole ListRecords walk.
+func (f *fakeVideoSpaces) setPages(did string, pages ...listPage) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pages[did] = pages
+}
+
+// setDeleteErr fails DeleteRecord for one author and record key.
+func (f *fakeVideoSpaces) setDeleteErr(did, rkey string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteErrs[did+"\n"+rkey] = err
+}
+
+// setListHook runs fn at the start of every ListRecords call.
+func (f *fakeVideoSpaces) setListHook(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hookList = fn
+}
+
+// deleteCalls returns one entry per DeleteRecord call.
+func (f *fakeVideoSpaces) deleteCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.deleted...)
 }
 
 // setUploadHook runs fn at the start of every blob upload.
@@ -1266,6 +1308,26 @@ func (f *fakeVideoSpaces) CreateRecord(ctx context.Context, author spaces.Accoun
 	}, nil
 }
 
+func (f *fakeVideoSpaces) DeleteRecord(ctx context.Context, author spaces.Account, space, collection, rkey string) error {
+	f.mu.Lock()
+	f.calls = append(f.calls, "delete-record")
+	f.deleted = append(f.deleted, author.DID+"|"+space+"|"+collection+"|"+rkey)
+	err, hasErr := f.deleteErrs[author.DID+"\n"+rkey]
+	f.mu.Unlock()
+
+	if hasErr {
+		return err
+	}
+	if author.AccessJWT == "stale" {
+		return spaces.ErrUnauthorized
+	}
+
+	f.mu.Lock()
+	delete(f.live, author.DID+"\n"+rkey)
+	f.mu.Unlock()
+	return nil
+}
+
 func (f *fakeVideoSpaces) GetSpaceCredential(ctx context.Context, viewer spaces.Account, space string, signer spaces.RequestSigner) (spaces.Credential, error) {
 	return spaces.Credential{}, nil
 }
@@ -1296,10 +1358,33 @@ func (f *fakeVideoSpaces) GetRecord(ctx context.Context, cred spaces.Credential,
 
 func (f *fakeVideoSpaces) ListRecords(ctx context.Context, cred spaces.Credential, repoDID, collection, cursor string) ([]spaces.Record, string, error) {
 	f.mu.Lock()
+	hook := f.hookList
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+
+	f.mu.Lock()
 	defer f.mu.Unlock()
 
 	if err, ok := f.listErrs[repoDID]; ok {
 		return nil, "", err
+	}
+	if pages, ok := f.pages[repoDID]; ok {
+		index := 0
+		if cursor != "" {
+			parsed, err := strconv.Atoi(cursor)
+			if err != nil || parsed < 0 || parsed >= len(pages) {
+				return nil, "", errors.New("unexpected cursor " + cursor)
+			}
+			index = parsed
+		}
+		f.pageCalls[repoDID]++
+		page := pages[index]
+		if page.err != nil {
+			return nil, "", page.err
+		}
+		return page.records, page.next, nil
 	}
 	if cursor != "" {
 		return nil, "", nil
@@ -1317,4 +1402,363 @@ func (f *fakeVideoSpaces) GetBlob(ctx context.Context, cred spaces.Credential, r
 		return nil, 0, spaces.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(content)), int64(len(content)), nil
+}
+
+// hasVideo reports whether the index still holds one video row.
+func (e *videoEnv) hasVideo(t *testing.T, id string) bool {
+	t.Helper()
+	_, err := e.db.GetATPVideo(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false
+	}
+	if err != nil {
+		t.Fatalf("load video %s: %v", id, err)
+	}
+	return true
+}
+
+// seedIndexRow indexes one video row without any served blob, which is all the
+// prune tests need.
+func (e *videoEnv) seedIndexRow(t *testing.T, id, authorDID, rkey string) storage.ATPVideo {
+	t.Helper()
+	video := storage.ATPVideo{
+		ID:             id,
+		ConversationID: videoTestConvID,
+		AuthorDID:      authorDID,
+		RKey:           rkey,
+		RecordCID:      "bafyrecord-" + id,
+		VideoCID:       "bafyblob-" + rkey,
+		VideoSize:      16,
+		CreatedAt:      time.Now().UTC(),
+	}
+	if err := e.db.UpsertATPVideo(video); err != nil {
+		t.Fatalf("upsert index row %s: %v", id, err)
+	}
+	return video
+}
+
+// recordPage builds one valid ListRecords page from record keys.
+func recordPage(t *testing.T, next string, rkeys ...string) listPage {
+	t.Helper()
+	records := make([]spaces.Record, 0, len(rkeys))
+	for _, rkey := range rkeys {
+		content := []byte("bytes for " + rkey)
+		records = append(records, spaces.Record{
+			Collection: CollectionVideo,
+			RKey:       rkey,
+			CID:        "bafyrecord-" + rkey,
+			Value:      mustRecordJSON(t, cidFor(t, content), len(content), time.Now().UTC()),
+		})
+	}
+	return listPage{records: records, next: next}
+}
+
+// listFeed drives GET /api/videos for one conversation.
+func (e *videoEnv) listFeed(t *testing.T, viewer Viewer) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/videos?conversation_id="+videoTestConvID, nil)
+	e.srv.listVideos(rec, req, viewer)
+	return rec
+}
+
+func TestDeletePublishedVideoDeletesUpstreamThenLocally(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice", "did:plc:bob")
+	video := env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
+
+	rec := env.delete(t, videoTestAlice, video.ID)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete own published video = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+
+	calls := env.spaces.deleteCalls()
+	want := "did:plc:alice|" + videoTestSpaceURI + "|" + CollectionVideo + "|3a"
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("DeleteRecord calls = %v, want [%s]", calls, want)
+	}
+	if env.hasVideo(t, video.ID) {
+		t.Fatalf("index row survived a successful delete")
+	}
+}
+
+func TestDeletePublishedVideoRejectsNonAuthorBeforeUpstream(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice", "did:plc:bob")
+	video := env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
+
+	if rec := env.delete(t, videoTestBob, video.ID); rec.Code != http.StatusForbidden {
+		t.Fatalf("delete another's published video = %d, want 403", rec.Code)
+	}
+	if calls := env.spaces.deleteCalls(); len(calls) != 0 {
+		t.Fatalf("non-author reached the upstream: %v", calls)
+	}
+	if !env.hasVideo(t, video.ID) {
+		t.Fatalf("non-author delete dropped the index row")
+	}
+}
+
+func TestDeletePublishedVideoAllowsAuthorWhoLeft(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice", "did:plc:bob")
+	video := env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
+	env.removeMember(t, videoTestConvID, "did:plc:alice")
+
+	if rec := env.delete(t, videoTestAlice, video.ID); rec.Code != http.StatusNoContent {
+		t.Fatalf("former member delete = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(env.spaces.deleteCalls()) != 1 {
+		t.Fatalf("former member delete skipped the upstream")
+	}
+	if env.hasVideo(t, video.ID) {
+		t.Fatalf("former member delete kept the index row")
+	}
+}
+
+func TestDeletePublishedVideoIsIdempotentOnTypedRecordNotFound(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+	video := env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
+
+	env.spaces.setDeleteErr("did:plc:alice", "3a", &spaces.XRPCError{Status: http.StatusNotFound, Name: "RecordNotFound"})
+
+	rec := env.delete(t, videoTestAlice, video.ID)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete of an already deleted record = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+	if env.hasVideo(t, video.ID) {
+		t.Fatalf("idempotent delete kept the index row")
+	}
+}
+
+func TestDeletePublishedVideoKeepsRowOnUpstreamFailure(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"generic 404", &spaces.XRPCError{Status: http.StatusNotFound}, http.StatusNotFound},
+		{"space not found", &spaces.XRPCError{Status: http.StatusNotFound, Name: "SpaceNotFound"}, http.StatusNotFound},
+		{"record gone under another name", &spaces.XRPCError{Status: http.StatusNotFound, Name: "BlobNotFound"}, http.StatusNotFound},
+		{"repo not found", &spaces.XRPCError{Status: http.StatusNotFound, Name: "RepoNotFound"}, http.StatusNotFound},
+		{"server error", &spaces.XRPCError{Status: http.StatusInternalServerError, Name: "InternalServerError"}, http.StatusBadGateway},
+		{"transport error", errors.New("pds is down"), http.StatusBadGateway},
+		{"still unauthorized after refresh", spaces.ErrUnauthorized, http.StatusBadGateway},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newVideoEnv(t)
+			env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+			video := env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
+			env.spaces.setDeleteErr("did:plc:alice", "3a", tc.err)
+
+			rec := env.delete(t, videoTestAlice, video.ID)
+			if rec.Code != tc.status {
+				t.Fatalf("delete with %v = %d, want %d (%s)", tc.err, rec.Code, tc.status, rec.Body.String())
+			}
+			if !env.hasVideo(t, video.ID) {
+				t.Fatalf("upstream failure %v dropped the index row", tc.err)
+			}
+		})
+	}
+}
+
+func TestDeletePublishedVideoRefreshesStaleAccount(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+	video := env.seedVideo(t, "video-alice", videoTestConvID, "did:plc:alice", "3a", []byte("alice"))
+
+	env.accounts.staleToken = "stale"
+
+	rec := env.delete(t, videoTestAlice, video.ID)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("delete with a stale token = %d, want 204 (%s)", rec.Code, rec.Body.String())
+	}
+	if got := env.accounts.refreshCount(); got != 1 {
+		t.Fatalf("refreshes = %d, want 1", got)
+	}
+	if calls := env.spaces.deleteCalls(); len(calls) != 2 {
+		t.Fatalf("DeleteRecord calls = %d, want 2 (stale then fresh)", len(calls))
+	}
+	if env.hasVideo(t, video.ID) {
+		t.Fatalf("refreshed delete kept the index row")
+	}
+}
+
+func TestRefreshPrunesRecordsTheRepositoryNoLongerHolds(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	kept := env.seedIndexRow(t, "video-keep", "did:plc:alice", "3keep")
+	stale := env.seedIndexRow(t, "video-stale", "did:plc:alice", "3stale")
+	env.spaces.setPages("did:plc:alice", recordPage(t, "", "3keep"))
+
+	rec := env.listFeed(t, videoTestAlice)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list videos = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Waffle-Partial"); got != "" {
+		t.Fatalf("partial header = %q, want none", got)
+	}
+	if !env.hasVideo(t, kept.ID) {
+		t.Fatalf("listed record was pruned")
+	}
+	if env.hasVideo(t, stale.ID) {
+		t.Fatalf("record absent from the repository survived the prune")
+	}
+}
+
+func TestRefreshRepoNotFoundPrunesEveryIndexedRow(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	first := env.seedIndexRow(t, "video-a", "did:plc:alice", "3a")
+	second := env.seedIndexRow(t, "video-b", "did:plc:alice", "3b")
+	env.spaces.setPages("did:plc:alice", listPage{err: &spaces.XRPCError{Status: http.StatusNotFound, Name: "RepoNotFound"}})
+
+	rec := env.listFeed(t, videoTestAlice)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list videos = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("X-Waffle-Partial"); got != "" {
+		t.Fatalf("a missing repository must not mark the feed partial, got %q", got)
+	}
+	if env.hasVideo(t, first.ID) || env.hasVideo(t, second.ID) {
+		t.Fatalf("a missing repository left index rows behind")
+	}
+}
+
+func TestRefreshPartialScanKeepsIndexRows(t *testing.T) {
+	cases := []struct {
+		name  string
+		pages func(t *testing.T) []listPage
+	}{
+		{
+			name: "revisited cursor",
+			pages: func(t *testing.T) []listPage {
+				return []listPage{recordPage(t, "1", "3a"), recordPage(t, "1", "3a")}
+			},
+		},
+		{
+			name: "later page error",
+			pages: func(t *testing.T) []listPage {
+				return []listPage{recordPage(t, "1", "3a"), {err: errors.New("pds timeout")}}
+			},
+		},
+		{
+			name: "page cap exhausted",
+			pages: func(t *testing.T) []listPage {
+				pages := make([]listPage, 0, maxFeedPagesPerMember)
+				for i := 0; i < maxFeedPagesPerMember; i++ {
+					pages = append(pages, recordPage(t, strconv.Itoa(i+1), "3a"))
+				}
+				return pages
+			},
+		},
+		{
+			name: "record without a key",
+			pages: func(t *testing.T) []listPage {
+				page := recordPage(t, "", "3a")
+				page.records = append(page.records, spaces.Record{Collection: CollectionVideo, CID: "bafyrecord-anon"})
+				return []listPage{page}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newVideoEnv(t)
+			env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+			listed := env.seedIndexRow(t, "video-a", "did:plc:alice", "3a")
+			unseen := env.seedIndexRow(t, "video-b", "did:plc:alice", "3b")
+			env.spaces.setPages("did:plc:alice", tc.pages(t)...)
+
+			rec := env.listFeed(t, videoTestAlice)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("list videos = %d (%s)", rec.Code, rec.Body.String())
+			}
+			if got := rec.Header().Get("X-Waffle-Partial"); got != "1" {
+				t.Fatalf("partial header = %q, want 1", got)
+			}
+			if !env.hasVideo(t, listed.ID) || !env.hasVideo(t, unseen.ID) {
+				t.Fatalf("a partial scan pruned index rows")
+			}
+		})
+	}
+}
+
+func TestRefreshKeepsRowWhosePayloadIsUnusable(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	video := env.seedIndexRow(t, "video-a", "did:plc:alice", "3a")
+	env.spaces.setPages("did:plc:alice", listPage{
+		records: []spaces.Record{{
+			Collection: CollectionVideo,
+			RKey:       "3a",
+			CID:        "bafyrecord-a",
+			Value:      json.RawMessage(`{"video":"not a blob"}`),
+		}},
+	})
+
+	rec := env.listFeed(t, videoTestAlice)
+	if got := rec.Header().Get("X-Waffle-Partial"); got != "" {
+		t.Fatalf("partial header = %q, want none", got)
+	}
+	if !env.hasVideo(t, video.ID) {
+		t.Fatalf("a record with an unindexable payload was pruned")
+	}
+}
+
+func TestRefreshPruneKeepsConcurrentFinalize(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	stale := env.seedIndexRow(t, "video-stale", "did:plc:alice", "3stale")
+	kept := env.seedIndexRow(t, "video-keep", "did:plc:alice", "3keep")
+
+	// A publish finalizes while the scan is in flight, after the scan's
+	// watermark was captured and without appearing in the listed records.
+	job := storage.ATPUploadJob{
+		ID: "3fresh", ConversationID: videoTestConvID, AuthorDID: "did:plc:alice", Status: "publishing",
+	}
+	if err := env.db.CreateATPUploadJob(job); err != nil {
+		t.Fatalf("create job: %v", err)
+	}
+	fresh := storage.ATPVideo{
+		ID: "video-fresh", ConversationID: videoTestConvID, AuthorDID: "did:plc:alice",
+		RKey: "3fresh", RecordCID: "bafyrecord-3fresh", VideoCID: "bafyblob-3fresh", VideoSize: 16,
+		CreatedAt: time.Now().UTC(),
+	}
+
+	var once sync.Once
+	var finalizeErr error
+	env.spaces.setListHook(func() {
+		once.Do(func() {
+			finalizeErr = env.db.FinalizeATPUpload(fresh, job.ID)
+		})
+	})
+	env.spaces.setPages("did:plc:alice", recordPage(t, "", "3keep"))
+
+	rec := env.listFeed(t, videoTestAlice)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list videos = %d (%s)", rec.Code, rec.Body.String())
+	}
+	if finalizeErr != nil {
+		t.Fatalf("finalize upload: %v", finalizeErr)
+	}
+	if env.hasVideo(t, stale.ID) {
+		t.Fatalf("a record absent from the repository survived the prune")
+	}
+	if !env.hasVideo(t, kept.ID) {
+		t.Fatalf("a listed record was pruned")
+	}
+	if !env.hasVideo(t, fresh.ID) {
+		t.Fatalf("a finalize committed during the scan was pruned")
+	}
+	if _, err := env.db.GetATPUploadJob(job.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("finalize left the upload job behind: %v", err)
+	}
 }

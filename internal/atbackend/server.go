@@ -67,6 +67,7 @@ type SpacesAPI interface {
 	DeleteSpace(ctx context.Context, owner spaces.Account, space string) error
 	UploadBlob(ctx context.Context, author spaces.Account, mime string, body io.Reader, size int64) (spaces.BlobRef, error)
 	CreateRecord(ctx context.Context, author spaces.Account, space, collection, rkey string, record any) (spaces.RecordRef, error)
+	DeleteRecord(ctx context.Context, author spaces.Account, space, collection, rkey string) error
 	GetSpaceCredential(ctx context.Context, viewer spaces.Account, space string, signer spaces.RequestSigner) (spaces.Credential, error)
 	GetRecord(ctx context.Context, cred spaces.Credential, repoDID, collection, rkey string, out any) (spaces.RecordRef, error)
 	ListRecords(ctx context.Context, cred spaces.Credential, repoDID, collection, cursor string) ([]spaces.Record, string, error)

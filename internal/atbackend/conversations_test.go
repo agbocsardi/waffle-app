@@ -134,6 +134,10 @@ func (f *convSpaces) CreateRecord(ctx context.Context, author spaces.Account, sp
 	return spaces.RecordRef{}, nil
 }
 
+func (f *convSpaces) DeleteRecord(ctx context.Context, author spaces.Account, space, collection, rkey string) error {
+	return nil
+}
+
 func (f *convSpaces) GetSpaceCredential(ctx context.Context, viewer spaces.Account, space string, signer spaces.RequestSigner) (spaces.Credential, error) {
 	return spaces.Credential{}, nil
 }
