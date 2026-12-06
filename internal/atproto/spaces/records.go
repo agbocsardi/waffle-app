@@ -1,13 +1,22 @@
 package spaces
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"waffle-app/internal/atproto/dpop"
+)
 
 // Account is an authenticated AT Protocol account. PDS is the HTTPS origin
 // that issued AccessJWT; bearer requests always go there directly.
+//
+// DPoP selects the account's authentication scheme: nil means the access token
+// is a Bearer token (dev password login), non-nil means the token is DPoP-bound
+// (OAuth) and every account request must carry a proof.
 type Account struct {
 	DID       string
 	PDS       string // HTTPS login origin
 	AccessJWT string
+	DPoP      *dpop.Prover // nil => Bearer auth (dev password); non-nil => DPoP auth (OAuth)
 }
 
 // BlobRef is a reference to an uploaded blob.

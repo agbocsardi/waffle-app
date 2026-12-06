@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"waffle-app/internal/atproto/dpop"
 )
 
 const (
@@ -23,6 +25,7 @@ const (
 	nsidDeleteSpace        = "com.atproto.simplespace.deleteSpace"
 	nsidUploadBlob         = "com.atproto.repo.uploadBlob"
 	nsidCreateRecord       = "com.atproto.space.createRecord"
+	nsidDeleteRecord       = "com.atproto.space.deleteRecord"
 	nsidGetDelegationToken = "com.atproto.space.getDelegationToken"
 	nsidGetSpaceCredential = "com.atproto.space.getSpaceCredential"
 	nsidGetRecord          = "com.atproto.space.getRecord"
@@ -31,8 +34,11 @@ const (
 	spaceURIPrefix         = "at://"
 	spaceURISegment        = "space"
 	authorizationBearer    = "Bearer "
+	authorizationDPoP      = "DPoP "
 	authorizationSpace     = "ATPROTO-SPACE "
 	spaceAudienceHeader    = "Atproto-Space-Audience"
+	dpopProofHeader        = "DPoP"
+	wwwAuthenticateHeader  = "WWW-Authenticate"
 	jsonContentType        = "application/json"
 	memberListPolicyType   = "com.atproto.simplespace.defs#memberListPolicy"
 	openAppAccessType      = "com.atproto.simplespace.defs#open"
@@ -98,14 +104,10 @@ func (c *Client) CreateSpace(ctx context.Context, owner Account, spaceType strin
 		WritePolicy: map[string]string{"$type": memberListPolicyType},
 		AppAccess:   map[string]string{"$type": openAppAccessType},
 	}
-	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodPost, xrpcURL(origin, nsidCreateSpace, nil), body)
-	if err != nil {
-		return "", err
-	}
 	var out struct {
 		URI string `json:"uri"`
 	}
-	if err := c.do(req, &out); err != nil {
+	if err := c.doAccountJSON(ctx, owner, http.MethodPost, xrpcURL(origin, nsidCreateSpace, nil), body, &out); err != nil {
 		return "", err
 	}
 	if out.URI == "" {
@@ -129,11 +131,7 @@ func (c *Client) PutMember(ctx context.Context, owner Account, space, did string
 		Read  bool   `json:"read"`
 		Write bool   `json:"write"`
 	}{Space: space, DID: did, Read: read, Write: write}
-	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodPost, xrpcURL(origin, nsidPutMember, nil), body)
-	if err != nil {
-		return err
-	}
-	return c.do(req, nil)
+	return c.doAccountJSON(ctx, owner, http.MethodPost, xrpcURL(origin, nsidPutMember, nil), body, nil)
 }
 
 // RemoveMember revokes a DID's membership of space.
@@ -149,11 +147,7 @@ func (c *Client) RemoveMember(ctx context.Context, owner Account, space, did str
 		Space string `json:"space"`
 		DID   string `json:"did"`
 	}{Space: space, DID: did}
-	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodPost, xrpcURL(origin, nsidRemoveMember, nil), body)
-	if err != nil {
-		return err
-	}
-	return c.do(req, nil)
+	return c.doAccountJSON(ctx, owner, http.MethodPost, xrpcURL(origin, nsidRemoveMember, nil), body, nil)
 }
 
 // ListMembers lists one page of space members, returning the next cursor.
@@ -169,15 +163,11 @@ func (c *Client) ListMembers(ctx context.Context, owner Account, space, cursor s
 	if cursor != "" {
 		query.Set("cursor", cursor)
 	}
-	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodGet, xrpcURL(origin, nsidListMembers, query), nil)
-	if err != nil {
-		return nil, "", err
-	}
 	var out struct {
 		Members []Member `json:"members"`
 		Cursor  string   `json:"cursor"`
 	}
-	if err := c.do(req, &out); err != nil {
+	if err := c.doAccountJSON(ctx, owner, http.MethodGet, xrpcURL(origin, nsidListMembers, query), nil, &out); err != nil {
 		return nil, "", err
 	}
 	return out.Members, out.Cursor, nil
@@ -195,11 +185,7 @@ func (c *Client) DeleteSpace(ctx context.Context, owner Account, space string) e
 	body := struct {
 		Space string `json:"space"`
 	}{Space: space}
-	req, err := bearerJSONRequest(ctx, owner.AccessJWT, http.MethodPost, xrpcURL(origin, nsidDeleteSpace, nil), body)
-	if err != nil {
-		return err
-	}
-	return c.do(req, nil)
+	return c.doAccountJSON(ctx, owner, http.MethodPost, xrpcURL(origin, nsidDeleteSpace, nil), body, nil)
 }
 
 // UploadBlob uploads body to the account's PDS and returns the blob reference.
@@ -215,19 +201,33 @@ func (c *Client) UploadBlob(ctx context.Context, author Account, mime string, bo
 	if err != nil {
 		return BlobRef{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, xrpcURL(origin, nsidUploadBlob, nil), body)
-	if err != nil {
-		return BlobRef{}, fmt.Errorf("spaces: build upload request: %w", err)
-	}
-	req.Header.Set("Authorization", authorizationBearer+author.AccessJWT)
-	req.Header.Set("Content-Type", mime)
-	if size >= 0 {
-		req.ContentLength = size
+	// A DPoP nonce challenge must be repeatable with byte-identical bytes, so
+	// a random-access body is re-read from offset 0 for each attempt. Wrapping
+	// it in a SectionReader also keeps net/http from closing (or advancing) the
+	// caller's reader.
+	readerAt, randomAccess := body.(io.ReaderAt)
+	build := func(attempt int) (*http.Request, error) {
+		var payload io.Reader = body
+		if author.DPoP != nil && randomAccess && size >= 0 {
+			payload = io.NopCloser(io.NewSectionReader(readerAt, 0, size))
+		} else if attempt > 0 {
+			// The body was already consumed and cannot be rebuilt.
+			return nil, dpop.ErrNonceRequired
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, xrpcURL(origin, nsidUploadBlob, nil), payload)
+		if err != nil {
+			return nil, fmt.Errorf("spaces: build upload request: %w", err)
+		}
+		req.Header.Set("Content-Type", mime)
+		if size >= 0 {
+			req.ContentLength = size
+		}
+		return req, nil
 	}
 	var out struct {
 		Blob BlobRef `json:"blob"`
 	}
-	if err := c.do(req, &out); err != nil {
+	if err := c.doAccount(ctx, author, build, &out); err != nil {
 		return BlobRef{}, err
 	}
 	if out.Blob.Ref.Link == "" {
@@ -255,21 +255,36 @@ func (c *Client) CreateRecord(ctx context.Context, author Account, space, collec
 		RKey       string `json:"rkey,omitempty"`
 		Record     any    `json:"record"`
 	}{Space: space, Repo: author.DID, Collection: collection, RKey: rkey, Record: record}
-	req, err := bearerJSONRequest(ctx, author.AccessJWT, http.MethodPost, xrpcURL(origin, nsidCreateRecord, nil), body)
-	if err != nil {
-		return RecordRef{}, err
-	}
 	var out struct {
 		URI string `json:"uri"`
 		CID string `json:"cid"`
 	}
-	if err := c.do(req, &out); err != nil {
+	if err := c.doAccountJSON(ctx, author, http.MethodPost, xrpcURL(origin, nsidCreateRecord, nil), body, &out); err != nil {
 		return RecordRef{}, err
 	}
 	if out.URI == "" || out.CID == "" {
 		return RecordRef{}, errors.New("spaces: createRecord response is missing a record reference")
 	}
 	return RecordRef{URI: out.URI, CID: out.CID}, nil
+}
+
+// DeleteRecord removes record rkey from collection in space on behalf of
+// author.
+func (c *Client) DeleteRecord(ctx context.Context, author Account, space, collection, rkey string) error {
+	if space == "" || collection == "" || rkey == "" {
+		return errors.New("spaces: space, collection and record key are required")
+	}
+	origin, err := accountOrigin(author)
+	if err != nil {
+		return err
+	}
+	body := struct {
+		Space      string `json:"space"`
+		Repo       string `json:"repo"`
+		Collection string `json:"collection"`
+		RKey       string `json:"rkey"`
+	}{Space: space, Repo: author.DID, Collection: collection, RKey: rkey}
+	return c.doAccountJSON(ctx, author, http.MethodPost, xrpcURL(origin, nsidDeleteRecord, nil), body, nil)
 }
 
 // GetSpaceCredential exchanges a delegation token for a space credential. On
@@ -292,14 +307,10 @@ func (c *Client) GetSpaceCredential(ctx context.Context, viewer Account, space s
 	}
 
 	query := url.Values{"space": {space}}
-	req, err := bearerJSONRequest(ctx, viewer.AccessJWT, http.MethodGet, xrpcURL(origin, nsidGetDelegationToken, query), nil)
-	if err != nil {
-		return Credential{}, err
-	}
 	var delegation struct {
 		Token string `json:"token"`
 	}
-	if err := c.do(req, &delegation); err != nil {
+	if err := c.doAccountJSON(ctx, viewer, http.MethodGet, xrpcURL(origin, nsidGetDelegationToken, query), nil, &delegation); err != nil {
 		return Credential{}, err
 	}
 	if delegation.Token == "" {
@@ -318,7 +329,7 @@ func (c *Client) GetSpaceCredential(ctx context.Context, viewer Account, space s
 	body := struct {
 		Space string `json:"space"`
 	}{Space: space}
-	req, err = jsonRequest(ctx, http.MethodPost, xrpcURL(spaceHost, nsidGetSpaceCredential, nil), body)
+	req, err := jsonRequest(ctx, http.MethodPost, xrpcURL(spaceHost, nsidGetSpaceCredential, nil), body)
 	if err != nil {
 		return Credential{}, err
 	}
@@ -482,28 +493,143 @@ func (c *Client) do(req *http.Request, out any) error {
 		}
 		return fmt.Errorf("spaces: %s %s: %w", req.Method, req.URL.Redacted(), err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		defer resp.Body.Close()
 		return readXRPCError(resp)
 	}
+	return readResponse(resp, req.URL.Path, out)
+}
+
+// readResponse consumes a successful XRPC response into out, or drains it when
+// out is nil.
+func readResponse(resp *http.Response, path string, out any) error {
+	defer resp.Body.Close()
 	if out == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return nil
 	}
 	const maxJSONResponseBytes = 8 << 20
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxJSONResponseBytes)).Decode(out); err != nil {
-		return fmt.Errorf("spaces: decode %s response: %w", req.URL.Path, err)
+		return fmt.Errorf("spaces: decode %s response: %w", path, err)
 	}
 	return nil
 }
 
-func bearerJSONRequest(ctx context.Context, token, method, endpoint string, body any) (*http.Request, error) {
-	req, err := jsonRequest(ctx, method, endpoint, body)
-	if err != nil {
-		return nil, err
+// doAccountJSON sends one account-scoped XRPC request with a JSON body (or no
+// body at all when body is nil). The encoded body is kept so a DPoP nonce
+// challenge can be replayed byte for byte.
+func (c *Client) doAccountJSON(ctx context.Context, acct Account, method, endpoint string, body, out any) error {
+	var payload []byte
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("spaces: encode request body: %w", err)
+		}
+		payload = encoded
 	}
-	req.Header.Set("Authorization", authorizationBearer+token)
-	return req, nil
+	return c.doAccount(ctx, acct, func(int) (*http.Request, error) {
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+		if err != nil {
+			return nil, fmt.Errorf("spaces: build request: %w", err)
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", jsonContentType)
+		}
+		return req, nil
+	}, out)
+}
+
+// doAccount sends an account-authenticated XRPC request built fresh for each
+// attempt, so a DPoP nonce challenge can be retried exactly once with a new
+// proof. build receives the zero-based attempt number.
+func (c *Client) doAccount(ctx context.Context, acct Account, build func(attempt int) (*http.Request, error), out any) error {
+	for attempt := 0; ; attempt++ {
+		req, err := build(attempt)
+		if err != nil {
+			return err
+		}
+		if err := authorizeAccount(req, acct); err != nil {
+			return err
+		}
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return fmt.Errorf("spaces: %s %s: %w", req.Method, req.URL.Redacted(), err)
+		}
+
+		// Every DPoP response may carry the origin's next nonce, and an
+		// ambiguous or malformed nonce header is a hard failure.
+		hasNonce := false
+		if acct.DPoP != nil {
+			nonce, ok, err := dpop.ExtractNonce(resp.Header)
+			if err != nil {
+				resp.Body.Close()
+				return fmt.Errorf("spaces: %s %s: %w", req.Method, req.URL.Redacted(), err)
+			}
+			if ok {
+				acct.DPoP.SetNonce(requestOrigin(req.URL), nonce)
+			}
+			hasNonce = ok
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+			wwwAuth := resp.Header.Get(wwwAuthenticateHeader)
+			status := resp.StatusCode
+			xerr := readXRPCError(resp)
+			resp.Body.Close()
+			if acct.DPoP == nil || !isNonceChallenge(status, wwwAuth, xerr) {
+				return xerr
+			}
+			// A challenge is only answerable once, and only with the nonce it
+			// carried; otherwise the token is fine but the call is not.
+			if !hasNonce || attempt > 0 {
+				return dpop.ErrNonceRequired
+			}
+			continue
+		}
+
+		return readResponse(resp, req.URL.Path, out)
+	}
+}
+
+// isNonceChallenge reports whether err is a DPoP nonce challenge.
+func isNonceChallenge(status int, wwwAuth string, err error) bool {
+	var xerr *XRPCError
+	if !errors.As(err, &xerr) {
+		return false
+	}
+	return dpop.IsNonceError(status, wwwAuth, xerr.Name)
+}
+
+// authorizeAccount attaches the account's credentials to req, adding a DPoP
+// proof (bound to the access token) when the account is DPoP-bound.
+func authorizeAccount(req *http.Request, acct Account) error {
+	if acct.DPoP == nil {
+		req.Header.Set("Authorization", authorizationBearer+acct.AccessJWT)
+		return nil
+	}
+	origin := requestOrigin(req.URL)
+	proof, err := acct.DPoP.Proof(req.Method, req.URL.String(), acct.DPoP.Nonce(origin), acct.AccessJWT)
+	if err != nil {
+		return fmt.Errorf("spaces: build dpop proof: %w", err)
+	}
+	req.Header.Set("Authorization", authorizationDPoP+acct.AccessJWT)
+	req.Header.Set(dpopProofHeader, proof)
+	return nil
+}
+
+// requestOrigin renders the scheme://host origin of u, the DPoP nonce key.
+func requestOrigin(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func jsonRequest(ctx context.Context, method, endpoint string, body any) (*http.Request, error) {

@@ -2,7 +2,9 @@ package spaces
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,9 +12,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"waffle-app/internal/atproto/dpop"
 )
 
 const (
@@ -1053,4 +1059,649 @@ func TestXRPCErrorIs(t *testing.T) {
 			t.Errorf("errors.Is(%v, %v) = %v, want %v", test.err, test.target, got, test.want)
 		}
 	}
+}
+
+// --- Phase 3 Slice 0b: DeleteRecord and DPoP-bound account XRPC calls ---
+
+// pdsStep is one scripted response of a steppedPDS.
+type pdsStep struct {
+	status int
+	header http.Header
+	body   string
+}
+
+type steppedPDS struct {
+	mu       sync.Mutex
+	requests []capturedRequest
+}
+
+func (s *steppedPDS) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.requests)
+}
+
+func (s *steppedPDS) request(t *testing.T, index int) capturedRequest {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if index >= len(s.requests) {
+		t.Fatalf("request %d missing, recorded %d", index, len(s.requests))
+	}
+	return s.requests[index]
+}
+
+// newSteppedPDS serves steps in order, repeating the last one for any extra
+// request (so an unexpected retry is visible in the recorded requests).
+func newSteppedPDS(t *testing.T, steps ...pdsStep) (*httptest.Server, *steppedPDS) {
+	t.Helper()
+	if len(steps) == 0 {
+		t.Fatal("newSteppedPDS needs at least one step")
+	}
+	fake := &steppedPDS{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			t.Errorf("read request body: %v", err)
+		}
+		fake.mu.Lock()
+		index := len(fake.requests)
+		fake.requests = append(fake.requests, capturedRequest{
+			Method:        r.Method,
+			Path:          r.URL.Path,
+			Query:         r.URL.Query(),
+			Header:        r.Header.Clone(),
+			Body:          body,
+			ContentLength: r.ContentLength,
+		})
+		fake.mu.Unlock()
+
+		step := steps[len(steps)-1]
+		if index < len(steps) {
+			step = steps[index]
+		}
+		for key, values := range step.header {
+			for _, value := range values {
+				w.Header().Add(key, value)
+			}
+		}
+		status := step.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, step.body)
+	}))
+	t.Cleanup(server.Close)
+	return server, fake
+}
+
+func nonceStep(status int, nonce, body string) pdsStep {
+	header := http.Header{}
+	if nonce != "" {
+		header.Set("DPoP-Nonce", nonce)
+	}
+	return pdsStep{status: status, header: header, body: body}
+}
+
+func dpopAccount(t *testing.T, pds, token string) (Account, *dpop.Prover) {
+	t.Helper()
+	key, err := dpop.GenerateKey()
+	if err != nil {
+		t.Fatalf("dpop.GenerateKey: %v", err)
+	}
+	prover, err := dpop.NewProver(key)
+	if err != nil {
+		t.Fatalf("dpop.NewProver: %v", err)
+	}
+	return Account{DID: ownerDID, PDS: pds, AccessJWT: token, DPoP: prover}, prover
+}
+
+// proofClaims decodes the claims of the DPoP proof carried by request.
+func proofClaims(t *testing.T, request capturedRequest) map[string]any {
+	t.Helper()
+	parts := strings.Split(request.Header.Get("DPoP"), ".")
+	if len(parts) != 3 {
+		t.Fatalf("DPoP proof is not a three-segment JWT: %q", request.Header.Get("DPoP"))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decode DPoP payload: %v", err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("decode DPoP claims: %v", err)
+	}
+	return claims
+}
+
+// proofHeader decodes the protected header of the DPoP proof.
+func proofHeader(t *testing.T, request capturedRequest) map[string]any {
+	t.Helper()
+	parts := strings.Split(request.Header.Get("DPoP"), ".")
+	if len(parts) != 3 {
+		t.Fatalf("DPoP proof is not a three-segment JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatalf("decode DPoP header: %v", err)
+	}
+	var header map[string]any
+	if err := json.Unmarshal(raw, &header); err != nil {
+		t.Fatalf("decode DPoP header JSON: %v", err)
+	}
+	return header
+}
+
+func accessTokenHash(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func TestDeleteRecord(t *testing.T) {
+	server, fake := newFakePDS(t, func(capturedRequest) (int, string) {
+		return http.StatusOK, `{}`
+	})
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	if err := client.DeleteRecord(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, "app.bsky.feed.post", "3abc"); err != nil {
+		t.Fatalf("DeleteRecord: %v", err)
+	}
+
+	if fake.count() != 1 {
+		t.Fatalf("requests = %d, want 1", fake.count())
+	}
+	request := fake.last(t)
+	if request.Method != http.MethodPost {
+		t.Errorf("method = %s, want POST", request.Method)
+	}
+	if want := "/xrpc/com.atproto.space.deleteRecord"; request.Path != want {
+		t.Errorf("path = %q, want %q", request.Path, want)
+	}
+	if got, want := request.Header.Get("Authorization"), "Bearer "+ownerToken; got != want {
+		t.Errorf("Authorization = %q, want %q", got, want)
+	}
+	if got := request.Header.Get("DPoP"); got != "" {
+		t.Errorf("bearer request must not carry a DPoP proof, got %q", got)
+	}
+	if got := request.Header.Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if len(request.Query) != 0 {
+		t.Errorf("query = %v, want none", request.Query)
+	}
+	body := decodeBody(t, request.Body)
+	want := map[string]any{"space": spaceURI, "repo": ownerDID, "collection": "app.bsky.feed.post", "rkey": "3abc"}
+	if len(body) != len(want) {
+		t.Errorf("body = %v, want exactly %v", body, want)
+	}
+	for key, value := range want {
+		if body[key] != value {
+			t.Errorf("body[%q] = %v, want %v", key, body[key], value)
+		}
+	}
+}
+
+func TestDeleteRecordValidatesArguments(t *testing.T) {
+	server, fake := newFakePDS(t, func(capturedRequest) (int, string) {
+		return http.StatusOK, `{}`
+	})
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+	owner := bearerAccount(server.URL, ownerToken)
+
+	if err := client.DeleteRecord(context.Background(), owner, "", "app.bsky.feed.post", "1"); err == nil {
+		t.Error("expected empty space to be rejected")
+	}
+	if err := client.DeleteRecord(context.Background(), owner, spaceURI, "", "1"); err == nil {
+		t.Error("expected empty collection to be rejected")
+	}
+	if err := client.DeleteRecord(context.Background(), owner, spaceURI, "app.bsky.feed.post", ""); err == nil {
+		t.Error("expected empty rkey to be rejected")
+	}
+
+	accounts := []Account{
+		{DID: "", PDS: server.URL, AccessJWT: ownerToken},
+		{DID: ownerDID, PDS: "", AccessJWT: ownerToken},
+		{DID: ownerDID, PDS: server.URL, AccessJWT: ""},
+		{DID: ownerDID, PDS: "http://127.0.0.1:1", AccessJWT: ownerToken},
+		{DID: ownerDID, PDS: server.URL + "/path", AccessJWT: ownerToken},
+	}
+	for _, account := range accounts {
+		if err := client.DeleteRecord(context.Background(), account, spaceURI, "app.bsky.feed.post", "1"); err == nil {
+			t.Errorf("expected an error for account %+v", account)
+		}
+	}
+	if fake.count() != 0 {
+		t.Errorf("requests = %d, want 0", fake.count())
+	}
+}
+
+func TestDeleteRecordErrorMapping(t *testing.T) {
+	mapped := []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{name: "401", status: http.StatusUnauthorized, body: `{"error":"AuthenticationRequired"}`, want: ErrUnauthorized},
+		{name: "403", status: http.StatusForbidden, body: `{"error":"Forbidden"}`, want: ErrForbidden},
+		{name: "404", status: http.StatusNotFound, body: `{"error":"NotFound"}`, want: ErrNotFound},
+		{name: "400 RecordNotFound", status: http.StatusBadRequest, body: `{"error":"RecordNotFound"}`, want: ErrNotFound},
+		{name: "400 SpaceDeleted", status: http.StatusBadRequest, body: `{"error":"SpaceDeleted"}`, want: ErrNotFound},
+		{name: "400 UserNotAuthorized", status: http.StatusBadRequest, body: `{"error":"UserNotAuthorized"}`, want: ErrForbidden},
+	}
+	for _, test := range mapped {
+		t.Run(test.name, func(t *testing.T) {
+			server, _ := newFakePDS(t, func(capturedRequest) (int, string) {
+				return test.status, test.body
+			})
+			client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+			err := client.DeleteRecord(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, "app.bsky.feed.post", "1")
+			if !errors.Is(err, test.want) {
+				t.Fatalf("error = %v, want %v", err, test.want)
+			}
+		})
+	}
+
+	t.Run("500 does not leak upstream text", func(t *testing.T) {
+		server, _ := newFakePDS(t, func(capturedRequest) (int, string) {
+			return http.StatusInternalServerError, `{"error":"InternalServerError","message":"raw-upstream-secret-token"}`
+		})
+		client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+		err := client.DeleteRecord(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, "app.bsky.feed.post", "1")
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		if strings.Contains(err.Error(), "raw-upstream-secret-token") {
+			t.Errorf("error leaks upstream message: %v", err)
+		}
+		if errors.Is(err, ErrUnauthorized) {
+			t.Errorf("error must not be mapped: %v", err)
+		}
+	})
+}
+
+func TestDeleteRecordDPoP(t *testing.T) {
+	server, fake := newSteppedPDS(t,
+		pdsStep{status: http.StatusOK, header: http.Header{"Dpop-Nonce": {"rotated"}}, body: `{}`},
+		pdsStep{status: http.StatusOK, body: `{}`},
+	)
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	if err := client.DeleteRecord(context.Background(), account, spaceURI, "app.bsky.feed.post", "1"); err != nil {
+		t.Fatalf("DeleteRecord: %v", err)
+	}
+
+	first := fake.request(t, 0)
+	if got, want := first.Header.Get("Authorization"), "DPoP dpop-token"; got != want {
+		t.Errorf("Authorization = %q, want %q", got, want)
+	}
+	if first.Header.Get("DPoP") == "" {
+		t.Fatal("DPoP proof missing")
+	}
+	header := proofHeader(t, first)
+	if header["typ"] != "dpop+jwt" || header["alg"] != "ES256" {
+		t.Errorf("proof header = %v", header)
+	}
+	jwk, ok := header["jwk"].(map[string]any)
+	if !ok || jwk["kty"] != "EC" || jwk["crv"] != "P-256" {
+		t.Fatalf("jwk = %v", header["jwk"])
+	}
+	if _, leaked := jwk["d"]; leaked {
+		t.Error("proof header leaks the private scalar")
+	}
+	claims := proofClaims(t, first)
+	if claims["nonce"] != nil {
+		t.Errorf("first proof must not carry a nonce, got %v", claims["nonce"])
+	}
+	if claims["ath"] != accessTokenHash("dpop-token") {
+		t.Errorf("ath = %v", claims["ath"])
+	}
+	if claims["htm"] != "POST" {
+		t.Errorf("htm = %v", claims["htm"])
+	}
+	if want := server.URL + "/xrpc/com.atproto.space.deleteRecord"; claims["htu"] != want {
+		t.Errorf("htu = %v, want %v", claims["htu"], want)
+	}
+
+	// The nonce issued by the first response is reused without a challenge.
+	if err := client.DeleteRecord(context.Background(), account, spaceURI, "app.bsky.feed.post", "2"); err != nil {
+		t.Fatalf("DeleteRecord: %v", err)
+	}
+	second := fake.request(t, 1)
+	if got := proofClaims(t, second)["nonce"]; got != "rotated" {
+		t.Errorf("second proof nonce = %v, want rotated", got)
+	}
+	if fake.count() != 2 {
+		t.Errorf("requests = %d, want 2", fake.count())
+	}
+}
+
+func TestDPoPBodylessGetRetriesNonceChallenge(t *testing.T) {
+	// The challenge is signalled only through WWW-Authenticate here.
+	challenge := nonceStep(http.StatusUnauthorized, "nonce-1", "")
+	challenge.header.Set("WWW-Authenticate", `DPoP error="use_dpop_nonce"`)
+	server, fake := newSteppedPDS(t, challenge, pdsStep{
+		status: http.StatusOK,
+		body:   `{"members":[{"did":"did:plc:member","read":true,"write":false}],"cursor":"next"}`,
+	})
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	members, cursor, err := client.ListMembers(context.Background(), account, spaceURI, "")
+	if err != nil {
+		t.Fatalf("ListMembers: %v", err)
+	}
+	if len(members) != 1 || cursor != "next" {
+		t.Fatalf("members = %+v, cursor = %q", members, cursor)
+	}
+	if fake.count() != 2 {
+		t.Fatalf("requests = %d, want 2", fake.count())
+	}
+	first := fake.request(t, 0)
+	second := fake.request(t, 1)
+	for i, request := range []capturedRequest{first, second} {
+		if request.Method != http.MethodGet {
+			t.Errorf("request %d method = %s, want GET", i, request.Method)
+		}
+		if len(request.Body) != 0 {
+			t.Errorf("request %d body = %q, want none", i, request.Body)
+		}
+		if got := request.Header.Get("Authorization"); got != "DPoP dpop-token" {
+			t.Errorf("request %d Authorization = %q", i, got)
+		}
+		if request.Query.Get("space") != spaceURI {
+			t.Errorf("request %d query = %v", i, request.Query)
+		}
+	}
+	if got := proofClaims(t, first)["nonce"]; got != nil {
+		t.Errorf("first proof nonce = %v, want none", got)
+	}
+	if got := proofClaims(t, second)["nonce"]; got != "nonce-1" {
+		t.Errorf("retried proof nonce = %v, want nonce-1", got)
+	}
+	if first.Header.Get("DPoP") == second.Header.Get("DPoP") {
+		t.Error("the retry must carry a fresh proof")
+	}
+	if got := account.DPoP.Nonce(server.URL); got != "nonce-1" {
+		t.Errorf("cached nonce = %q", got)
+	}
+}
+
+func TestDPoPDelegationTokenRetriesNonceChallenge(t *testing.T) {
+	challenge := nonceStep(http.StatusUnauthorized, "nonce-2", `{"error":"use_dpop_nonce"}`)
+	viewerServer, viewerFake := newSteppedPDS(t, challenge, pdsStep{
+		status: http.StatusOK,
+		body:   `{"token":"delegation-token"}`,
+	})
+	spaceHostServer, spaceHostFake := newSteppedPDS(t, pdsStep{
+		status: http.StatusOK,
+		body:   `{"credential":"space-credential"}`,
+	})
+	account, _ := dpopAccount(t, viewerServer.URL, "viewer-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: fixedResolver(spaceHostServer.URL, nil)}
+
+	credential, err := client.GetSpaceCredential(context.Background(), account, spaceURI, &recordingSigner{})
+	if err != nil {
+		t.Fatalf("GetSpaceCredential: %v", err)
+	}
+	if credential.token != "space-credential" {
+		t.Errorf("credential = %+v", credential)
+	}
+	if viewerFake.count() != 2 {
+		t.Fatalf("delegation requests = %d, want 2", viewerFake.count())
+	}
+	retried := viewerFake.request(t, 1)
+	if got := retried.Header.Get("Authorization"); got != "DPoP viewer-token" {
+		t.Errorf("retried Authorization = %q", got)
+	}
+	if got := proofClaims(t, retried)["nonce"]; got != "nonce-2" {
+		t.Errorf("retried proof nonce = %v, want nonce-2", got)
+	}
+
+	// The credential exchange itself stays Bearer + HTTP message signature.
+	exchange := spaceHostFake.request(t, 0)
+	if got := exchange.Header.Get("Authorization"); got != "Bearer delegation-token" {
+		t.Errorf("exchange Authorization = %q", got)
+	}
+	if got := exchange.Header.Get("DPoP"); got != "" {
+		t.Errorf("exchange must not carry a DPoP proof, got %q", got)
+	}
+}
+
+func TestDPoPJSONPostReplaysIdenticalBody(t *testing.T) {
+	server, fake := newSteppedPDS(t,
+		nonceStep(http.StatusUnauthorized, "nonce-3", `{"error":"use_dpop_nonce","message":"raw-upstream-secret-token"}`),
+		pdsStep{status: http.StatusOK, body: `{"uri":"at://did:plc:owner/space/org.example.family/abc/app.bsky.feed.post/1","cid":"bafyrecord"}`},
+	)
+	author, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	ref, err := client.CreateRecord(context.Background(), author, spaceURI, "app.bsky.feed.post", "1", map[string]any{"text": "hi"})
+	if err != nil {
+		t.Fatalf("CreateRecord: %v", err)
+	}
+	if ref.CID != "bafyrecord" {
+		t.Errorf("ref = %+v", ref)
+	}
+	if fake.count() != 2 {
+		t.Fatalf("requests = %d, want 2", fake.count())
+	}
+	first := fake.request(t, 0)
+	second := fake.request(t, 1)
+	if string(first.Body) != string(second.Body) {
+		t.Errorf("replayed body differs:\n first = %s\nsecond = %s", first.Body, second.Body)
+	}
+	if len(first.Body) == 0 {
+		t.Error("replayed body is empty")
+	}
+	if first.ContentLength != second.ContentLength {
+		t.Errorf("ContentLength %d != %d", first.ContentLength, second.ContentLength)
+	}
+	if got := second.Header.Get("Content-Type"); got != "application/json" {
+		t.Errorf("retried Content-Type = %q", got)
+	}
+	if got, want := second.Header.Get("Authorization"), "DPoP dpop-token"; got != want {
+		t.Errorf("retried Authorization = %q, want %q", got, want)
+	}
+	if got := proofClaims(t, second)["nonce"]; got != "nonce-3" {
+		t.Errorf("retried proof nonce = %v, want nonce-3", got)
+	}
+	if first.Header.Get("DPoP") == second.Header.Get("DPoP") {
+		t.Error("the retry must carry a fresh proof")
+	}
+}
+
+func TestDPoPUploadBlobRetriesIdenticalFileBytes(t *testing.T) {
+	const blobJSON = `{"blob":{"$type":"blob","ref":{"$link":"bafyblob"},"mimeType":"video/mp4","size":9}}`
+	server, fake := newSteppedPDS(t,
+		nonceStep(http.StatusUnauthorized, "nonce-4", `{"error":"use_dpop_nonce"}`),
+		pdsStep{status: http.StatusOK, body: blobJSON},
+	)
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	path := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(path, []byte("blob-data"), 0o600); err != nil {
+		t.Fatalf("write temp blob: %v", err)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open temp blob: %v", err)
+	}
+	defer file.Close()
+
+	blob, err := client.UploadBlob(context.Background(), account, "video/mp4", file, 9)
+	if err != nil {
+		t.Fatalf("UploadBlob: %v", err)
+	}
+	if blob.Ref.Link != "bafyblob" {
+		t.Errorf("blob = %+v", blob)
+	}
+	if fake.count() != 2 {
+		t.Fatalf("requests = %d, want 2", fake.count())
+	}
+	first := fake.request(t, 0)
+	second := fake.request(t, 1)
+	for i, request := range []capturedRequest{first, second} {
+		if got := string(request.Body); got != "blob-data" {
+			t.Errorf("request %d body = %q, want blob-data", i, got)
+		}
+		if request.ContentLength != 9 {
+			t.Errorf("request %d ContentLength = %d, want 9", i, request.ContentLength)
+		}
+		if got := request.Header.Get("Content-Type"); got != "video/mp4" {
+			t.Errorf("request %d Content-Type = %q", i, got)
+		}
+		if got := request.Header.Get("Authorization"); got != "DPoP dpop-token" {
+			t.Errorf("request %d Authorization = %q", i, got)
+		}
+	}
+	if got := proofClaims(t, second)["nonce"]; got != "nonce-4" {
+		t.Errorf("retried proof nonce = %v, want nonce-4", got)
+	}
+
+	// The caller's file must survive: net/http closes request bodies, so each
+	// attempt has to read through a SectionReader instead of the *os.File.
+	if _, err := file.Stat(); err != nil {
+		t.Errorf("caller's file was closed: %v", err)
+	}
+	offset, err := file.Seek(0, io.SeekCurrent)
+	if err != nil {
+		t.Fatalf("seek caller's file: %v", err)
+	}
+	if offset != 0 {
+		t.Errorf("caller's file offset = %d, want 0", offset)
+	}
+}
+
+func TestDPoPUploadBlobUnrepeatableReaderReturnsNonceError(t *testing.T) {
+	server, fake := newSteppedPDS(t,
+		nonceStep(http.StatusUnauthorized, "nonce-5", `{"error":"use_dpop_nonce"}`),
+		pdsStep{status: http.StatusOK, body: `{"blob":{"ref":{"$link":"bafyblob"}}}`},
+	)
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	streamed := struct{ io.Reader }{strings.NewReader("blob-data")}
+	_, err := client.UploadBlob(context.Background(), account, "video/mp4", streamed, 9)
+	if !errors.Is(err, dpop.ErrNonceRequired) {
+		t.Fatalf("error = %v, want dpop.ErrNonceRequired", err)
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		t.Errorf("a nonce challenge must not surface as ErrUnauthorized: %v", err)
+	}
+	if fake.count() != 1 {
+		t.Errorf("requests = %d, want 1 (no truncated retry)", fake.count())
+	}
+}
+
+func TestDPoPNonceChallengeWithoutNonceHeaderIsNotUnauthorized(t *testing.T) {
+	server, fake := newSteppedPDS(t, pdsStep{
+		status: http.StatusUnauthorized,
+		body:   `{"error":"use_dpop_nonce"}`,
+	})
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	err := client.DeleteRecord(context.Background(), account, spaceURI, "app.bsky.feed.post", "1")
+	if !errors.Is(err, dpop.ErrNonceRequired) {
+		t.Fatalf("error = %v, want dpop.ErrNonceRequired", err)
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		t.Errorf("callers must not see ErrUnauthorized (it would force a token refresh): %v", err)
+	}
+	if fake.count() != 1 {
+		t.Errorf("requests = %d, want 1", fake.count())
+	}
+	if got := account.DPoP.Nonce(server.URL); got != "" {
+		t.Errorf("cached nonce = %q, want empty", got)
+	}
+}
+
+func TestDPoPRetryStillChallengedReturnsNonceError(t *testing.T) {
+	server, fake := newSteppedPDS(t,
+		nonceStep(http.StatusBadRequest, "nonce-6", `{"error":"use_dpop_nonce"}`),
+		nonceStep(http.StatusBadRequest, "nonce-7", `{"error":"use_dpop_nonce"}`),
+	)
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	_, _, err := client.ListMembers(context.Background(), account, spaceURI, "")
+	if !errors.Is(err, dpop.ErrNonceRequired) {
+		t.Fatalf("error = %v, want dpop.ErrNonceRequired", err)
+	}
+	if errors.Is(err, ErrUnauthorized) {
+		t.Errorf("error must not be ErrUnauthorized: %v", err)
+	}
+	if fake.count() != 2 {
+		t.Errorf("requests = %d, want exactly 2 (one retry)", fake.count())
+	}
+}
+
+func TestDPoPAmbiguousNonceHeaderFails(t *testing.T) {
+	server, fake := newSteppedPDS(t, pdsStep{
+		status: http.StatusOK,
+		header: http.Header{"Dpop-Nonce": {"one", "two"}},
+		body:   `{}`,
+	})
+	account, _ := dpopAccount(t, server.URL, "dpop-token")
+	client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+
+	err := client.DeleteRecord(context.Background(), account, spaceURI, "app.bsky.feed.post", "1")
+	if err == nil {
+		t.Fatal("expected an ambiguous nonce header to fail the call")
+	}
+	if errors.Is(err, ErrUnauthorized) || errors.Is(err, dpop.ErrNonceRequired) {
+		t.Errorf("error = %v, want the nonce header failure itself", err)
+	}
+	if fake.count() != 1 {
+		t.Errorf("requests = %d, want 1", fake.count())
+	}
+	if got := account.DPoP.Nonce(server.URL); got != "" {
+		t.Errorf("cached nonce = %q, want empty", got)
+	}
+}
+
+func TestBearerModeIgnoresDPoPMachinery(t *testing.T) {
+	t.Run("success still uses Bearer", func(t *testing.T) {
+		server, fake := newSteppedPDS(t, pdsStep{
+			status: http.StatusOK,
+			header: http.Header{"Dpop-Nonce": {"ignored"}},
+			body:   `{}`,
+		})
+		client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+		if err := client.DeleteRecord(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, "app.bsky.feed.post", "1"); err != nil {
+			t.Fatalf("DeleteRecord: %v", err)
+		}
+		request := fake.request(t, 0)
+		if got, want := request.Header.Get("Authorization"), "Bearer "+ownerToken; got != want {
+			t.Errorf("Authorization = %q, want %q", got, want)
+		}
+		if got := request.Header.Get("DPoP"); got != "" {
+			t.Errorf("bearer request carried a DPoP proof: %q", got)
+		}
+		if fake.count() != 1 {
+			t.Errorf("requests = %d, want 1", fake.count())
+		}
+	})
+
+	t.Run("nonce challenge is not retried", func(t *testing.T) {
+		server, fake := newSteppedPDS(t,
+			nonceStep(http.StatusUnauthorized, "nonce-8", `{"error":"use_dpop_nonce"}`),
+			pdsStep{status: http.StatusOK, body: `{}`},
+		)
+		client := &Client{HTTP: testHTTPClient(), Resolve: failingResolver(t)}
+		err := client.DeleteRecord(context.Background(), bearerAccount(server.URL, ownerToken), spaceURI, "app.bsky.feed.post", "1")
+		if !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("error = %v, want ErrUnauthorized", err)
+		}
+		if errors.Is(err, dpop.ErrNonceRequired) {
+			t.Errorf("bearer mode must not report a DPoP nonce error: %v", err)
+		}
+		if fake.count() != 1 {
+			t.Errorf("requests = %d, want 1", fake.count())
+		}
+	})
 }
