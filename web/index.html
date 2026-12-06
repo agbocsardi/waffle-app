@@ -311,6 +311,27 @@
             font-size: 0.9rem;
             font-weight: 700;
         }
+        .video-status-error {
+            color: #c45c4a;
+        }
+        .field-label {
+            display: block;
+            margin-bottom: 6px;
+            color: var(--muted);
+            font-size: 0.9rem;
+            font-weight: 600;
+        }
+        .dev-badge {
+            display: inline-block;
+            margin: 0 0 12px;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: #eef3ff;
+            color: #2f4a8a;
+            font-size: 0.78rem;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+        }
         .new-dot {
             position: absolute;
             top: 50%;
@@ -434,6 +455,15 @@
             <p class="subtle">Loading…</p>
         </div>
 
+        <div id="boot-error" class="section stack hidden">
+            <div>
+                <h2>Can't reach the server</h2>
+                <p class="subtle">Waffle could not load its configuration, so we can't tell which sign-in to show.</p>
+                <button id="boot-retry-button" type="button" onclick="boot()">Retry</button>
+            </div>
+            <p id="boot-error-message" class="status-message" role="status"></p>
+        </div>
+
         <div id="auth-section" class="section stack hidden">
             <div>
                 <h2>Join a group</h2>
@@ -453,6 +483,24 @@
                 <button id="auth-create-button" onclick="createConversation()">Create Group</button>
             </div>
             <p id="auth-message" class="status-message" role="status"></p>
+        </div>
+
+        <div id="atproto-auth" class="section stack hidden">
+            <div>
+                <h2>Sign in</h2>
+                <p class="subtle">Your groups live in your own AT Protocol space.</p>
+                <p id="dev-login-badge" class="dev-badge hidden">Dev login · Snowglobe</p>
+                <label class="field-label" for="atproto-pds">PDS URL</label>
+                <input type="url" id="atproto-pds" placeholder="https://pds.example.com" inputmode="url" autocomplete="url" autocapitalize="none" spellcheck="false">
+                <label class="field-label" for="atproto-identifier">Handle</label>
+                <input type="text" id="atproto-identifier" placeholder="you.example.com" autocomplete="username" autocapitalize="none" spellcheck="false">
+                <label class="field-label" for="atproto-password">Password</label>
+                <input type="password" id="atproto-password" placeholder="App password" autocomplete="current-password">
+                <label class="field-label" for="atproto-invite">Invite code (optional)</label>
+                <input type="text" id="atproto-invite" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
+                <button id="atproto-login-button" type="button" onclick="signInWithATProto()">Sign In</button>
+            </div>
+            <p id="atproto-message" class="status-message" role="status"></p>
         </div>
         
         <div id="app-section" class="stack hidden">
