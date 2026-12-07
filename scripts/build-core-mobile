@@ -1,0 +1,35 @@
+#!/bin/sh
+# Bind the Go core for the native apps with gomobile.
+# Produces android/app/libs/waffle-core.aar and, when Xcode is present,
+# ios/Frameworks/WaffleCore.xcframework.
+set -e
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+export PATH="$HOME/go/bin:$PATH"
+if ! command -v gomobile >/dev/null 2>&1; then
+  echo "build-core-mobile: gomobile not found; install it with:" >&2
+  echo "  go install golang.org/x/mobile/cmd/gomobile@latest && go install golang.org/x/mobile/cmd/gobind@latest" >&2
+  exit 1
+fi
+
+export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+if [ -z "$ANDROID_NDK_HOME" ]; then
+  export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+  if [ -z "$ANDROID_NDK_HOME" ]; then
+    echo "build-core-mobile: no Android NDK under $ANDROID_HOME/ndk" >&2
+    exit 1
+  fi
+fi
+
+mkdir -p "$root/android/app/libs"
+cd "$root/core"
+gomobile bind -target android -androidapi 29 -javapkg app.waffle.core \
+  -o "$root/android/app/libs/waffle-core.aar" ./mobile
+
+if xcodebuild -version >/dev/null 2>&1; then
+  mkdir -p "$root/ios/Frameworks"
+  gomobile bind -target ios,iossimulator \
+    -o "$root/ios/Frameworks/WaffleCore.xcframework" ./mobile
+else
+  echo "build-core-mobile: skipping iOS framework, xcodebuild is unavailable"
+fi
