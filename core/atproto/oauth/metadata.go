@@ -50,8 +50,9 @@ var (
 )
 
 // ClientConfig describes the OAuth client Waffle presents to authorization
-// servers. Exactly one mode applies: PublicURL for a deployed HTTPS client,
-// LoopbackAddr for local development.
+// servers. Exactly one mode applies: NativeClientID for a native app that
+// publishes its metadata from static hosting, PublicURL for a deployed HTTPS
+// client, LoopbackAddr for local development.
 type ClientConfig struct {
 	// PublicURL is the HTTPS origin (or path prefix) the app is served from.
 	// When set, the client is a normal HTTPS client.
@@ -59,6 +60,17 @@ type ClientConfig struct {
 	// LoopbackAddr is the "host:port" the local server listens on, such as
 	// "127.0.0.1:8080" or "[::1]:8080". It is used only when PublicURL is empty.
 	LoopbackAddr string
+	// NativeClientID is the full HTTPS URL of the static client metadata
+	// document a native app publishes, such as
+	// "https://ios.waffle.app/oauth/client-metadata.json". It makes the client
+	// a native public client: application_type "native" and no client
+	// authentication key, because Waffle has no backend to hold one.
+	NativeClientID string
+	// NativeRedirectURI is the app callback declared for a native client:
+	// either a custom scheme that reverses the NativeClientID hostname
+	// ("app.waffle.ios:/oauth/callback" for ios.waffle.app), or an HTTPS URL on
+	// the NativeClientID origin that the app claims as a universal/app link.
+	NativeRedirectURI string
 	// Scope is the requested scope; empty means ScopeDefault.
 	Scope string
 	// ClientName is the display name; empty means "Waffle".
@@ -96,6 +108,9 @@ func (c ClientConfig) scope() string {
 
 // endpoints returns the client_id and redirect_uri for this configuration.
 func (c ClientConfig) endpoints() (clientID, redirectURI string, err error) {
+	if c.isNative() {
+		return c.nativeEndpoints()
+	}
 	if c.Confidential() {
 		if err := dpop.ValidateKey(c.ClientKey); err != nil {
 			return "", "", fmt.Errorf("oauth: invalid client key (%v): %w", err, ErrInvalidInput)
@@ -134,9 +149,16 @@ func (c ClientConfig) MetadataDocument() ([]byte, error) {
 		return nil, err
 	}
 
+	applicationType := "web"
 	clientURI := strings.TrimRight(strings.TrimSpace(c.PublicURL), "/")
 	if clientURI == "" {
 		clientURI = originOf(redirectURI)
+	}
+	if c.isNative() {
+		// A native callback is not a web origin, and the spec requires
+		// client_uri to share the client_id hostname.
+		applicationType = "native"
+		clientURI = originOf(clientID)
 	}
 	name := strings.TrimSpace(c.ClientName)
 	if name == "" {
@@ -167,9 +189,114 @@ func (c ClientConfig) MetadataDocument() ([]byte, error) {
 		TokenEndpointAuthMethod:     authMethod,
 		TokenEndpointAuthSigningAlg: signingAlg,
 		JWKSURI:                     jwksURI,
-		ApplicationType:             "web",
+		ApplicationType:             applicationType,
 		DPoPBoundAccessTokens:       true,
 	})
+}
+
+// isNative reports whether this configuration describes a native app client.
+// NativeClientID or NativeRedirectURI without its counterpart is a
+// configuration error, not a fallback to another mode, so a half-configured
+// native client never turns into a loopback one.
+func (c ClientConfig) isNative() bool {
+	return strings.TrimSpace(c.NativeClientID) != "" || strings.TrimSpace(c.NativeRedirectURI) != ""
+}
+
+// nativeEndpoints validates a native public client and returns its hosted
+// client_id together with the app callback.
+func (c ClientConfig) nativeEndpoints() (string, string, error) {
+	if c.Confidential() {
+		return "", "", fmt.Errorf("oauth: a native client cannot authenticate with a private key: %w", ErrInvalidInput)
+	}
+	if strings.TrimSpace(c.PublicURL) != "" || strings.TrimSpace(c.LoopbackAddr) != "" {
+		return "", "", fmt.Errorf("oauth: a native client_id cannot be combined with a public URL or a loopback address: %w", ErrInvalidInput)
+	}
+	clientID, err := nativeClientID(c.NativeClientID)
+	if err != nil {
+		return "", "", err
+	}
+	redirectURI, err := nativeRedirectURI(clientID, c.NativeRedirectURI)
+	if err != nil {
+		return "", "", err
+	}
+	return clientID, redirectURI, nil
+}
+
+// nativeClientID validates the hosted client metadata URL of a native client.
+// The atproto profile requires a fully qualified https URL with no port number,
+// credentials, query, or fragment, and that exact URL is the client_id, so it
+// has to be the document's own location.
+func nativeClientID(raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", fmt.Errorf("oauth: native client_id is required: %w", ErrInvalidInput)
+	}
+	u, err := url.Parse(value)
+	if err != nil {
+		return "", fmt.Errorf("oauth: parse native client_id %q: %w", raw, ErrInvalidInput)
+	}
+	switch {
+	case u.Scheme != "https":
+		return "", fmt.Errorf("oauth: native client_id must use https: %w", ErrInvalidInput)
+	case u.Host == "":
+		return "", fmt.Errorf("oauth: native client_id must include a host: %w", ErrInvalidInput)
+	case u.Port() != "":
+		return "", fmt.Errorf("oauth: native client_id must not carry a port: %w", ErrInvalidInput)
+	case u.User != nil, u.RawQuery != "", u.Fragment != "", u.Opaque != "":
+		return "", fmt.Errorf("oauth: native client_id must not carry credentials, query, or fragment: %w", ErrInvalidInput)
+	}
+	return value, nil
+}
+
+// nativeRedirectURI validates the app callback against the client_id the way
+// the atproto profile requires: a custom scheme must be the client_id hostname
+// in reverse-domain order followed by ":/" and a path component, while an
+// https URL must share the client_id origin (a universal or app link).
+func nativeRedirectURI(clientID, raw string) (string, error) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", fmt.Errorf("oauth: native redirect_uri is required: %w", ErrInvalidInput)
+	}
+	base, err := url.Parse(clientID)
+	if err != nil {
+		return "", fmt.Errorf("oauth: parse native client_id %q: %w", clientID, ErrInvalidInput)
+	}
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" {
+		return "", fmt.Errorf("oauth: native redirect_uri %q is not an absolute URI: %w", raw, ErrInvalidInput)
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("oauth: native redirect_uri %q must not carry credentials, query, or fragment: %w", raw, ErrInvalidInput)
+	}
+
+	if strings.EqualFold(u.Scheme, "http") {
+		return "", fmt.Errorf("oauth: a native redirect_uri must not use http: %w", ErrInvalidInput)
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		if u.Host == "" || !strings.EqualFold(u.Host, base.Host) {
+			return "", fmt.Errorf("oauth: an https native redirect_uri must share the client_id origin: %w", ErrInvalidInput)
+		}
+		return value, nil
+	}
+
+	want := reversedHostname(base.Hostname())
+	if !strings.EqualFold(u.Scheme, want) {
+		return "", fmt.Errorf("oauth: native redirect_uri scheme %q must be the client_id hostname in reverse-domain order, %q: %w", u.Scheme, want, ErrInvalidInput)
+	}
+	if u.Host != "" || u.Opaque != "" || !strings.HasPrefix(u.Path, "/") || len(u.Path) < 2 {
+		return "", fmt.Errorf("oauth: a custom-scheme native redirect_uri must be scheme:/path, got %q: %w", raw, ErrInvalidInput)
+	}
+	return value, nil
+}
+
+// reversedHostname turns a hostname into the reverse-domain form a native
+// client's custom URL scheme must use: ios.waffle.app becomes app.waffle.ios.
+func reversedHostname(host string) string {
+	labels := strings.Split(strings.ToLower(host), ".")
+	for i, j := 0, len(labels)-1; i < j; i, j = i+1, j-1 {
+		labels[i], labels[j] = labels[j], labels[i]
+	}
+	return strings.Join(labels, ".")
 }
 
 // publicBase validates an HTTPS public URL and returns it without a trailing
