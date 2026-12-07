@@ -114,6 +114,24 @@ a native client that also carries a `PublicURL`, a `LoopbackAddr` or a
 Each app variant gets its own `client_id`; the profile explicitly allows
 distinct ids for distinct variants of the same software [OAuth §Clients].
 
+### Development host
+
+Until the production domain is bought (planned: through marque.at), the
+documents are served from GitHub Pages at `https://agbocsardi.github.io`
+(repo `agbocsardi/agbocsardi.github.io`). It holds only static files:
+
+| Path | Purpose |
+| --- | --- |
+| `/waffle/oauth/android/client-metadata.json` | Android `client_id`; redirect `https://agbocsardi.github.io/waffle/oauth/android/callback` (app link) |
+| `/waffle/oauth/ios/client-metadata.json` | iOS `client_id`; redirect `io.github.agbocsardi:/oauth/callback` (custom scheme) |
+| `/.well-known/assetlinks.json` | verifies the app link for package `app.waffle.android`, signed with this Mac's Android debug key |
+| `/waffle/oauth/android/callback` | fallback page shown when the app is not installed |
+
+iOS uses the custom scheme because universal links need the Associated Domains
+entitlement, which a free Apple account can't use. Swapping to the real domain
+changes the two `client_id`s, the redirects, the scheme and the hosted files;
+no core code changes.
+
 ## 3. Redirect and callback
 
 Allowed forms for a native client [OAuth §Authorization Requests → Request
@@ -267,18 +285,13 @@ management interface [OAuth §Authorization Interface]. See §10.
 
 These are unresolved or unverified; do not read them as agreed behaviour.
 
-1. **Domain for `client_id`.** The custom-scheme rule ties the scheme to the
-   `client_id` hostname in reverse-domain order, so the existing bundle ids
-   (`app.waffle.ios`, `app.waffle.android`) only work as schemes if the
-   documents are served from `ios.waffle.app` and `android.waffle.app`. Does
-   Waffle control `waffle.app`, and is per-platform hosting preferable to one
-   origin with universal links? Nothing here has been checked against a real
-   PDS.
-2. **Custom scheme vs universal link.** One origin with two universal-link
-   callbacks needs `apple-app-site-association` and `assetlinks.json` on that
-   origin, plus `autoVerify` handling on Android. Custom schemes are simpler to
-   host but can be claimed by another app on both platforms, which is exactly
-   the interception risk RFC 8252 §8.1 warns about. Not decided.
+1. **Production domain.** Decided: app links/universal links on one origin,
+   domain to be bought through marque.at. Development uses the GitHub Pages
+   host above. Nothing has been checked against a real PDS yet.
+2. **iOS callback.** Development uses a custom scheme (free Apple account, no
+   Associated Domains). Production should move iOS to a universal link on the
+   real domain once there is a paid Apple Developer account, since custom
+   schemes can be claimed by another app (RFC 8252 §8.1).
 3. **Native key handle → Go.** gomobile binds Go types into Swift/Kotlin, not
    Swift/Kotlin implementations into Go interfaces, so `dpop.Signer` cannot
    cross the binding directly. The likely answer is a reverse callback bridge

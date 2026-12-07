@@ -8,8 +8,11 @@
 - [x] DPoP `Signer` seam in `core/atproto/dpop` + `StartWithSigner`/`RefreshWithSigner`
 - [ ] gomobile bridge so Swift/Kotlin can implement the DPoP signer (gomobile can't bind Go interfaces implemented natively as-is)
 - [x] Native OAuth core: `spec/oauth.md`, native public-client metadata validation
-- [ ] Native OAuth decisions: client_id domain, custom scheme vs universal/app link (spec/oauth.md §10)
-- [ ] Host the static client metadata document; wire ASWebAuthenticationSession / Custom Tabs
+- [x] Native OAuth decisions: app links; dev host on GitHub Pages; real domain later via marque.at
+- [x] Host the static dev client metadata + assetlinks.json (agbocsardi.github.io)
+- [ ] Wire Android sign-in: Custom Tabs + verified app link callback
+- [ ] Wire iOS sign-in: ASWebAuthenticationSession + `io.github.agbocsardi` scheme
+- [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
 - [ ] Encrypted media spike: format + AVPlayer resource loader + Media3 DataSource seeking on real devices, `spec/encrypted-media.md`
 - [ ] Group key management, `spec/group-keys.md`
