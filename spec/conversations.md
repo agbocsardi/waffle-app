@@ -53,3 +53,24 @@ The caller's role decides; a non-member holds no role and may do nothing.
 
 A pending invitation is cancelled by withdrawing it, not by removing a member:
 the invitee is not a member yet.
+
+## Feed order
+
+A conversation feed merges published `app.waffle.video` records with uploads
+that are still being published:
+
+- A published record is authoritative. An upload is dropped when a published
+  record of the same author and record key exists, since the upload publishes
+  under that key.
+- Entries are ordered newest first by created time; equal times are ordered by
+  ID descending. A record keeps the place of an upload identical in both.
+
+## Unread count
+
+A video counts as unread for a viewer when all hold:
+
+- its author is not the viewer,
+- its author is still a member of the conversation,
+- the viewer never opened the conversation, or the video was created after the
+  viewer's last-seen time. Times compare at one-second resolution, as the web
+  prototype did, so a video in the same second as last-seen is not unread.
