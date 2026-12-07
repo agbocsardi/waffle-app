@@ -39,11 +39,16 @@ var ErrInsecureScheme = errors.New("transport: only https requests are allowed")
 // multicast, and other non-public addresses.
 var ErrForbiddenAddress = errors.New("transport: forbidden address")
 
-// Options configures the outbound client. ProxyURL and CAFile must be set
-// together; CAFile is trusted only on the proxy route.
+// Options configures the outbound client. ProxyURL and a CA must be set
+// together; the CA is trusted only on the proxy route. The CA is either a file
+// (CAFile) or a PEM bundle the caller already holds (CAPEM), never both.
 type Options struct {
 	ProxyURL string
-	CAFile   string
+	// CAFile is a path to a PEM bundle of extra root certificates.
+	CAFile string
+	// CAPEM is the same bundle as bytes, for a caller that has no readable file
+	// to point at, such as an app shipping the dev proxy CA as an asset.
+	CAPEM []byte
 }
 
 // NewClient returns an HTTP client with the transport policy described in the
@@ -110,8 +115,12 @@ func newClient(opts Options, h hooks) (*http.Client, error) {
 
 func parseOptions(opts Options) (*url.URL, *x509.CertPool, error) {
 	proxyRaw, caFile := strings.TrimSpace(opts.ProxyURL), strings.TrimSpace(opts.CAFile)
-	if (proxyRaw == "") != (caFile == "") {
-		return nil, nil, errors.New("transport: proxy URL and CA file must be configured together")
+	if caFile != "" && len(opts.CAPEM) > 0 {
+		return nil, nil, errors.New("transport: CA file and CA PEM are mutually exclusive")
+	}
+	hasCA := caFile != "" || len(opts.CAPEM) > 0
+	if (proxyRaw == "") != !hasCA {
+		return nil, nil, errors.New("transport: proxy URL and CA must be configured together")
 	}
 	if proxyRaw == "" {
 		return nil, nil, nil
@@ -131,7 +140,12 @@ func parseOptions(opts Options) (*url.URL, *x509.CertPool, error) {
 		return nil, nil, errors.New("transport: proxy URL must not contain credentials")
 	}
 
-	pool, err := loadCAFile(caFile)
+	var pool *x509.CertPool
+	if caFile != "" {
+		pool, err = loadCAFile(caFile)
+	} else {
+		pool, err = trustCAPEM(opts.CAPEM, "CA PEM")
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -144,13 +158,18 @@ func loadCAFile(path string) (*x509.CertPool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("transport: read CA file: %w", err)
 	}
+	return trustCAPEM(pemBytes, fmt.Sprintf("CA file %q", path))
+}
 
+// trustCAPEM builds the proxy route's root pool from the system roots plus
+// pemBytes, so the extra CA widens trust only where it is needed.
+func trustCAPEM(pemBytes []byte, label string) (*x509.CertPool, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
 	}
 	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, fmt.Errorf("transport: CA file %q contains no valid PEM certificates", path)
+		return nil, fmt.Errorf("transport: %s contains no valid PEM certificates", label)
 	}
 	return pool, nil
 }

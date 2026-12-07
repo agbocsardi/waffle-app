@@ -339,6 +339,10 @@ func TestNewClientOptionValidation(t *testing.T) {
 		{name: "garbage ca file", opts: Options{ProxyURL: "http://127.0.0.1:9000", CAFile: garbageFile}, wantErr: true},
 		{name: "https proxy", opts: Options{ProxyURL: "https://proxy.example:8443", CAFile: caFile}},
 		{name: "valid pair", opts: Options{ProxyURL: "http://127.0.0.1:9000", CAFile: caFile}},
+		{name: "ca pem without proxy", opts: Options{CAPEM: ca.pem}, wantErr: true},
+		{name: "proxy with ca pem", opts: Options{ProxyURL: "http://127.0.0.1:9000", CAPEM: ca.pem}},
+		{name: "garbage ca pem", opts: Options{ProxyURL: "http://127.0.0.1:9000", CAPEM: []byte("not a pem certificate")}, wantErr: true},
+		{name: "file and pem together", opts: Options{ProxyURL: "http://127.0.0.1:9000", CAFile: caFile, CAPEM: ca.pem}, wantErr: true},
 	}
 
 	for _, tc := range cases {
@@ -529,6 +533,44 @@ func TestProxyRouteTrustsExtraCA(t *testing.T) {
 	resp, err = client.Get("https://waffle.local.snowglobe.at/hello")
 	if err != nil {
 		t.Fatalf("proxied request should trust the configured CA: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+}
+
+// TestProxyRouteTrustsCAPEM covers the path a mobile dev-network hook uses: the
+// CA arrives as bytes (a build asset, not a file the app can read).
+func TestProxyRouteTrustsCAPEM(t *testing.T) {
+	t.Parallel()
+
+	ca := newTestCA(t)
+	proxy := newFakeProxy(t, ca.leaf(t, "waffle.local.snowglobe.at"), func(*http.Request) proxyResponse {
+		return proxyResponse{status: http.StatusOK, body: "ok"}
+	})
+
+	client, err := newClient(
+		Options{ProxyURL: proxy.URL(), CAPEM: ca.pem},
+		hooks{dial: (&dialRecorder{err: errors.New("no direct dial")}).record},
+	)
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+
+	untrusting, err := newClient(Options{ProxyURL: proxy.URL(), CAPEM: newTestCA(t).pem}, hooks{})
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+	resp, err := untrusting.Get("https://waffle.local.snowglobe.at/hello")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("expected certificate failure without the proxy CA")
+	}
+
+	resp, err = client.Get("https://waffle.local.snowglobe.at/hello")
+	if err != nil {
+		t.Fatalf("proxied request should trust the configured CA PEM: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
