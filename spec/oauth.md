@@ -6,9 +6,12 @@ client that talks to the user's PDS directly. Waffle runs no backend, so there
 is no server-side session store, no client secret, and nothing to hold a key.
 
 Status: the client-side rules are implemented in `core/atproto/oauth` and
-`core/atproto/dpop`. Hosting the metadata document and the app-side browser,
-Keychain and Keystore wiring are not implemented yet; the native stack TODO
-covers them. This spec is the contract for both.
+`core/atproto/dpop`, and the bindable sign-in API the apps call is implemented
+in `core/mobile` (verified through the Android `.aar`; the iOS framework needs
+Xcode, which was not installed when this was written). Hosting the metadata
+document and the app-side browser, Keychain and Keystore wiring are not
+implemented yet; the native stack TODO covers them. This spec is the contract
+for both.
 
 Citations are to the AT Protocol OAuth specification
 (<https://atproto.com/specs/oauth>), referred to as [OAuth §Section], and to the
@@ -170,14 +173,14 @@ check in `Exchange` and reports a mismatch as `oauth.ErrMixUp`.
 | # | Actor | Step | Reference |
 | --- | --- | --- | --- |
 | 1 | App | Ask for handle, DID, or PDS host | OAuth §Identity Authentication |
-| 2 | Core | Resolve handle (bidirectional verification) or DID document to the PDS; fetch protected-resource and authorization-server metadata and validate them | OAuth §Identity Authentication, §Server Metadata |
-| 3 | App | Create a per-session P-256 key in the Secure Enclave / Keystore (§5) and wrap it as a `dpop.Signer` | OAuth §DPoP |
-| 4 | Core | `StartWithSigner`: random `state`, PKCE S256 verifier, PAR with a DPoP proof; return the authorize URL plus `StoredState` | OAuth §PKCE, §PAR |
-| 5 | App | Persist `StoredState` (includes the PKCE verifier, issuer, expected DID, DPoP key handle) and open the authorize URL in the system browser | OAuth §Summary of Authorization Flow |
+| 2 | Core | `OAuthClient.StartLogin` resolves the handle (bidirectional verification) or DID document to the PDS, and fetches and validates the protected-resource and authorization-server metadata | OAuth §Identity Authentication, §Server Metadata |
+| 3 | App | Create a per-session P-256 key in the Secure Enclave / Keystore (§5) and pass it to the core as a `DPoPSigner` | OAuth §DPoP |
+| 4 | Core | Random `state`, PKCE S256 verifier, PAR with a DPoP proof; return the authorize URL plus the opaque `StoredState` blob | OAuth §PKCE, §PAR |
+| 5 | App | Persist `StoredState` (the PKCE verifier, issuer, expected DID and nonce; never key material) and open the authorize URL in the system browser | OAuth §Summary of Authorization Flow |
 | 6 | AS | Authenticate the user, show the consent screen, redirect to the callback with `code`, `state`, `iss` | OAuth §Authorization Interface |
-| 7 | App | Check `state`; call `Exchange` with the callback and `StoredState` | — |
-| 8 | Core | Exchange the code with the PKCE verifier and a DPoP proof; require `token_type: DPoP`, a refresh token, `scope` containing `atproto`, and `sub`; re-resolve the subject DID and re-fetch the resource and authorization-server metadata so the PDS still names that issuer | OAuth §Summary of Authorization Flow, §Identity Authentication |
-| 9 | App | Store the tokens next to the key handle (§6), show the account | — |
+| 7 | App | Hand the callback URL, the stored blob and the same `DPoPSigner` to `OAuthClient.CompleteLogin` | — |
+| 8 | Core | Check `state` against the stored one in constant time, then exchange the code with the PKCE verifier and a DPoP proof; require `token_type: DPoP`, a refresh token, `scope` containing `atproto`, and `sub`; re-resolve the subject DID and re-fetch the resource and authorization-server metadata so the PDS still names that issuer | OAuth §Summary of Authorization Flow, §Identity Authentication |
+| 9 | App | Store the returned `Session` next to the key handle (§6), show the account | — |
 
 PAR and PKCE are mandatory for every client type and are always used
 [OAuth §Authorization Requests, §PKCE, §PAR]. The authorize URL carries only
@@ -187,6 +190,48 @@ to the PAR endpoint.
 The account is only trusted after step 8: a token response alone proves nothing
 about which account the authorization server is authoritative for [OAuth
 §Identity Authentication].
+
+### The API the apps call
+
+The apps never implement OAuth. `core/mobile` exports one bindable surface, and
+every signature stays within the types gomobile binds (strings, numbers,
+`[]byte`, `bool`, `error`, structs of those and pointers to them):
+
+```go
+func NewOAuthClient(clientID, redirectURI string) (*OAuthClient, error)
+func (c *OAuthClient) StartLogin(input string, signer DPoPSigner) (*LoginStart, error)
+func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, signer DPoPSigner) (*Session, error)
+func (c *OAuthClient) Refresh(session *Session, signer DPoPSigner) (*Session, error)
+func IsReauthRequired(err error) bool
+```
+
+`NewOAuthClient` builds a native public client, so it rejects any `client_id`
+or redirect the rules in §2 and §3 do not allow. Its HTTP traffic goes through
+the core's SSRF-guarded, https-only transport and DID resolution through the
+identity resolver, so a loopback or private address is never a valid PDS.
+
+| Type | Fields |
+| --- | --- |
+| `LoginStart` | `AuthorizeURL`, `State`, `StoredState []byte` |
+| `Session` | `DID`, `PDSURL`, `Issuer`, `ClientID`, `Scope`, `AccessToken`, `RefreshToken`, `ExpiresAtUnix int64`, `DPoPNonce` |
+
+`StoredState` is an opaque JSON blob the app persists between login and
+callback. It holds the `state`, `client_id`, issuer, expected DID, PDS URL,
+redirect URI, PKCE verifier and last DPoP nonce. It never holds key material:
+the DPoP key stays in the platform keystore and is supplied again on
+completion. A blob belonging to another `client_id` is rejected, so a session
+cannot be moved between app variants.
+
+`Session` has no handle field: the core resolves accounts downward (DID to PDS),
+not upward, so the app reads the handle from the profile it fetches. `ClientID`
+is carried so a stored session can be checked against the client that owns it.
+
+`Refresh` is the §7 rule in one call: it takes the stored session and the same
+signer, and returns the rotated session. `IsReauthRequired(err)` is the one
+classification both Kotlin and Swift use to tell a dead session (sign out) from
+a transient failure (retry with backoff). Every call is bounded by an internal
+context timeout (60 s to sign in, 30 s to refresh), so a PDS that accepts a
+connection and then stalls cannot block the app's UI forever.
 
 ## 5. The DPoP key
 
@@ -208,6 +253,30 @@ The core hashes, calls the signer, and normalizes the returned `r‖s` to the
 low-S form atproto deployments require, so a platform API that returns the
 high-S form is fine. The public JWK is snapshotted at `NewProverWithSigner`, so a
 session cannot be split across two public keys.
+
+`core/atproto/dpop.Signer` cannot be bound to the native apps as it is, because
+it publishes a `dpop.JWK` struct. The app-facing seam is
+`mobile.DPoPSigner`, which gomobile binds as an interface the app implements in
+Kotlin or Swift:
+
+```go
+type DPoPSigner interface {
+	PublicKeyX() []byte   // 32-byte big-endian P-256 x
+	PublicKeyY() []byte   // 32-byte big-endian P-256 y
+	Sign(digest []byte) ([]byte, error) // SHA-256 digest in, DER signature out
+}
+```
+
+`Sign` returns **DER** (a SEQUENCE of two INTEGERs), because that is what both
+platform APIs produce with a prehashed digest: `SecKeyCreateSignature` with
+`ecdsaSignatureDigestX962SHA256` on iOS and `Signature.getInstance("SHA256withECDSA")`
+on Android. The core parses the DER, rejects out-of-range `r`/`s` instead of
+truncating them, converts to `r‖s` and normalizes to low-S. A CryptoKit signer
+that produces `rawRepresentation` must DER-encode it first.
+
+The core validates the signer before any request: both coordinates must be 32
+bytes and a point on P-256, and the public key is snapshotted, so a broken or
+swapped platform key fails at the call that used it rather than mid-session.
 
 DPoP nonces are per issuer and cached in memory by the core, which retries once
 on a `use_dpop_nonce` challenge before surfacing `dpop.ErrNonceRequired`
@@ -242,9 +311,10 @@ only expiry matters [OAuth §Tokens and Session Lifetime].
   [OAuth §Tokens and Session Lifetime]. The app serialises refresh behind one
   lock (an actor on iOS, a `Mutex` on Android) and writes the rotated token
   atomically with the rest of the session.
-- Call `oauth.Client.RefreshWithSigner` with `TokenSet.DPoPSigner` and
-  `TokenSet.DPoPNonce`. The core re-discovers the issuer, requires the same
-  `sub`, and re-checks the subject's PDS and authorization server.
+- Call `OAuthClient.Refresh` (§4) with the stored `Session` and the same
+  `DPoPSigner`; internally that is `oauth.Client.RefreshWithSigner` with the
+  session's nonce. The core re-discovers the issuer, requires the same `sub`,
+  and re-checks the subject's PDS and authorization server.
 - `oauth.ErrReauthRequired` (a definitively rejected grant) means sign out and
   show the sign-in screen. Any other error keeps the session: retry with
   backoff and, if it persists, surface an inline "reconnecting" state. Never
@@ -280,6 +350,10 @@ management interface [OAuth §Authorization Interface]. See §10.
 | `sub` equals the expected DID, or is resolved and its PDS must name that issuer | `Exchange`, `verifySubject` |
 | authorization-server metadata is https with a matching issuer, ES256 DPoP and S256 PKCE | `FetchAuthServer` |
 | `token_type: DPoP`, refresh token present, `scope` contains `atproto` | `tokenResponse.check`, `grantedScope` |
+| the signer's coordinates are a P-256 point, and its DER signatures convert to in-range `r‖s` | `newSignerAdapter`, `rawFromDER` |
+| callback `state` equals the persisted state, compared in constant time | `OAuthClient.CompleteLogin` (`ErrMixUp`) |
+| stored login state and stored session belong to this `client_id` | `decodeLoginState`, `OAuthClient.Refresh` |
+| every sign-in and refresh call is bounded by a context timeout | `StartLogin`, `CompleteLogin`, `Refresh` |
 
 ## 10. Open questions
 
@@ -292,11 +366,25 @@ These are unresolved or unverified; do not read them as agreed behaviour.
    Associated Domains). Production should move iOS to a universal link on the
    real domain once there is a paid Apple Developer account, since custom
    schemes can be claimed by another app (RFC 8252 §8.1).
-3. **Native key handle → Go.** gomobile binds Go types into Swift/Kotlin, not
-   Swift/Kotlin implementations into Go interfaces, so `dpop.Signer` cannot
-   cross the binding directly. The likely answer is a reverse callback bridge
-   (register a Java/Swift signing callback with the Go core at startup) or a
-   cgo/Objective-C shim. Untested.
+3. **Native key handle → Go.** Resolved, contrary to the earlier note here:
+   gomobile does bind Go interfaces to native implementations. A Go interface
+   whose methods use only bindable types becomes a Java interface (and an
+   Objective-C protocol) the app can implement, and gomobile generates the
+   reverse proxy that calls back into it. Verified by building the Android
+   `.aar`: `javap` on `classes.jar` shows
+   `public interface app.waffle.core.mobile.DPoPSigner { byte[] publicKeyX();
+   byte[] publicKeyY(); byte[] sign(byte[]) throws Exception; }` plus
+   `Mobile$proxyDPoPSigner`, the Go-side proxy for a Java implementation. No
+   reverse callback registry or cgo shim is needed; `mobile.DPoPSigner` (§5) is
+   the seam. The same interface is generated as an ObjC protocol for iOS, but
+   that framework has not been built here because Xcode is not installed.
+
+   Related and still unverified on a device: whether a caught error can be
+   handed back to `IsReauthRequired`. In Java the thrown error is
+   `go.Universe.proxyerror`, which implements `go.Seq.Proxy` and carries the
+   original Go error's reference number, so passing it back recovers the same
+   `error` value and `errors.Is` works. That reasoning is from the generated
+   code, not from a run on a phone.
 4. **Missing-nonce responses.** The profile says a client must reject a response
    that omits `DPoP-Nonce` when the request carried DPoP. The core currently
    treats an absent nonce as acceptable and only requires a retry when the

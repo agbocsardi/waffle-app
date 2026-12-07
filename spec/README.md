@@ -7,6 +7,6 @@ these. Change a spec before changing behaviour on any platform.
 | --- | --- |
 | [records.md](records.md) | Implemented in `core/waffle` |
 | [conversations.md](conversations.md) | Implemented in `core/waffle` |
-| [oauth.md](oauth.md) | Client rules implemented in `core/atproto/oauth` + `core/atproto/dpop`; metadata hosting and app wiring pending |
+| [oauth.md](oauth.md) | Client rules implemented in `core/atproto/oauth` + `core/atproto/dpop`; native sign-in API implemented in `core/mobile`; metadata hosting and app wiring pending |
 | group-keys.md | To write: group key management |
 | encrypted-media.md | To write: chunked encrypted video format with seeking |
