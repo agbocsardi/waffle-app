@@ -217,7 +217,8 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) client(t *testing.T) *OAuthClient {
 	t.Helper()
 	return &OAuthClient{
-		clientID: testNativeClient,
+		clientID:    testNativeClient,
+		redirectURI: testRedirectURI,
 		oauth: &oauth.Client{
 			HTTP:       testHTTPClient(),
 			ResolveDID: func(context.Context, string) (string, error) { return f.pds.URL, nil },
@@ -433,6 +434,12 @@ func TestCompleteLoginRejectsUnusableInput(t *testing.T) {
 		{name: "callback without a state", callback: testRedirectURI + "?code=code-1&iss=" + url.QueryEscape(f.as.URL), stored: start.StoredState},
 		{name: "callback reporting an error", callback: testRedirectURI + "?error=access_denied&state=" + url.QueryEscape(start.State), stored: start.StoredState},
 		{name: "callback is not a URL", callback: "not a url", stored: start.StoredState},
+		{name: "callback on a foreign https host", callback: "https://evil.example.com/oauth/callback?code=code-1&state=" + url.QueryEscape(start.State) + "&iss=" + url.QueryEscape(f.as.URL), stored: start.StoredState},
+		{name: "callback on another scheme", callback: "com.evil.app:/oauth/callback?code=code-1&state=" + url.QueryEscape(start.State) + "&iss=" + url.QueryEscape(f.as.URL), stored: start.StoredState},
+		{name: "callback on another path", callback: "app.waffle.ios:/other?code=code-1&state=" + url.QueryEscape(start.State) + "&iss=" + url.QueryEscape(f.as.URL), stored: start.StoredState},
+		{name: "callback with a duplicated state", callback: f.callback(start, "code-1", start.State, f.as.URL) + "&state=evil", stored: start.StoredState},
+		{name: "callback with a duplicated code", callback: f.callback(start, "code-1", start.State, f.as.URL) + "&code=evil", stored: start.StoredState},
+		{name: "stored state names another redirect", callback: f.callback(start, "code-1", start.State, f.as.URL), stored: []byte(`{"state":"` + start.State + `","client_id":"` + testNativeClient + `","issuer":"` + f.as.URL + `","redirect_uri":"https://evil.example.com/cb","pkce_verifier":"v"}`)},
 		{name: "stored state names another client", callback: f.callback(start, "code-1", start.State, f.as.URL), stored: []byte(`{"state":"` + start.State + `","client_id":"https://evil.example.com/oauth/client-metadata.json","issuer":"` + f.as.URL + `","redirect_uri":"` + testRedirectURI + `","pkce_verifier":"v"}`)},
 	}
 	for _, test := range tests {
@@ -764,5 +771,25 @@ func verifyProof(t *testing.T, proof string, signer *platformSigner) {
 	s := new(big.Int).SetBytes(signature[32:])
 	if !ecdsa.Verify(&signer.key.PublicKey, digest[:], r, s) {
 		t.Fatal("proof signature does not verify against the app's key")
+	}
+}
+
+// TestParseCallbackAcceptsBothRedirectForms pins that the registered redirect,
+// custom scheme or app link, matches its own callback with a query attached.
+func TestParseCallbackAcceptsBothRedirectForms(t *testing.T) {
+	for _, redirect := range []string{
+		"app.waffle.ios:/oauth/callback",
+		"https://agbocsardi.github.io/waffle/oauth/android/callback",
+	} {
+		cb, err := parseCallback(redirect+"?code=c&state=s&iss=https%3A%2F%2Fas.example.com", redirect)
+		if err != nil {
+			t.Fatalf("parseCallback(%s): %v", redirect, err)
+		}
+		if cb.Code != "c" || cb.State != "s" || cb.Iss != "https://as.example.com" {
+			t.Fatalf("parseCallback(%s) = %+v", redirect, cb)
+		}
+	}
+	if _, err := parseCallback("https://agbocsardi.github.io/waffle/oauth/android/callback/extra?code=c&state=s", "https://agbocsardi.github.io/waffle/oauth/android/callback"); err == nil {
+		t.Fatal("parseCallback accepted a longer path")
 	}
 }

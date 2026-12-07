@@ -167,6 +167,9 @@ Callback parameters [OAuth §Summary of Authorization Flow]: `code`, `state`,
 browser, in constant time and once, and never puts session data inside `state`
 itself. `iss` must equal the issuer stored at start; the core enforces that
 check in `Exchange` and reports a mismatch as `oauth.ErrMixUp`.
+`CompleteLogin` also requires the callback URL, minus its query, to equal the
+registered redirect URI exactly, and rejects a callback that repeats `code`,
+`state`, `iss` or `error`.
 
 ## 4. Sign-in sequence
 
@@ -232,6 +235,10 @@ classification both Kotlin and Swift use to tell a dead session (sign out) from
 a transient failure (retry with backoff). Every call is bounded by an internal
 context timeout (60 s to sign in, 30 s to refresh), so a PDS that accepts a
 connection and then stalls cannot block the app's UI forever.
+
+Pass `IsReauthRequired` only an exception thrown by a core call. Catch narrowly
+around each Go call: a foreign exception (an `IOException` from app code, an
+`NSError` from Foundation) carries no Go error and always reports `false`.
 
 ## 5. The DPoP key
 
@@ -313,8 +320,9 @@ only expiry matters [OAuth §Tokens and Session Lifetime].
   atomically with the rest of the session.
 - Call `OAuthClient.Refresh` (§4) with the stored `Session` and the same
   `DPoPSigner`; internally that is `oauth.Client.RefreshWithSigner` with the
-  session's nonce. The core re-discovers the issuer, requires the same `sub`,
-  and re-checks the subject's PDS and authorization server.
+  session's nonce. The core re-discovers the issuer and checks that the
+  session DID's PDS still names it *before* sending the refresh token, then
+  requires the same `sub` in the response.
 - `oauth.ErrReauthRequired` (a definitively rejected grant) means sign out and
   show the sign-in screen. Any other error keeps the session: retry with
   backoff and, if it persists, surface an inline "reconnecting" state. Never
@@ -352,6 +360,8 @@ management interface [OAuth §Authorization Interface]. See §10.
 | `token_type: DPoP`, refresh token present, `scope` contains `atproto` | `tokenResponse.check`, `grantedScope` |
 | the signer's coordinates are a P-256 point, and its DER signatures convert to in-range `r‖s` | `newSignerAdapter`, `rawFromDER` |
 | callback `state` equals the persisted state, compared in constant time | `OAuthClient.CompleteLogin` (`ErrMixUp`) |
+| callback URL is the registered redirect; no repeated callback parameters | `parseCallback` |
+| refresh verifies the issuer still fronts the account's PDS before sending the refresh token | `RefreshWithSigner` |
 | stored login state and stored session belong to this `client_id` | `decodeLoginState`, `OAuthClient.Refresh` |
 | every sign-in and refresh call is bounded by a context timeout | `StartLogin`, `CompleteLogin`, `Refresh` |
 
