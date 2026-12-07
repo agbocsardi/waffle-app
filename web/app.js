@@ -11,12 +11,50 @@ let selectedConversation = null;
 // 3s auto-refresh during transcoding doesn't wipe the dots mid-session.
 let currentFeedSeenAt = null;
 let videoPollTimer = null;
+// Each successive poll backs off, so a long transcode doesn't hammer the API
+// every 3 seconds while nothing is changing.
+const VIDEO_POLL_BACKOFF_MS = [3000, 5000, 10000, 15000];
+let videoPollAttempt = 0;
+// Set when a poll was cancelled because the app went to the background; the
+// next visible state refreshes immediately instead of waiting out a timer.
+let videoPollPaused = false;
+// Whether the last rendered feed still had uploads in flight. Polling exists
+// only to watch those finish, so this is the switch that keeps it alive.
+let lastFeedHadActiveVideos = false;
+// Keyed render state for the open conversation: video id -> {card, mediaKey}.
+// It lets a poll patch metadata in place instead of rebuilding the feed, which
+// would tear down a <video> the user is watching.
+let videoCards = new Map();
+let videoCardsConversationId = null;
+// Monotonic id for feed loads. A response whose id is no longer current is
+// stale (an older request, or a conversation the user already left) and is
+// dropped instead of overwriting fresher data.
+let videosLoadSeq = 0;
 
 function clearVideoPollTimer() {
     if (videoPollTimer) {
         clearTimeout(videoPollTimer);
         videoPollTimer = null;
     }
+}
+
+function resetVideoPollBackoff() {
+    videoPollAttempt = 0;
+}
+
+// resetVideoPolling stops all polling state, for navigation and sign-out.
+function resetVideoPolling() {
+    clearVideoPollTimer();
+    resetVideoPollBackoff();
+    videoPollPaused = false;
+    lastFeedHadActiveVideos = false;
+}
+
+// resetVideoCards drops the keyed render state, so the next feed builds fresh
+// cards. Called whenever the visible conversation changes.
+function resetVideoCards() {
+    videoCards = new Map();
+    videoCardsConversationId = null;
 }
 
 // ---- Pull-to-refresh ----
@@ -148,8 +186,49 @@ document.addEventListener('DOMContentLoaded', () => {
     registerServiceWorker();
     bindFilePickerLabel();
     initPullToRefresh();
+    initVideoPollVisibility();
+    initExclusiveVideoPlayback();
     boot();
 });
+
+// initVideoPollVisibility pauses polling while the app is hidden (iOS Safari
+// suspends timers there anyway, and polling burns battery for nothing) and
+// refreshes once immediately when the app comes back.
+function initVideoPollVisibility() {
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+            if (videoPollTimer) {
+                videoPollPaused = true;
+            }
+            clearVideoPollTimer();
+            return;
+        }
+        const detail = document.getElementById('conversation-detail');
+        const detailOpen = detail && !detail.classList.contains('hidden');
+        if (!detailOpen || !selectedConversation) {
+            videoPollPaused = false;
+            return;
+        }
+        const wasPaused = videoPollPaused;
+        videoPollPaused = false;
+        if (lastFeedHadActiveVideos || wasPaused) {
+            resetVideoPollBackoff();
+            loadVideos(selectedConversation.id);
+        }
+    });
+}
+
+// initExclusiveVideoPlayback keeps the feed to one playing clip: starting any
+// <video> pauses the others, so audio never overlaps when tapping through.
+function initExclusiveVideoPlayback() {
+    document.addEventListener('play', (event) => {
+        document.querySelectorAll('#videos-list video').forEach((player) => {
+            if (player !== event.target && !player.paused) {
+                player.pause();
+            }
+        });
+    }, true);
+}
 
 // boot asks the server which backend it runs. A failure is reported inline and
 // never falls back to SQLite, so a misconfigured or unreachable server can't
@@ -389,7 +468,8 @@ function applyIdentity(data) {
 // resetSession clears all signed-in state and view data without touching the
 // server. Used by logout and by session-expiry handling.
 function resetSession() {
-    clearVideoPollTimer();
+    resetVideoPolling();
+    resetVideoCards();
     currentUser = null;
     currentUserId = null;
     selectedConversation = null;
@@ -873,7 +953,8 @@ function formatDuration(ms) {
 }
 
 function showHome() {
-    clearVideoPollTimer();
+    resetVideoPolling();
+    resetVideoCards();
     selectedConversation = null;
     currentFeedSeenAt = null;
     document.getElementById('home-panel').classList.remove('hidden');
@@ -888,7 +969,8 @@ function showHome() {
 }
 
 function selectConversation(conversation) {
-    clearVideoPollTimer();
+    resetVideoPolling();
+    resetVideoCards();
     selectedConversation = conversation;
     // Capture the threshold for per-video "New" dots BEFORE marking seen, so
     // this session's dots reflect what was new when the user opened.
@@ -1153,10 +1235,16 @@ async function deleteVideo(videoId) {
     }
 }
 
+// MAX_UPLOAD_BYTES stays under the server's 500 MiB limit to leave room for
+// multipart overhead, so an oversized clip is rejected before it is sent.
+const MAX_UPLOAD_BYTES = 495 * 1024 * 1024;
+// Ten minutes is Apple's cap on a live upload from a backgrounded app.
+const UPLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
 function uploadVideo() {
     const fileInput = document.getElementById('video-file');
-    const uploadButton = document.getElementById('upload-button');
     const uploadStatus = document.getElementById('upload-status');
+    const progress = document.getElementById('upload-progress');
     const conversationId = selectedConversation && selectedConversation.id;
 
     if (!conversationId) {
@@ -1167,14 +1255,37 @@ function uploadVideo() {
         uploadStatus.textContent = 'Please select a video file.';
         return;
     }
+    const file = fileInput.files[0];
+    if (file.size > MAX_UPLOAD_BYTES) {
+        uploadStatus.textContent = 'That video is too large. Keep it under 500 MB and try again.';
+        return;
+    }
 
     const formData = new FormData();
-    formData.append('file', fileInput.files[0]);
+    // conversation_id goes first: the server can then reject an upload to a
+    // group the user isn't in before it reads the (potentially huge) file body.
     formData.append('conversation_id', conversationId);
+    formData.append('file', file);
 
     const request = new XMLHttpRequest();
+    request.timeout = UPLOAD_TIMEOUT_MS;
+
+    // hideProgress is the shared terminal path: every outcome (success, error,
+    // timeout, abort) clears the bar so it can't linger as a stale 100%.
+    const hideProgress = () => {
+        if (!progress) {
+            return;
+        }
+        progress.hidden = true;
+        progress.value = 0;
+    };
+
     setLoading('upload-button', true, 'Upload');
     uploadStatus.textContent = 'Starting upload…';
+    if (progress) {
+        progress.hidden = false;
+        progress.value = 0;
+    }
 
     request.upload.addEventListener('progress', event => {
         if (!event.lengthComputable) {
@@ -1182,11 +1293,26 @@ function uploadVideo() {
             return;
         }
         const percent = Math.round((event.loaded / event.total) * 100);
+        if (progress) {
+            progress.hidden = false;
+            progress.value = percent;
+        }
         uploadStatus.textContent = `Uploading… ${percent}%`;
+    });
+
+    // Bytes are all sent; the server is now transcoding. Swap the bar to
+    // indeterminate so it keeps moving while we wait for the response.
+    request.upload.addEventListener('load', () => {
+        if (progress) {
+            progress.hidden = false;
+            progress.removeAttribute('value');
+        }
+        uploadStatus.textContent = 'Processing…';
     });
 
     request.addEventListener('load', () => {
         setLoading('upload-button', false);
+        hideProgress();
         if (request.status === 401) {
             handleSessionExpired();
             return;
@@ -1195,6 +1321,8 @@ function uploadVideo() {
             uploadStatus.textContent = 'Upload complete. Processing video…';
             fileInput.value = '';
             document.getElementById('file-picker-label').textContent = 'Choose a video';
+            // A fresh upload means something new is worth watching closely.
+            resetVideoPollBackoff();
             loadVideos(conversationId);
             return;
         }
@@ -1212,7 +1340,21 @@ function uploadVideo() {
 
     request.addEventListener('error', () => {
         setLoading('upload-button', false);
-        uploadStatus.textContent = 'Upload failed. Please try again.';
+        hideProgress();
+        // iOS backgrounding the PWA is the usual cause of a dropped upload.
+        uploadStatus.textContent = 'Upload interrupted — keep Waffle open while uploading.';
+    });
+
+    request.addEventListener('timeout', () => {
+        setLoading('upload-button', false);
+        hideProgress();
+        uploadStatus.textContent = 'Upload timed out. Check your connection and try again.';
+    });
+
+    request.addEventListener('abort', () => {
+        setLoading('upload-button', false);
+        hideProgress();
+        uploadStatus.textContent = 'Upload cancelled.';
     });
 
     request.open('POST', '/api/upload');
@@ -1250,125 +1392,341 @@ function videoOwnerId(video) {
     return video.uploader_id || video.uploader || '';
 }
 
+// videoMediaKey identifies the parts of a card that must be rebuilt when they
+// change: the status line and the player. Everything else is patched in place.
+function videoMediaKey(video) {
+    return `${video.status}|${video.stream_url || ''}`;
+}
+
+// createPosterImage builds the poster <img>. A missing or broken poster must
+// never show a broken-image icon, so it falls back to the neutral placeholder.
+function createPosterImage(poster) {
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.addEventListener('error', () => {
+        img.remove();
+        poster.classList.add('no-poster');
+    }, { once: true });
+    return img;
+}
+
+// renderVideoMedia renders a ready clip as a tap-to-play poster, so the feed
+// loads with zero <video> elements and no clip metadata is fetched up front.
+function renderVideoMedia(video) {
+    const poster = document.createElement('button');
+    poster.type = 'button';
+    poster.className = 'video-poster';
+    poster.setAttribute('aria-label', 'Play video');
+
+    if (video.poster_url) {
+        const img = createPosterImage(poster);
+        img.src = video.poster_url;
+        poster.appendChild(img);
+    } else {
+        poster.classList.add('no-poster');
+    }
+
+    const playBadge = document.createElement('span');
+    playBadge.className = 'video-play-badge';
+    playBadge.textContent = '▶';
+    playBadge.setAttribute('aria-hidden', 'true');
+    poster.appendChild(playBadge);
+
+    const formattedDuration = formatDuration(video.duration_ms);
+    if (formattedDuration) {
+        const duration = document.createElement('span');
+        duration.className = 'video-poster-duration';
+        duration.textContent = formattedDuration;
+        poster.appendChild(duration);
+    }
+
+    poster.addEventListener('click', () => playVideoPoster(poster, video));
+    return poster;
+}
+
+// playVideoPoster swaps the poster for a real <video> and starts it. iOS
+// Safari only grants playback started inside the tap handler, so nothing here
+// may await: build, insert, and play synchronously.
+function playVideoPoster(poster, video) {
+    if (!video.stream_url) {
+        return;
+    }
+    const player = document.createElement('video');
+    player.controls = true;
+    player.playsInline = true;
+    player.setAttribute('playsinline', '');
+    player.preload = 'auto';
+    player.src = video.stream_url;
+    if (video.poster_url) {
+        player.poster = video.poster_url;
+    }
+    if (poster.parentNode) {
+        poster.parentNode.replaceChild(player, poster);
+    }
+    const started = player.play();
+    if (started && typeof started.catch === 'function') {
+        started.catch(() => {});
+    }
+}
+
+// buildVideoHeader renders the metadata row: New dot, uploader/time, duration,
+// and the Delete button when the viewer may remove this video.
+function buildVideoHeader(video) {
+    const header = document.createElement('div');
+    header.className = 'video-header';
+
+    const meta = document.createElement('p');
+    meta.className = 'video-meta';
+    const ts = video.uploaded_at || video.created_at;
+    const when = ts ? timeAgo(new Date(ts)) : 'just now';
+    const mine = videoOwnerId(video) === currentUserId;
+    const isNew = currentFeedSeenAt
+        && !mine
+        && ts
+        && new Date(ts) > currentFeedSeenAt;
+    if (isNew) {
+        const pill = document.createElement('span');
+        pill.className = 'new-pill';
+        pill.textContent = 'New';
+        meta.appendChild(pill);
+    }
+    const labelText = document.createElement('span');
+    const uploaderLabel = video.uploader || video.uploader_id || 'Unknown';
+    labelText.textContent = `${uploaderLabel} · ${when}`;
+    meta.appendChild(labelText);
+    const formattedDuration = formatDuration(video.duration_ms);
+    if (formattedDuration) {
+        const duration = document.createElement('span');
+        duration.className = 'duration-pill';
+        duration.textContent = formattedDuration;
+        meta.appendChild(duration);
+    }
+    header.appendChild(meta);
+
+    // A published AT Protocol video is a record in the author's own space,
+    // so their ready videos are deletable too. Videos still being
+    // published (pending/processing) are not, because the backend would
+    // reject the delete with 409 while the upload job is live.
+    const canDelete = mine && (backend === 'atproto' ? (video.status === 'error' || video.status === 'ready') : true);
+    if (canDelete) {
+        const deleteButton = document.createElement('button');
+        deleteButton.type = 'button';
+        deleteButton.className = 'delete-video-button';
+        deleteButton.textContent = 'Delete';
+        deleteButton.onclick = () => deleteVideo(video.id);
+        header.appendChild(deleteButton);
+    }
+    return header;
+}
+
+// buildVideoStatusLine renders the wording for an in-flight or failed upload.
+function buildVideoStatusLine(video) {
+    const status = document.createElement('p');
+    if (video.status === 'error') {
+        status.className = 'video-status video-status-error';
+        status.textContent = 'Upload failed. Delete it and try again.';
+        return status;
+    }
+    status.className = 'video-status';
+    status.textContent = video.status === 'publishing'
+        ? 'Publishing waffle…'
+        : 'Processing video…';
+    return status;
+}
+
+function renderVideoCard(video) {
+    const card = document.createElement('div');
+    card.className = 'video-item';
+    card.dataset.videoId = video.id;
+    card.appendChild(buildVideoHeader(video));
+    if (ACTIVE_VIDEO_STATUSES.includes(video.status) || video.status === 'error') {
+        card.appendChild(buildVideoStatusLine(video));
+    }
+    if (video.stream_url) {
+        card.appendChild(renderVideoMedia(video));
+    }
+    return { card, mediaKey: videoMediaKey(video) };
+}
+
+// patchVideoPoster refreshes a poster that is still showing. The <video> the
+// user already opened is never touched.
+function patchVideoPoster(poster, video) {
+    const formattedDuration = formatDuration(video.duration_ms);
+    let duration = poster.querySelector('.video-poster-duration');
+    if (formattedDuration) {
+        if (!duration) {
+            duration = document.createElement('span');
+            duration.className = 'video-poster-duration';
+            poster.appendChild(duration);
+        }
+        duration.textContent = formattedDuration;
+    } else if (duration) {
+        duration.remove();
+    }
+
+    let img = poster.querySelector('img');
+    if (video.poster_url) {
+        if (!img) {
+            img = createPosterImage(poster);
+            img.src = video.poster_url;
+            poster.insertBefore(img, poster.firstChild);
+            poster.classList.remove('no-poster');
+        } else if (img.getAttribute('src') !== video.poster_url) {
+            img.src = video.poster_url;
+        }
+    } else if (img) {
+        img.remove();
+        poster.classList.add('no-poster');
+    }
+}
+
+// patchVideoCard updates metadata on a card whose media is unchanged. The
+// header is cheap to rebuild (it holds no playback state); the player and
+// poster are patched in place so playback survives the refresh.
+function patchVideoCard(entry, video) {
+    const card = entry.card;
+    card.dataset.videoId = video.id;
+    const header = card.querySelector('.video-header');
+    const freshHeader = buildVideoHeader(video);
+    if (header) {
+        card.replaceChild(freshHeader, header);
+    } else {
+        card.insertBefore(freshHeader, card.firstChild);
+    }
+    const poster = card.querySelector('.video-poster');
+    if (poster) {
+        patchVideoPoster(poster, video);
+    }
+    entry.mediaKey = videoMediaKey(video);
+}
+
+// renderVideoFeed reconciles the feed against the keyed videoCards map: cards
+// whose media is unchanged are patched in place, changed ones are rebuilt, and
+// only cards whose order actually changed are moved.
+function renderVideoFeed(videos, conversationId) {
+    const videosList = document.getElementById('videos-list');
+    if (videoCardsConversationId !== conversationId) {
+        resetVideoCards();
+        videoCardsConversationId = conversationId;
+        videosList.textContent = '';
+    }
+
+    if (videos.length === 0) {
+        videoCards.forEach(entry => entry.card.remove());
+        videoCards.clear();
+        if (!videosList.querySelector('.empty-state')) {
+            videosList.textContent = '';
+            const empty = document.createElement('p');
+            empty.className = 'empty-state';
+            empty.textContent = 'No waffles here yet. Be the first to upload one!';
+            videosList.appendChild(empty);
+        }
+        return;
+    }
+
+    const emptyState = videosList.querySelector('.empty-state');
+    if (emptyState) {
+        emptyState.remove();
+    }
+
+    const present = new Set();
+    videos.forEach((video) => {
+        present.add(video.id);
+        const existing = videoCards.get(video.id);
+        if (existing && existing.mediaKey === videoMediaKey(video)) {
+            patchVideoCard(existing, video);
+            return;
+        }
+        const entry = renderVideoCard(video);
+        if (existing) {
+            existing.card.replaceWith(entry.card);
+        }
+        videoCards.set(video.id, entry);
+    });
+
+    // Drop cards for videos the server no longer returns.
+    videoCards.forEach((entry, id) => {
+        if (!present.has(id)) {
+            entry.card.remove();
+            videoCards.delete(id);
+        }
+    });
+
+    // Order in place. A card already in position is left alone, so an actively
+    // playing <video> is never detached just to reorder the feed.
+    let cursor = videosList.firstChild;
+    videos.forEach((video) => {
+        const card = videoCards.get(video.id).card;
+        if (card === cursor) {
+            cursor = cursor.nextSibling;
+        } else {
+            videosList.insertBefore(card, cursor);
+        }
+    });
+}
+
+// scheduleVideoPoll queues the next feed refresh while uploads are in flight.
+// The delay backs off so a long transcode isn't polled every 3 seconds, and
+// nothing is queued while the app is hidden or the feed has settled.
+function scheduleVideoPoll(conversationId) {
+    clearVideoPollTimer();
+    if (!selectedConversation || selectedConversation.id !== conversationId) {
+        return;
+    }
+    if (!lastFeedHadActiveVideos) {
+        resetVideoPollBackoff();
+        return;
+    }
+    if (document.visibilityState === 'hidden') {
+        videoPollPaused = true;
+        return;
+    }
+    const delay = VIDEO_POLL_BACKOFF_MS[Math.min(videoPollAttempt, VIDEO_POLL_BACKOFF_MS.length - 1)];
+    videoPollAttempt = Math.min(videoPollAttempt + 1, VIDEO_POLL_BACKOFF_MS.length - 1);
+    videoPollTimer = setTimeout(() => {
+        videoPollTimer = null;
+        loadVideos(conversationId);
+    }, delay);
+}
+
 async function loadVideos(conversationId) {
+    const seq = ++videosLoadSeq;
     try {
         const response = await fetch(`/api/videos?conversation_id=${conversationId}`);
-
+        if (seq !== videosLoadSeq) {
+            // A newer load (new conversation, manual refresh) owns the feed now.
+            return;
+        }
         if (handleUnauthorizedResponse(response)) {
             return;
         }
         if (!response.ok) {
+            // Only a transient server failure is worth retrying mid-transcode;
+            // a 403 just burns requests until the user does something.
+            if (response.status >= 500) {
+                scheduleVideoPoll(conversationId);
+            }
             return;
         }
 
         const videos = await response.json();
+        if (seq !== videosLoadSeq) {
+            return;
+        }
         if (!selectedConversation || selectedConversation.id !== conversationId) {
             return;
         }
-        const videosList = document.getElementById('videos-list');
-        videosList.innerHTML = '';
 
-        let hasActiveVideos = false;
-
-        if (videos.length === 0) {
-            videosList.innerHTML = '<p class="empty-state">No waffles here yet. Be the first to upload one!</p>';
-            return;
-        }
-
-        // Only the newest ready video is allowed to preload metadata; the
-        // rest get preload="none" plus a poster so the feed is cheap to
-        // scroll and doesn't download every clip at once.
-        const firstReadyIndex = videos.findIndex(v => v.stream_url);
-
-        videos.forEach((video, index) => {
-            const div = document.createElement('div');
-            div.className = 'video-item';
-
-            const header = document.createElement('div');
-            header.className = 'video-header';
-
-            const meta = document.createElement('p');
-            meta.className = 'video-meta';
-            const ts = video.uploaded_at || video.created_at;
-            const when = ts ? timeAgo(new Date(ts)) : 'just now';
-            const mine = videoOwnerId(video) === currentUserId;
-            const isNew = currentFeedSeenAt
-                && !mine
-                && ts
-                && new Date(ts) > currentFeedSeenAt;
-            if (isNew) {
-                const pill = document.createElement('span');
-                pill.className = 'new-pill';
-                pill.textContent = 'New';
-                meta.appendChild(pill);
-            }
-            const labelText = document.createElement('span');
-            const uploaderLabel = video.uploader || video.uploader_id || 'Unknown';
-            labelText.textContent = `${uploaderLabel} · ${when}`;
-            meta.appendChild(labelText);
-            const formattedDuration = formatDuration(video.duration_ms);
-            if (formattedDuration) {
-                const duration = document.createElement('span');
-                duration.className = 'duration-pill';
-                duration.textContent = formattedDuration;
-                meta.appendChild(duration);
-            }
-            header.appendChild(meta);
-
-            // A published AT Protocol video is a record in the author's own space,
-            // so their ready videos are deletable too. Videos still being
-            // published (pending/processing) are not, because the backend would
-            // reject the delete with 409 while the upload job is live.
-            const canDelete = mine && (backend === 'atproto' ? (video.status === 'error' || video.status === 'ready') : true);
-            if (canDelete) {
-                const deleteButton = document.createElement('button');
-                deleteButton.type = 'button';
-                deleteButton.className = 'delete-video-button';
-                deleteButton.textContent = 'Delete';
-                deleteButton.onclick = () => deleteVideo(video.id);
-                header.appendChild(deleteButton);
-            }
-
-            div.appendChild(header);
-
-            if (ACTIVE_VIDEO_STATUSES.includes(video.status)) {
-                hasActiveVideos = true;
-                const status = document.createElement('p');
-                status.className = 'video-status';
-                status.textContent = video.status === 'publishing'
-                    ? 'Publishing waffle…'
-                    : 'Processing video…';
-                div.appendChild(status);
-            } else if (video.status === 'error') {
-                const status = document.createElement('p');
-                status.className = 'video-status video-status-error';
-                status.textContent = 'Upload failed. Delete it and try again.';
-                div.appendChild(status);
-            }
-
-            if (video.stream_url) {
-                const player = document.createElement('video');
-                player.controls = true;
-                player.playsInline = true;
-                player.preload = index === firstReadyIndex ? 'metadata' : 'none';
-                player.src = video.stream_url;
-                if (video.poster_url) {
-                    player.poster = video.poster_url;
-                }
-                div.appendChild(player);
-            }
-
-            videosList.appendChild(div);
-        });
-
-        clearVideoPollTimer();
-        if (hasActiveVideos && selectedConversation && selectedConversation.id === conversationId) {
-            videoPollTimer = setTimeout(() => {
-                videoPollTimer = null;
-                loadVideos(conversationId);
-            }, 3000);
-        }
+        lastFeedHadActiveVideos = videos.some(v => ACTIVE_VIDEO_STATUSES.includes(v.status));
+        renderVideoFeed(videos, conversationId);
+        scheduleVideoPoll(conversationId);
     } catch (error) {
         console.error('Error loading videos:', error);
+        // A transient failure mid-transcode must not kill the poll loop.
+        if (seq === videosLoadSeq) {
+            scheduleVideoPoll(conversationId);
+        }
     }
 }

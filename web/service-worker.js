@@ -1,4 +1,4 @@
-const CACHE_NAME = 'waffle-app-shell-v19';
+const CACHE_NAME = 'waffle-app-shell-v20';
 const APP_SHELL = [
   '/',
   '/index.html',

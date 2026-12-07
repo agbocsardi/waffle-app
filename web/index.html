@@ -281,6 +281,78 @@
             border-radius: 18px;
             background: #000;
         }
+        /* Ready clips render as a poster, so the feed builds with no <video>
+           elements and downloads no clip metadata until it is tapped. */
+        .video-poster {
+            position: relative;
+            display: block;
+            width: 100%;
+            padding: 0;
+            border: 0;
+            border-radius: 18px;
+            overflow: hidden;
+            background: #000;
+            cursor: pointer;
+        }
+        .video-poster:hover {
+            background: #000;
+        }
+        .video-poster img {
+            display: block;
+            width: 100%;
+            height: auto;
+            object-fit: contain;
+        }
+        /* Fallback for a missing or broken poster: a plain 9:16 well, never a
+           broken-image icon. */
+        .video-poster.no-poster {
+            aspect-ratio: 9 / 16;
+            background: linear-gradient(160deg, #2a2118, #15100a);
+        }
+        .video-play-badge {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 56px;
+            height: 56px;
+            min-width: 44px;
+            min-height: 44px;
+            transform: translate(-50%, -50%);
+            border-radius: 50%;
+            background: rgba(20, 14, 8, 0.6);
+            color: #fff;
+            font-size: 1.2rem;
+            line-height: 1;
+            pointer-events: none;
+        }
+        .video-poster-duration {
+            position: absolute;
+            right: 10px;
+            bottom: 10px;
+            padding: 3px 8px;
+            border-radius: 999px;
+            background: rgba(20, 14, 8, 0.72);
+            color: #fff;
+            font-size: 0.75rem;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            pointer-events: none;
+        }
+        /* Upload progress stays the native control (so the indeterminate
+           "Processing…" phase animates for free) with the warm accent. */
+        #upload-progress {
+            display: block;
+            width: 100%;
+            height: 10px;
+            margin: 10px 0 0;
+            accent-color: var(--accent);
+        }
+        #upload-progress[hidden] {
+            display: none;
+        }
         .video-header {
             display: flex;
             align-items: center;
@@ -630,6 +702,7 @@
                     </div>
                     <span id="file-picker-label" class="file-picker-label">No video selected</span>
                     <button id="upload-button" onclick="uploadVideo()" disabled>Upload</button>
+                    <progress id="upload-progress" max="100" value="0" hidden></progress>
                     <p id="upload-status" class="status-message" role="status"></p>
                 </div>
                 
