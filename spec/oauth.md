@@ -8,8 +8,10 @@ is no server-side session store, no client secret, and nothing to hold a key.
 Status: the client-side rules are implemented in `core/atproto/oauth` and
 `core/atproto/dpop`, and the bindable sign-in API the apps call is implemented
 in `core/mobile` (verified through the Android `.aar`; the iOS framework needs
-Xcode, which was not installed when this was written). Hosting the metadata
-document and the app-side browser, Keychain and Keystore wiring are not
+Xcode, which was not installed when this was written). The whole flow has also
+been driven end to end against a real PDS on the local Snowglobe test network,
+not just against fakes (§10.11). Hosting the metadata document and the app-side
+browser, Keychain and Keystore wiring are not
 implemented yet; the native stack TODO covers them. This spec is the contract
 for both.
 
@@ -207,6 +209,7 @@ func (c *OAuthClient) StartLogin(input string, signer DPoPSigner) (*LoginStart, 
 func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, signer DPoPSigner) (*Session, error)
 func (c *OAuthClient) Refresh(session *Session, signer DPoPSigner) (*Session, error)
 func IsReauthRequired(err error) bool
+func SetDevNetwork(proxyURL string, caPEM []byte, plcURL string) error
 ```
 
 `NewOAuthClient` builds a native public client, so it rejects any `client_id`
@@ -265,6 +268,18 @@ connection and then stalls cannot block the app's UI forever.
 Pass `IsReauthRequired` only an exception thrown by a core call. Catch narrowly
 around each Go call: a foreign exception (an `IOException` from app code, an
 `NSError` from Foundation) carries no Go error and always reports `false`.
+
+`SetDevNetwork` is the one development-only switch. It points OAuth clients
+created afterwards at a local AT Protocol test network: an HTTP(S) proxy that is
+the only way to reach that network's hosts, the private CA their TLS chains to,
+and optionally a replacement PLC directory. Three empty values restore
+production, a rejected call leaves the previous setting in place, and every
+value is validated at the call so a bad hook cannot fail mid-sign-in. It cannot
+weaken production sign-in: the core's transport sends only
+`*.waffle.local.snowglobe.at` and `plc.directory` through a proxy and trusts the
+extra CA only on that route, so a real PDS is still dialled directly against the
+system roots. Clients that already exist keep their transport. Ship it in
+development builds only.
 
 ## 5. The DPoP key
 
@@ -458,3 +473,36 @@ These are unresolved or unverified; do not read them as agreed behaviour.
    the fallback is the current behaviour, which fails everywhere on Android.
    iOS runs the same pure Go TXT client, reading `/etc/resolv.conf` if it
    exists there; also unverified on a device.
+12. **Local test network (Snowglobe).** Resolved enough for the client: native
+   sign-in now runs end to end against a real PDS on Snowglobe's local test
+   network (`core/mobile/snowglobe_oauth_test.go`, behind the `snowglobe` build
+   tag), with `SetDevNetwork` (§4) supplying the proxy, CA and PLC directory.
+   What that run established:
+
+   - the PDS fetched and accepted the hosted client metadata document
+     (`client_id_metadata_document_supported: true`, `token_endpoint_auth_method:
+     none`), PAR and the DPoP-bound exchange succeeded, and the granted scope was
+     exactly `atproto transition:generic`;
+   - the callback carried `code`, `state` and `iss`, and `iss` matched the stored
+     issuer;
+   - a DPoP-bound `com.atproto.server.getSession` worked with the access token,
+     so the token really is sender-constrained;
+   - refreshing rotated both tokens, and replaying the consumed refresh token
+     was answered `400 invalid_grant`, which the core reports as
+     `ErrReauthRequired` — the single-use rule in §7 holds against a real
+     provider, not just in fakes;
+   - handles resolve through `.well-known/atproto-did` over the proxy: the
+     network's handles are not in public DNS, so their `_atproto` TXT record is
+     unresolvable and the document decides, as §4's resolver allows. A handle
+     login therefore works without DNS access; a DID always does.
+
+   Deviations from the profile: none observed. The provider's interactive login
+   is a single-page app whose JSON endpoints (under
+   `/@atproto/oauth-provider/~api/`) reject requests that do not look like the
+   app's own fetches — they require browser fetch metadata (`Sec-Fetch-Site`,
+   `Sec-Fetch-Mode` and a same-origin `Referer`). That is UI plumbing, not part
+   of the OAuth contract: the apps use an OS browser, and only the live test
+   imitates those headers. Still unverified against a real provider: whether it
+   rejects a DPoP request whose response omits `DPoP-Nonce` (item 4), and every
+   rule that depends on a platform key store rather than a Go key (items 3, 5,
+   6).
