@@ -23,6 +23,7 @@ android {
 }
 
 dependencies {
+    implementation(files("libs/waffle-core.aar"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)

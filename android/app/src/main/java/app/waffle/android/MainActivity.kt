@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
+import app.waffle.core.mobile.Mobile
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -21,22 +22,27 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    WaffleHome()
+                    WaffleHome(Mobile.version())
                 }
             }
         }
     }
 }
 
+// WaffleHome takes the core version so previews, which cannot load the
+// gomobile native library, still render.
 @Composable
-fun WaffleHome() {
+fun WaffleHome(coreVersion: String) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text("Wednesday Waffle", style = MaterialTheme.typography.headlineLarge)
+        Text(
+            "Wednesday Waffle · core " + coreVersion,
+            style = MaterialTheme.typography.headlineLarge,
+        )
     }
 }
 
 @Preview
 @Composable
 private fun WaffleHomePreview() {
-    MaterialTheme { WaffleHome() }
+    MaterialTheme { WaffleHome("0.1.0") }
 }

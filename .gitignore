@@ -1,3 +1,7 @@
+# Generated gomobile bindings
+/android/app/libs/
+/ios/Frameworks/
+
 # Generated test fixtures
 /fixtures/videos/out/
 
