@@ -74,3 +74,11 @@ A video counts as unread for a viewer when all hold:
 - the viewer never opened the conversation, or the video was created after the
   viewer's last-seen time. Times compare at one-second resolution, as the web
   prototype did, so a video in the same second as last-seen is not unread.
+
+## Group handles
+
+A group created for a conversation gets a handle of the form
+`wf` + 10 lowercase base32 characters (`a`–`z`, `2`–`7`) + the group host's
+domain, e.g. `wfabc234567.groups.example`. The random part comes from the
+system's cryptographic random source; modulo bias is ruled out because 32
+divides 256.
