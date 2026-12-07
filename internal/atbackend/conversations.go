@@ -2,6 +2,7 @@ package atbackend
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"waffle-app/internal/atproto/groups"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/invitecodes"
 	"waffle-app/internal/storage"
@@ -23,7 +25,50 @@ const (
 	maxConversationTitle = 100
 	// inviteCodeAttempts bounds invite-code generation when a code collides.
 	inviteCodeAttempts = 5
+	// groupHandleLength is the random part of a generated group handle.
+	groupHandleLength = 10
+	// groupHandlePrefix marks a group handle as created by this app.
+	groupHandlePrefix = "wf"
+	// groupCleanupTimeout bounds the compensating group-host calls made after a
+	// local write failed.
+	groupCleanupTimeout = 5 * time.Second
 )
+
+// groupHandleAlphabet is the lowercase base32 set group handles use.
+const groupHandleAlphabet = "abcdefghijklmnopqrstuvwxyz234567"
+
+// Group-host error names these handlers must distinguish. The wire client only
+// guarantees the machine-readable name, so a 404 with an unrelated name (an
+// unknown group or space) is never treated as "the member is already gone".
+const (
+	groupErrAlreadyMember  = "AlreadyMember"
+	groupErrNotAMember     = "NotAMember"
+	groupErrRecordNotFound = "RecordNotFound"
+)
+
+// groupJoinIdempotentNames are the join errors that mean a request (or the
+// membership itself) already exists, so the join can safely continue.
+var groupJoinIdempotentNames = map[string]struct{}{
+	"AlreadyPending":    {},
+	"AlreadyRequested":  {},
+	"JoinRequestExists": {},
+}
+
+// newGroupHandle returns a group handle like "wfabc234567.groups.example".
+// domain must include its leading dot.
+func newGroupHandle(domain string) (string, error) {
+	var buf [groupHandleLength]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	handle := make([]byte, 0, len(groupHandlePrefix)+len(buf)+len(domain))
+	handle = append(handle, groupHandlePrefix...)
+	for _, b := range buf {
+		// len(groupHandleAlphabet) divides 256, so the modulo is unbiased.
+		handle = append(handle, groupHandleAlphabet[int(b)%len(groupHandleAlphabet)])
+	}
+	return string(handle) + domain, nil
+}
 
 // conversationResponse is the JSON shape of one conversation in a response.
 // List additionally fills in NewCount and CreatedAt.
@@ -94,6 +139,11 @@ func (s *Server) createConversation(w http.ResponseWriter, r *http.Request, v Vi
 	}
 	title := conversationTitle(body.Title)
 
+	if s.Groups != nil {
+		s.createGroupConversation(w, r, v, title)
+		return
+	}
+
 	ctx := r.Context()
 	var spaceURI string
 	err := s.withAccount(ctx, v.DID, func(acct spaces.Account) error {
@@ -128,16 +178,104 @@ func (s *Server) createConversation(w http.ResponseWriter, r *http.Request, v Vi
 	})
 }
 
+// createGroupConversation creates a group-owned space: the caller becomes the
+// group's creator and the conversation is owned by that group.
+func (s *Server) createGroupConversation(w http.ResponseWriter, r *http.Request, v Viewer, title string) {
+	ctx := r.Context()
+
+	desc, err := s.Groups.DescribeHost(ctx)
+	if err != nil {
+		slog.Error("describe group host", "error", err, "did", v.DID)
+		writeUpstreamErr(w, err)
+		return
+	}
+	if len(desc.Domains) == 0 {
+		slog.Error("group host offers no handle domains", "did", v.DID)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "upstream_error"})
+		return
+	}
+	handle, err := newGroupHandle(desc.Domains[0])
+	if err != nil {
+		slog.Error("generate group handle", "error", err, "did", v.DID)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+
+	var group groups.Group
+	// The group is created in its own withAccount call: replaying it after a
+	// later 401 would mint a duplicate orphaned group.
+	err = s.withAccount(ctx, v.DID, func(acct spaces.Account) error {
+		created, err := s.Groups.CreateGroup(ctx, acct, handle, title)
+		if err != nil {
+			return err
+		}
+		group = created
+		return nil
+	})
+	if err != nil {
+		writeUpstreamErr(w, err)
+		return
+	}
+
+	var spaceURI string
+	err = s.withAccount(ctx, v.DID, func(acct spaces.Account) error {
+		uri, err := s.Groups.CreateSpace(ctx, acct, group.DID, SpaceType)
+		if err != nil {
+			return err
+		}
+		spaceURI = uri
+		return nil
+	})
+	if err != nil {
+		slog.Warn("create group space", "error", err, "group_did", group.DID, "did", v.DID)
+		writeUpstreamErr(w, err)
+		return
+	}
+
+	id := newTID()
+	code, err := s.insertGroupConversation(id, spaceURI, group.DID, title, v)
+	if err != nil {
+		slog.Error("create atproto conversation", "error", err, "did", v.DID, "group_did", group.DID)
+		s.deleteGroupSpaceBestEffort(ctx, v.DID, group.DID, spaceURI)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, conversationResponse{
+		ID:         id,
+		SpaceURI:   spaceURI,
+		Title:      title,
+		InviteCode: code,
+		Role:       "owner",
+		OwnerDID:   v.DID,
+	})
+}
+
 // insertConversation writes the conversation with a fresh invite code,
 // retrying when a generated code collides with an existing conversation.
 func (s *Server) insertConversation(id, spaceURI, title string, v Viewer) (string, error) {
+	return s.insertConversationRow(func(code string) error {
+		return s.DB.CreateATPConversation(id, spaceURI, v.DID, v.Handle, title, code)
+	})
+}
+
+// insertGroupConversation stores a conversation whose space belongs to a group.
+func (s *Server) insertGroupConversation(id, spaceURI, groupDID, title string, v Viewer) (string, error) {
+	return s.insertConversationRow(func(code string) error {
+		return s.DB.CreateATPConversationInGroup(id, spaceURI, groupDID, v.DID, v.Handle, title, code)
+	})
+}
+
+// insertConversationRow runs insert with fresh invite codes, retrying only when
+// a generated code collides with an existing conversation.
+func (s *Server) insertConversationRow(insert func(code string) error) (string, error) {
 	var lastErr error
 	for i := 0; i < inviteCodeAttempts; i++ {
 		code, err := invitecodes.Generate()
 		if err != nil {
 			return "", err
 		}
-		err = s.DB.CreateATPConversation(id, spaceURI, v.DID, v.Handle, title, code)
+		err = insert(code)
 		if err == nil {
 			return code, nil
 		}
@@ -157,6 +295,20 @@ func (s *Server) deleteSpaceBestEffort(ctx context.Context, did, spaceURI string
 	})
 	if err != nil {
 		slog.Warn("delete orphaned space", "error", err, "did", did, "space", spaceURI)
+	}
+}
+
+// deleteGroupSpaceBestEffort removes a group-owned space whose conversation row
+// could not be stored. It runs detached from the request cancellation, so a
+// dropped client connection still cleans up.
+func (s *Server) deleteGroupSpaceBestEffort(ctx context.Context, did, groupDID, spaceURI string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), groupCleanupTimeout)
+	defer cancel()
+	err := s.withAccount(ctx, did, func(acct spaces.Account) error {
+		return s.Groups.DeleteSpace(ctx, acct, groupDID, spaceURI)
+	})
+	if err != nil {
+		slog.Warn("delete orphaned group space", "error", err, "did", did, "group_did", groupDID, "space", spaceURI)
 	}
 }
 
@@ -259,6 +411,11 @@ func (s *Server) joinConversation(w http.ResponseWriter, r *http.Request, v View
 		return
 	}
 
+	if conv.GroupDID != "" {
+		s.joinGroupConversation(w, r, v, conv)
+		return
+	}
+
 	// No SQLite transaction is held here: the network call can take seconds.
 	err = s.withAccount(r.Context(), conv.OwnerDID, func(owner spaces.Account) error {
 		return s.Spaces.PutMember(r.Context(), owner, conv.SpaceURI, v.DID, true, true)
@@ -301,6 +458,102 @@ func (s *Server) revokeMemberBestEffort(ctx context.Context, conv *storage.ATPCo
 	if err != nil {
 		slog.Warn("revoke orphaned atproto membership", "error", err, "conversation_id", conv.ID, "did", did)
 	}
+}
+
+// joinGroupConversation admits the viewer to a group-owned conversation: the
+// viewer requests membership in the group and the owner admits them.
+func (s *Server) joinGroupConversation(w http.ResponseWriter, r *http.Request, v Viewer, conv *storage.ATPConversation) {
+	ctx := r.Context()
+	if s.Groups == nil {
+		// Without a group host the membership cannot be granted at all; never
+		// fall back to the personal-space grant, which the host would refuse.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "group_host_unavailable"})
+		return
+	}
+
+	// alreadyUpstreamMember means the group already lists the viewer, so there is
+	// nothing to admit and no grant of ours to roll back.
+	alreadyUpstreamMember := false
+	err := s.withAccount(ctx, v.DID, func(acct spaces.Account) error {
+		return s.Groups.RequestJoin(ctx, acct, conv.GroupDID)
+	})
+	if err != nil {
+		var xerr *spaces.XRPCError
+		switch {
+		case errors.As(err, &xerr) && xerr.Name == groupErrAlreadyMember:
+			alreadyUpstreamMember = true
+		case isGroupJoinIdempotent(err):
+			// The request already exists; admitting it now is safe.
+		default:
+			writeUpstreamErr(w, err)
+			return
+		}
+	}
+
+	if !alreadyUpstreamMember {
+		err = s.withAccount(ctx, conv.OwnerDID, func(owner spaces.Account) error {
+			return s.Groups.AdmitMember(ctx, owner, conv.GroupDID, v.DID)
+		})
+		if err != nil {
+			if errors.Is(err, ErrReauthRequired) {
+				// The joiner cannot fix the owner's session, so do not sign them out.
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error":   "owner_reauth_required",
+					"message": "conversation owner must sign in again",
+				})
+				return
+			}
+			writeUpstreamErr(w, err)
+			return
+		}
+	}
+
+	if err := s.DB.AddATPMember(conv.ID, v.DID, v.Handle, "member"); err != nil {
+		slog.Error("add atproto member", "error", err, "conversation_id", conv.ID, "did", v.DID)
+		if !alreadyUpstreamMember {
+			s.ejectGroupMemberBestEffort(ctx, conv, v.DID)
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, conversationResponse{
+		ID:         conv.ID,
+		Title:      conv.Title,
+		InviteCode: conv.InviteCode,
+		Role:       "member",
+		OwnerDID:   conv.OwnerDID,
+	})
+}
+
+// ejectGroupMemberBestEffort removes a group membership this app just granted,
+// after the matching local write failed. It runs even when the client is gone.
+func (s *Server) ejectGroupMemberBestEffort(ctx context.Context, conv *storage.ATPConversation, did string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), groupCleanupTimeout)
+	defer cancel()
+	err := s.withAccount(ctx, conv.OwnerDID, func(owner spaces.Account) error {
+		return s.Groups.EjectMember(ctx, owner, conv.GroupDID, did)
+	})
+	if err != nil {
+		slog.Warn("eject orphaned group membership", "error", err,
+			"conversation_id", conv.ID, "group_did", conv.GroupDID, "did", did)
+	}
+}
+
+// isGroupJoinIdempotent reports whether err means a join request already exists.
+func isGroupJoinIdempotent(err error) bool {
+	var xerr *spaces.XRPCError
+	if !errors.As(err, &xerr) {
+		return false
+	}
+	_, ok := groupJoinIdempotentNames[xerr.Name]
+	return ok
+}
+
+// isGroupXRPCName reports whether err is the typed group-host error named name.
+func isGroupXRPCName(err error, name string) bool {
+	var xerr *spaces.XRPCError
+	return errors.As(err, &xerr) && xerr.Name == name
 }
 
 // ConversationMembers handles GET /api/conversations/{id}/members.
@@ -512,6 +765,11 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, v Viewer) 
 		return
 	}
 
+	if conv.GroupDID != "" {
+		s.removeGroupMember(w, r, v, conv, targetDID, role)
+		return
+	}
+
 	// Revoke remotely first: a local-only delete would leave a space grant
 	// behind, so a remote failure keeps the member visible.
 	err = s.withAccount(r.Context(), conv.OwnerDID, func(owner spaces.Account) error {
@@ -535,6 +793,53 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, v Viewer) 
 
 	if err := s.DB.RemoveATPMember(id, targetDID); err != nil {
 		slog.Error("remove atproto member", "error", err, "conversation_id", id, "did", targetDID)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// removeGroupMember drops a member from a group-owned conversation. A member
+// leaving uses their own credentials; an owner removing someone else uses the
+// owner's. Both run before the local delete so a remote failure stays visible.
+func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, v Viewer, conv *storage.ATPConversation, targetDID, role string) {
+	ctx := r.Context()
+	if s.Groups == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "group_host_unavailable"})
+		return
+	}
+
+	selfLeave := targetDID == v.DID && role != "owner"
+	if selfLeave {
+		err := s.withAccount(ctx, v.DID, func(acct spaces.Account) error {
+			return s.Groups.LeaveGroup(ctx, acct, conv.GroupDID)
+		})
+		if err != nil && !isGroupXRPCName(err, groupErrNotAMember) {
+			writeUpstreamErr(w, err)
+			return
+		}
+	} else {
+		err := s.withAccount(ctx, conv.OwnerDID, func(owner spaces.Account) error {
+			return s.Groups.EjectMember(ctx, owner, conv.GroupDID, targetDID)
+		})
+		// Only a missing member record means the eject already happened. An
+		// unknown group or space is a real failure the caller must see.
+		if err != nil && !isGroupXRPCName(err, groupErrRecordNotFound) {
+			if errors.Is(err, ErrReauthRequired) {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error":   "owner_reauth_required",
+					"message": "conversation owner must sign in again",
+				})
+				return
+			}
+			writeUpstreamErr(w, err)
+			return
+		}
+	}
+
+	if err := s.DB.RemoveATPMember(conv.ID, targetDID); err != nil {
+		slog.Error("remove atproto member", "error", err, "conversation_id", conv.ID, "did", targetDID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}

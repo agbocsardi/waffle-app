@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"waffle-app/internal/atproto/groups"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
@@ -154,12 +156,135 @@ func (f *convSpaces) GetBlob(ctx context.Context, cred spaces.Credential, space,
 	return nil, 0, nil
 }
 
+// convGroups is a fake GroupsAPI that records the group-host calls the
+// handlers make and can fail any of them on demand.
+type convGroups struct {
+	mu sync.Mutex
+
+	desc        groups.Description
+	describeErr error
+
+	nextGroupDID string
+	nextSpaceURI string
+
+	createGroupErr error
+	createSpaceErr error
+	deleteSpaceErr error
+	requestJoinErr error
+	admitErr       error
+	ejectErr       error
+	leaveErr       error
+
+	// onRequestJoin and onAdmit run inside the matching call.
+	onRequestJoin func()
+	onAdmit       func()
+
+	describeCalls       int
+	handles             []string
+	displayNames        []string
+	createdGroups       []groups.Group
+	createdSpaces       []string // groupDID|spaceType
+	createSpaceAttempts int
+	deletedSpaces       []string // groupDID|space
+	requestJoins        []string // groupDID|viewerDID
+	admitted            []string // groupDID|memberDID
+	ejected             []string // groupDID|memberDID
+	left                []string // groupDID|viewerDID
+}
+
+func (f *convGroups) DescribeHost(ctx context.Context) (groups.Description, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.describeCalls++
+	if f.describeErr != nil {
+		return groups.Description{}, f.describeErr
+	}
+	return f.desc, nil
+}
+
+func (f *convGroups) CreateGroup(ctx context.Context, user spaces.Account, handle, displayName string) (groups.Group, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.createGroupErr != nil {
+		return groups.Group{}, f.createGroupErr
+	}
+	did := f.nextGroupDID
+	if did == "" {
+		did = convGroupDID
+	}
+	group := groups.Group{DID: did, MembersSpace: did + "/members", MetaSpace: did + "/meta"}
+	f.handles = append(f.handles, handle)
+	f.displayNames = append(f.displayNames, displayName)
+	f.createdGroups = append(f.createdGroups, group)
+	return group, nil
+}
+
+func (f *convGroups) CreateSpace(ctx context.Context, user spaces.Account, groupDID, spaceType string) (string, error) {
+	f.mu.Lock()
+	f.createSpaceAttempts++
+	err := f.createSpaceErr
+	uri := f.nextSpaceURI
+	f.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	if uri == "" {
+		uri = convGroupSpaceURI
+	}
+	f.mu.Lock()
+	f.createdSpaces = append(f.createdSpaces, groupDID+"|"+spaceType)
+	f.mu.Unlock()
+	return uri, nil
+}
+
+func (f *convGroups) DeleteSpace(ctx context.Context, user spaces.Account, groupDID, space string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deletedSpaces = append(f.deletedSpaces, groupDID+"|"+space)
+	return f.deleteSpaceErr
+}
+
+func (f *convGroups) RequestJoin(ctx context.Context, user spaces.Account, groupDID string) error {
+	if f.onRequestJoin != nil {
+		f.onRequestJoin()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requestJoins = append(f.requestJoins, groupDID+"|"+user.DID)
+	return f.requestJoinErr
+}
+
+func (f *convGroups) AdmitMember(ctx context.Context, user spaces.Account, groupDID, memberDID string) error {
+	if f.onAdmit != nil {
+		f.onAdmit()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.admitted = append(f.admitted, groupDID+"|"+memberDID)
+	return f.admitErr
+}
+
+func (f *convGroups) EjectMember(ctx context.Context, user spaces.Account, groupDID, memberDID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ejected = append(f.ejected, groupDID+"|"+memberDID)
+	return f.ejectErr
+}
+
+func (f *convGroups) LeaveGroup(ctx context.Context, user spaces.Account, groupDID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.left = append(f.left, groupDID+"|"+user.DID)
+	return f.leaveErr
+}
+
 // convFixture is one test server plus its fakes and database.
 type convFixture struct {
 	srv      *Server
 	db       *storage.DB
 	spaces   *convSpaces
 	accounts *convAccounts
+	groups   *convGroups
 }
 
 const (
@@ -168,6 +293,10 @@ const (
 	convMalloryDID  = "did:plc:mallory"
 	convAliceHandle = "alice.test"
 	convBobHandle   = "bob.test"
+
+	convGroupDID      = "did:plc:wafflegroup"
+	convGroupDomain   = ".groups.test"
+	convGroupSpaceURI = "at:space/did:plc:wafflegroup/1"
 )
 
 var (
@@ -224,7 +353,16 @@ func newConvFixture(t *testing.T) *convFixture {
 		Spaces:   spaceClient,
 		Now:      func() time.Time { return convNow },
 	}
-	return &convFixture{srv: srv, db: db, spaces: spaceClient, accounts: accounts}
+	groupClient := &convGroups{
+		desc: groups.Description{DID: "did:plc:grouphost", Domains: []string{convGroupDomain}},
+	}
+	return &convFixture{srv: srv, db: db, spaces: spaceClient, accounts: accounts, groups: groupClient}
+}
+
+// enableGroups wires the fake group-host client, making the server create and
+// join group-owned spaces instead of personal ones.
+func (f *convFixture) enableGroups() {
+	f.srv.Groups = f.groups
 }
 
 // seedConversation stores a conversation owned by alice without touching the
@@ -233,6 +371,14 @@ func (f *convFixture) seedConversation(t *testing.T, id, spaceURI, inviteCode, t
 	t.Helper()
 	if err := f.db.CreateATPConversation(id, spaceURI, convAliceDID, convAliceHandle, title, inviteCode); err != nil {
 		t.Fatalf("seed conversation: %v", err)
+	}
+}
+
+// seedGroupConversation stores a group-backed conversation owned by alice.
+func (f *convFixture) seedGroupConversation(t *testing.T, id, spaceURI, inviteCode, title string) {
+	t.Helper()
+	if err := f.db.CreateATPConversationInGroup(id, spaceURI, convGroupDID, convAliceDID, convAliceHandle, title, inviteCode); err != nil {
+		t.Fatalf("seed group conversation: %v", err)
 	}
 }
 
@@ -944,5 +1090,486 @@ func seedConvVideo(t *testing.T, db *storage.DB, convID, id, authorDID string, c
 		id, convID, authorDID, id, createdAt.Format(time.RFC3339Nano),
 	); err != nil {
 		t.Fatalf("seed video: %v", err)
+	}
+}
+
+func TestConvCreateConversationPersonalWhenNoGroups(t *testing.T) {
+	f := newConvFixture(t)
+	f.spaces.nextSpaceURI = "at://did:plc:alice/space/app.waffle.conversation/personal"
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice,
+		`{"title":"Personal"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+
+	id, _ := decodeBody[map[string]any](t, rec)["id"].(string)
+	conv, err := f.db.GetATPConversation(id)
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.GroupDID != "" {
+		t.Fatalf("group_did = %q, want empty for a personal conversation", conv.GroupDID)
+	}
+	if conv.SpaceURI != f.spaces.nextSpaceURI {
+		t.Fatalf("space_uri = %q, want %q", conv.SpaceURI, f.spaces.nextSpaceURI)
+	}
+	if f.groups.describeCalls != 0 || len(f.groups.createdGroups) != 0 || len(f.groups.createdSpaces) != 0 {
+		t.Fatalf("group host was used for a personal conversation: %+v", f.groups)
+	}
+}
+
+func TestConvCreateConversationGroupBacked(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice,
+		`{"title":"  Group Waffle  "}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+
+	got := decodeBody[map[string]any](t, rec)
+	if got["role"] != "owner" || got["owner_did"] != convAliceDID || got["title"] != "Group Waffle" {
+		t.Fatalf("body = %v", got)
+	}
+	if got["space_uri"] != convGroupSpaceURI {
+		t.Fatalf("space_uri = %v, want %s", got["space_uri"], convGroupSpaceURI)
+	}
+
+	id, _ := got["id"].(string)
+	conv, err := f.db.GetATPConversation(id)
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.GroupDID != convGroupDID {
+		t.Fatalf("group_did = %q, want %q", conv.GroupDID, convGroupDID)
+	}
+	if conv.SpaceURI != convGroupSpaceURI || conv.Title != "Group Waffle" || conv.OwnerDID != convAliceDID {
+		t.Fatalf("stored conversation = %+v", conv)
+	}
+	if role, isMember, err := f.db.ATPMemberRole(id, convAliceDID); err != nil || !isMember || role != "owner" {
+		t.Fatalf("owner membership = %q %v %v", role, isMember, err)
+	}
+
+	if len(f.groups.createdGroups) != 1 || len(f.groups.createdSpaces) != 1 {
+		t.Fatalf("group calls = %+v", f.groups)
+	}
+	if handle := f.groups.handles[0]; !regexp.MustCompile(`^wf[a-z2-7]{10}\.groups\.test$`).MatchString(handle) {
+		t.Fatalf("group handle = %q, want wf + 10 base32 chars + domain", handle)
+	}
+	if f.groups.displayNames[0] != "Group Waffle" {
+		t.Fatalf("group display name = %q", f.groups.displayNames[0])
+	}
+	if f.groups.createdSpaces[0] != convGroupDID+"|"+SpaceType {
+		t.Fatalf("created space = %q, want the group did and the waffle space type", f.groups.createdSpaces[0])
+	}
+	if len(f.spaces.createdSpaces) != 0 {
+		t.Fatalf("personal spaces = %v, want none for a group-backed conversation", f.spaces.createdSpaces)
+	}
+}
+
+func TestConvCreateGroupSpace401DoesNotReplayCreateGroup(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.groups.createSpaceErr = &spaces.XRPCError{Status: http.StatusUnauthorized, Name: "AuthRequired"}
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	// A bare upstream 401 is not ErrReauthRequired, so writeUpstreamErr reports 502.
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d (%s), want 502", rec.Code, rec.Body.String())
+	}
+	// withAccount retries CreateSpace once after a refresh, but CreateGroup must
+	// never be replayed: that would mint a duplicate orphaned group.
+	if f.groups.createSpaceAttempts != 2 {
+		t.Fatalf("create space attempts = %d, want 2", f.groups.createSpaceAttempts)
+	}
+	if len(f.groups.createdGroups) != 1 {
+		t.Fatalf("created groups = %d, want exactly 1", len(f.groups.createdGroups))
+	}
+	if got := f.conversationCount(t); got != 0 {
+		t.Fatalf("conversations = %d, want 0", got)
+	}
+	if len(f.groups.deletedSpaces) != 0 {
+		t.Fatalf("deleted spaces = %v, want none", f.groups.deletedSpaces)
+	}
+}
+
+func TestConvCreateGroupSpaceFailure(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.groups.createSpaceErr = errors.New("host exploded")
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d (%s), want 502", rec.Code, rec.Body.String())
+	}
+	if got := f.conversationCount(t); got != 0 {
+		t.Fatalf("conversations = %d, want 0", got)
+	}
+	if len(f.groups.deletedSpaces) != 0 {
+		t.Fatalf("deleted spaces = %v, want none", f.groups.deletedSpaces)
+	}
+}
+
+func TestConvCreateGroupDescribeHostFailure(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.groups.describeErr = spaces.ErrForbidden
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if len(f.groups.createdGroups) != 0 {
+		t.Fatalf("created groups = %v, want none", f.groups.createdGroups)
+	}
+}
+
+func TestConvCreateGroupDBFailureDeletesSpace(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedConversation(t, "existing", convGroupSpaceURI, "code-existing", "Existing")
+	f.groups.nextSpaceURI = convGroupSpaceURI // force the UNIQUE space_uri failure
+
+	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
+	}
+	want := []string{convGroupDID + "|" + convGroupSpaceURI}
+	if len(f.groups.deletedSpaces) != 1 || f.groups.deletedSpaces[0] != want[0] {
+		t.Fatalf("deleted spaces = %v, want %v", f.groups.deletedSpaces, want)
+	}
+	if got := f.conversationCount(t); got != 1 {
+		t.Fatalf("conversations = %d, want only the existing one", got)
+	}
+}
+
+func TestJoinGroupConversationRequestAndAdmit(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	got := decodeBody[map[string]any](t, rec)
+	if got["id"] != "c1" || got["role"] != "member" || got["owner_did"] != convAliceDID {
+		t.Fatalf("body = %v", got)
+	}
+	if want := convGroupDID + "|" + convBobDID; len(f.groups.requestJoins) != 1 || f.groups.requestJoins[0] != want {
+		t.Fatalf("request joins = %v, want %v", f.groups.requestJoins, want)
+	}
+	if want := convGroupDID + "|" + convBobDID; len(f.groups.admitted) != 1 || f.groups.admitted[0] != want {
+		t.Fatalf("admitted = %v, want %v", f.groups.admitted, want)
+	}
+	if len(f.spaces.putCalls) != 0 {
+		t.Fatalf("personal put calls = %v, want none", f.spaces.putCalls)
+	}
+	if role, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember || role != "member" {
+		t.Fatalf("membership = %q %v %v", role, isMember, err)
+	}
+}
+
+func TestJoinGroupAlreadyPendingAdmits(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.groups.requestJoinErr = &spaces.XRPCError{Status: http.StatusConflict, Name: "AlreadyPending"}
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if len(f.groups.admitted) != 1 {
+		t.Fatalf("admitted = %v, want the owner to admit the pending viewer", f.groups.admitted)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember {
+		t.Fatalf("membership = %v, %v; want member", isMember, err)
+	}
+}
+
+func TestJoinGroupAlreadyMemberReconcilesWithoutAdmitOrEject(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.groups.requestJoinErr = &spaces.XRPCError{Status: http.StatusConflict, Name: "AlreadyMember"}
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if len(f.groups.admitted) != 0 {
+		t.Fatalf("admitted = %v, want none for an existing group member", f.groups.admitted)
+	}
+	if role, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember || role != "member" {
+		t.Fatalf("membership = %q %v %v", role, isMember, err)
+	}
+}
+
+func TestJoinGroupLocalFailureEjectsOnlyWhenAdmitted(t *testing.T) {
+	t.Run("admitted", func(t *testing.T) {
+		f := newConvFixture(t)
+		f.enableGroups()
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		// Closing the database after the admit makes the local member write fail,
+		// which must trigger the compensating EjectMember.
+		f.groups.onAdmit = func() { f.db.Close() }
+
+		rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+			`{"invite_code":"code-one"}`)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
+		}
+		if want := convGroupDID + "|" + convBobDID; len(f.groups.ejected) != 1 || f.groups.ejected[0] != want {
+			t.Fatalf("ejected = %v, want %v", f.groups.ejected, want)
+		}
+	})
+
+	t.Run("already member", func(t *testing.T) {
+		f := newConvFixture(t)
+		f.enableGroups()
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		f.groups.requestJoinErr = &spaces.XRPCError{Status: http.StatusConflict, Name: "AlreadyMember"}
+		f.groups.onRequestJoin = func() { f.db.Close() }
+
+		rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+			`{"invite_code":"code-one"}`)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
+		}
+		if len(f.groups.ejected) != 0 {
+			t.Fatalf("ejected = %v, want none: the member was already upstream", f.groups.ejected)
+		}
+	})
+}
+
+func TestJoinGroupOwnerReauth503(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.accounts.errs[convAliceDID] = ErrReauthRequired
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
+	}
+	if got := decodeBody[map[string]any](t, rec)["error"]; got != "owner_reauth_required" {
+		t.Fatalf("error = %v, want owner_reauth_required", got)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestJoinGroupViewerReauth401(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.accounts.errs[convBobDID] = ErrReauthRequired
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d (%s), want 401", rec.Code, rec.Body.String())
+	}
+	if len(f.groups.requestJoins) != 0 {
+		t.Fatalf("request joins = %v, want none", f.groups.requestJoins)
+	}
+}
+
+func TestJoinGroupUnavailableWhenNoGroupHost503(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
+	}
+	if got := decodeBody[map[string]any](t, rec)["error"]; got != "group_host_unavailable" {
+		t.Fatalf("error = %v, want group_host_unavailable", got)
+	}
+	if len(f.spaces.putCalls) != 0 {
+		t.Fatalf("personal put calls = %v, want none", f.spaces.putCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestJoinPersonalConversationWithGroupsEnabled(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+
+	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
+		`{"invite_code":"code-one"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.putCalls) != 1 || f.spaces.putCalls[0] != "at://space/1|"+convBobDID {
+		t.Fatalf("put calls = %v", f.spaces.putCalls)
+	}
+	if len(f.groups.requestJoins) != 0 || len(f.groups.admitted) != 0 {
+		t.Fatalf("group calls = %v %v, want none for a personal conversation", f.groups.requestJoins, f.groups.admitted)
+	}
+}
+
+func TestRemoveGroupMemberEjects(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	f.spaces.onRemoveMember = func() { t.Fatal("personal RemoveMember used for a group conversation") }
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+	if want := convGroupDID + "|" + convBobDID; len(f.groups.ejected) != 1 || f.groups.ejected[0] != want {
+		t.Fatalf("ejected = %v, want %v", f.groups.ejected, want)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestRemoveGroupMemberAlreadyGone(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+		gone     bool
+	}{
+		{"record not found", &spaces.XRPCError{Status: http.StatusNotFound, Name: "RecordNotFound"}, http.StatusNoContent, true},
+		{"generic 404", &spaces.XRPCError{Status: http.StatusNotFound}, http.StatusNotFound, false},
+		{"space not found", &spaces.XRPCError{Status: http.StatusNotFound, Name: "SpaceNotFound"}, http.StatusNotFound, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newConvFixture(t)
+			f.enableGroups()
+			f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+			if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+				t.Fatalf("add member: %v", err)
+			}
+			f.groups.ejectErr = tc.err
+
+			rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+				map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d (%s), want %d", rec.Code, rec.Body.String(), tc.wantCode)
+			}
+			_, isMember, err := f.db.ATPMemberRole("c1", convBobDID)
+			if err != nil {
+				t.Fatalf("ATPMemberRole: %v", err)
+			}
+			if tc.gone && isMember {
+				t.Fatal("membership kept after the member was already gone upstream")
+			}
+			if !tc.gone && !isMember {
+				t.Fatal("membership dropped after an upstream failure")
+			}
+		})
+	}
+}
+
+func TestRemoveGroupUnavailableWhenNoGroupHost503(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
+	}
+	if got := decodeBody[map[string]any](t, rec)["error"]; got != "group_host_unavailable" {
+		t.Fatalf("error = %v, want group_host_unavailable", got)
+	}
+	if len(f.spaces.removeCalls) != 0 {
+		t.Fatalf("personal remove calls = %v, want none", f.spaces.removeCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember {
+		t.Fatalf("membership = %v, %v; want intact", isMember, err)
+	}
+}
+
+func TestSelfLeaveGroupUsesLeaveGroup(t *testing.T) {
+	t.Run("stale owner session", func(t *testing.T) {
+		f := newConvFixture(t)
+		f.enableGroups()
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+			t.Fatalf("add member: %v", err)
+		}
+		// A member's own leave must not need the owner's credentials.
+		f.accounts.errs[convAliceDID] = ErrReauthRequired
+
+		rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+			map[string]string{"id": "c1", "username": convBobDID}, convBob, "")
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+		}
+		if want := convGroupDID + "|" + convBobDID; len(f.groups.left) != 1 || f.groups.left[0] != want {
+			t.Fatalf("left = %v, want %v", f.groups.left, want)
+		}
+		if len(f.groups.ejected) != 0 {
+			t.Fatalf("ejected = %v, want none for a self-leave", f.groups.ejected)
+		}
+		if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+			t.Fatalf("membership = %v, %v; want none", isMember, err)
+		}
+	})
+
+	t.Run("already gone upstream", func(t *testing.T) {
+		f := newConvFixture(t)
+		f.enableGroups()
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+			t.Fatalf("add member: %v", err)
+		}
+		f.groups.leaveErr = &spaces.XRPCError{Status: http.StatusNotFound, Name: "NotAMember"}
+
+		rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+			map[string]string{"id": "c1", "username": convBobDID}, convBob, "")
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+		}
+		if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+			t.Fatalf("membership = %v, %v; want none", isMember, err)
+		}
+	})
+}
+
+func TestRemovePersonalMemberWithGroupsEnabled(t *testing.T) {
+	f := newConvFixture(t)
+	f.enableGroups()
+	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+	if len(f.spaces.removeCalls) != 1 || f.spaces.removeCalls[0] != "at://space/1|"+convBobDID {
+		t.Fatalf("remove calls = %v", f.spaces.removeCalls)
+	}
+	if len(f.groups.ejected) != 0 || len(f.groups.left) != 0 {
+		t.Fatalf("group calls = %v %v, want none for a personal conversation", f.groups.ejected, f.groups.left)
 	}
 }

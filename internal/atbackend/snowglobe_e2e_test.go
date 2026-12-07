@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"waffle-app/internal/atproto/groups"
 	"waffle-app/internal/atproto/httpsig"
 	"waffle-app/internal/atproto/identity"
 	"waffle-app/internal/atproto/oauth"
@@ -87,6 +88,100 @@ func doJSON(t *testing.T, c *http.Client, method, endpoint string, body any) (*h
 	return resp, data
 }
 
+// e2eServerOptions carries the live environment one E2E server is built for.
+type e2eServerOptions struct {
+	proxyURL  string
+	caFile    string
+	plcURL    string
+	secretKey []byte
+	cacheDir  string
+	tmpDir    string
+	// groupHost, when set, makes conversations group-backed through it.
+	groupHost string
+}
+
+// buildE2EServer wires a real auth, space and (optionally) group client against
+// one database and serves the full API on an httptest server.
+func buildE2EServer(t *testing.T, d *storage.DB, opts e2eServerOptions) (*httptest.Server, *Server, *spaces.Client) {
+	t.Helper()
+
+	httpClient, err := transport.NewClient(transport.Options{ProxyURL: opts.proxyURL, CAFile: opts.caFile})
+	if err != nil {
+		t.Fatalf("transport.NewClient: %v", err)
+	}
+	resolver, err := identity.NewResolver(httpClient, opts.plcURL)
+	if err != nil {
+		t.Fatalf("identity.NewResolver: %v", err)
+	}
+	sp := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
+	blobs, err := blobcache.New(opts.cacheDir, 100<<20, 100<<20)
+	if err != nil {
+		t.Fatalf("blobcache.New: %v", err)
+	}
+	cfg := config.Config{
+		Backend:           config.BackendATProto,
+		ATProtoDevLogin:   true,
+		SecretKey:         opts.secretKey,
+		DefaultPDS:        e2ePDSA,
+		ATProtoOAuthScope: oauth.ScopeDefault,
+		Addr:              "127.0.0.1:8080",
+	}
+	wiring, err := BuildAuthWiring(d, cfg, httpClient, resolver.PDSEndpoint, sp)
+	if err != nil {
+		t.Fatalf("BuildAuthWiring: %v", err)
+	}
+	oauthCfg := oauth.ClientConfig{
+		LoopbackAddr: cfg.Addr,
+		Scope:        cfg.ATProtoOAuthScope,
+		ClientName:   "Wednesday Waffle",
+	}
+	oauthClient := &oauth.Client{
+		HTTP:       httpClient,
+		ResolveDID: resolver.PDSEndpoint,
+		Config:     oauthCfg,
+	}
+	if clientID, err := OAuthClientID(oauthCfg); err == nil {
+		wiring.Accounts.SetOAuth(oauthClient, clientID)
+	}
+	q := videos.NewQueue(1, 8, d)
+	srv := &Server{
+		DB:           d,
+		Cookie:       auth.CookieConfig{Secure: false, MaxAge: 3600},
+		Accounts:     wiring.Accounts,
+		LoginSvc:     wiring.Accounts,
+		OAuthStore:   wiring.Accounts,
+		Sealer:       wiring.Sealer,
+		Creds:        wiring.Creds,
+		OAuth:        oauthClient,
+		OAuthConfig:  oauthCfg,
+		OAuthLogin:   true,
+		Spaces:       sp,
+		Blobs:        blobs,
+		Queue:        q,
+		TmpDir:       opts.tmpDir,
+		BlobMaxBytes: 100 << 20,
+		DefaultPDS:   e2ePDSA,
+		DevLogin:     true,
+	}
+	if opts.groupHost != "" {
+		srv.Groups = &groups.Client{HTTP: httpClient, Spaces: sp, Host: opts.groupHost}
+	}
+	q.RunJob = func(job videos.TranscodeJob) {
+		if err := srv.RunUploadJob(job.VideoID, job.InputPath, job.OutputPath, ""); err != nil {
+			t.Logf("RunUploadJob(%s) error: %v", job.VideoID, err)
+		}
+	}
+	if err := srv.RecoverJobs(); err != nil {
+		t.Fatalf("RecoverJobs: %v", err)
+	}
+	q.Start()
+
+	mux := http.NewServeMux()
+	Register(mux, srv)
+	ts := httptest.NewServer(mux)
+	return ts, srv, sp
+}
+
 func TestSnowglobeE2E(t *testing.T) {
 	proxyURL := strings.TrimSpace(os.Getenv("WAFFLE_SNOWGLOBE_PROXY"))
 	if proxyURL == "" {
@@ -130,78 +225,14 @@ func TestSnowglobeE2E(t *testing.T) {
 	defer db.Close()
 
 	buildServer := func(d *storage.DB) (*httptest.Server, *Server, *spaces.Client) {
-		httpClient, err := transport.NewClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile})
-		if err != nil {
-			t.Fatalf("transport.NewClient: %v", err)
-		}
-		resolver, err := identity.NewResolver(httpClient, plcURL)
-		if err != nil {
-			t.Fatalf("identity.NewResolver: %v", err)
-		}
-		sp := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
-		blobs, err := blobcache.New(cacheDir, 100<<20, 100<<20)
-		if err != nil {
-			t.Fatalf("blobcache.New: %v", err)
-		}
-		cfg := config.Config{
-			Backend:           config.BackendATProto,
-			ATProtoDevLogin:   true,
-			SecretKey:         secretKey,
-			DefaultPDS:        e2ePDSA,
-			ATProtoOAuthScope: oauth.ScopeDefault,
-			Addr:              "127.0.0.1:8080",
-		}
-		wiring, err := BuildAuthWiring(d, cfg, httpClient, resolver.PDSEndpoint, sp)
-		if err != nil {
-			t.Fatalf("BuildAuthWiring: %v", err)
-		}
-		oauthCfg := oauth.ClientConfig{
-			LoopbackAddr: cfg.Addr,
-			Scope:        cfg.ATProtoOAuthScope,
-			ClientName:   "Wednesday Waffle",
-		}
-		oauthClient := &oauth.Client{
-			HTTP:       httpClient,
-			ResolveDID: resolver.PDSEndpoint,
-			Config:     oauthCfg,
-		}
-		if clientID, err := OAuthClientID(oauthCfg); err == nil {
-			wiring.Accounts.SetOAuth(oauthClient, clientID)
-		}
-		q := videos.NewQueue(1, 8, d)
-		srv := &Server{
-			DB:           d,
-			Cookie:       auth.CookieConfig{Secure: false, MaxAge: 3600},
-			Accounts:     wiring.Accounts,
-			LoginSvc:     wiring.Accounts,
-			OAuthStore:   wiring.Accounts,
-			Sealer:       wiring.Sealer,
-			Creds:        wiring.Creds,
-			OAuth:        oauthClient,
-			OAuthConfig:  oauthCfg,
-			OAuthLogin:   true,
-			Spaces:       sp,
-			Blobs:        blobs,
-			Queue:        q,
-			TmpDir:       tmpDir,
-			BlobMaxBytes: 100 << 20,
-			DefaultPDS:   e2ePDSA,
-			DevLogin:     true,
-		}
-		q.RunJob = func(job videos.TranscodeJob) {
-			if err := srv.RunUploadJob(job.VideoID, job.InputPath, job.OutputPath, ""); err != nil {
-				t.Logf("RunUploadJob(%s) error: %v", job.VideoID, err)
-			}
-		}
-		if err := srv.RecoverJobs(); err != nil {
-			t.Fatalf("RecoverJobs: %v", err)
-		}
-		q.Start()
-
-		mux := http.NewServeMux()
-		Register(mux, srv)
-		ts := httptest.NewServer(mux)
-		return ts, srv, sp
+		return buildE2EServer(t, d, e2eServerOptions{
+			proxyURL:  proxyURL,
+			caFile:    caFile,
+			plcURL:    plcURL,
+			secretKey: secretKey,
+			cacheDir:  cacheDir,
+			tmpDir:    tmpDir,
+		})
 	}
 
 	ts, srv, sp := buildServer(db)
