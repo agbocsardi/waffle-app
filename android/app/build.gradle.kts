@@ -5,7 +5,9 @@ plugins {
 
 android {
     namespace = "app.waffle.android"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "app.waffle.android"

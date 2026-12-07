@@ -26,7 +26,7 @@ version is tagged `web-prototype` in git.
 ## Prerequisites
 
 - Go 1.25+ for `core/`
-- JDK 17+ and the Android SDK (platform 36) for `android/`
+- JDK 17+ and the Android SDK (platform 37.2) for `android/`
 - Xcode 26+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for `ios/`
 - FFmpeg for `fixtures/videos/generate.sh`
 
