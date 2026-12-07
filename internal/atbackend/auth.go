@@ -190,9 +190,9 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 	}{DID: did, Handle: handle})
 }
 
-// Me reports the signed-in viewer and their conversations. It returns the same
-// conversation shape as GET /api/conversations, because the app renders the
-// home screen from this response on boot.
+// Me reports the signed-in viewer, their conversations and pending invites. It
+// returns the same shapes as GET /api/conversations and GET /api/invites,
+// because the app renders the home screen from this response on boot.
 func (s *Server) Me(w http.ResponseWriter, r *http.Request) {
 	viewer, ok := s.requireViewer(w, r)
 	if !ok {
@@ -206,16 +206,23 @@ func (s *Server) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pending, err := s.DB.ListATPInvitesForDID(viewer.DID)
+	if err != nil {
+		slog.Error("atproto: list invites for me", "error", err, "did", viewer.DID)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+
 	writeJSON(w, http.StatusOK, struct {
 		DID           string                 `json:"did"`
 		Handle        string                 `json:"handle"`
-		Username      string                 `json:"username"`
 		Conversations []conversationResponse `json:"conversations"`
+		Invites       []inviteResponse       `json:"invites"`
 	}{
 		DID:           viewer.DID,
 		Handle:        viewer.Handle,
-		Username:      viewer.Handle,
 		Conversations: toConversationResponses(summaries),
+		Invites:       toInviteResponses(pending),
 	})
 }
 

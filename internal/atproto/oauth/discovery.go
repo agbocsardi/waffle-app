@@ -276,6 +276,21 @@ func (c *Client) targetFromHandle(ctx context.Context, raw string) (Target, erro
 	return target, nil
 }
 
+// ResolveHandle validates and lowercases a handle and resolves it to its DID
+// through the handle's own records. It returns the normalised handle with the
+// DID; malformed input fails with ErrInvalidInput.
+func (c *Client) ResolveHandle(ctx context.Context, raw string) (did, handle string, err error) {
+	handle, err = normaliseHandle(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+	if err != nil {
+		return "", "", err
+	}
+	did, err = c.resolveHandleDID(ctx, handle)
+	if err != nil {
+		return "", "", err
+	}
+	return did, handle, nil
+}
+
 // resolveHandleDID resolves a handle to a DID.
 func (c *Client) resolveHandleDID(ctx context.Context, handle string) (string, error) {
 	if c.handleToDID != nil {

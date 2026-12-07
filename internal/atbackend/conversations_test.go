@@ -17,7 +17,6 @@ import (
 	"waffle-app/internal/atproto/groups"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/storage"
-	"waffle-app/internal/videos"
 )
 
 // convAccounts is a fake AccountSource keyed by DID.
@@ -367,19 +366,34 @@ func (f *convFixture) enableGroups() {
 
 // seedConversation stores a conversation owned by alice without touching the
 // fake space client.
-func (f *convFixture) seedConversation(t *testing.T, id, spaceURI, inviteCode, title string) {
+func (f *convFixture) seedConversation(t *testing.T, id, spaceURI, title string) {
 	t.Helper()
-	if err := f.db.CreateATPConversation(id, spaceURI, convAliceDID, convAliceHandle, title, inviteCode); err != nil {
+	if err := f.db.CreateATPConversation(id, spaceURI, convAliceDID, convAliceHandle, title); err != nil {
 		t.Fatalf("seed conversation: %v", err)
 	}
 }
 
 // seedGroupConversation stores a group-backed conversation owned by alice.
-func (f *convFixture) seedGroupConversation(t *testing.T, id, spaceURI, inviteCode, title string) {
+func (f *convFixture) seedGroupConversation(t *testing.T, id, spaceURI, title string) {
 	t.Helper()
-	if err := f.db.CreateATPConversationInGroup(id, spaceURI, convGroupDID, convAliceDID, convAliceHandle, title, inviteCode); err != nil {
+	if err := f.db.CreateATPConversationInGroup(id, spaceURI, convGroupDID, convAliceDID, convAliceHandle, title); err != nil {
 		t.Fatalf("seed group conversation: %v", err)
 	}
+}
+
+// invite records a pending invitation from alice, bypassing handle lookup.
+func (f *convFixture) invite(t *testing.T, convID string, v Viewer) {
+	t.Helper()
+	if err := f.db.CreateATPInvite(convID, v.DID, v.Handle, convAliceDID); err != nil {
+		t.Fatalf("seed invite: %v", err)
+	}
+}
+
+// accept runs the accept handler for convID as v.
+func (f *convFixture) accept(t *testing.T, convID string, v Viewer) *httptest.ResponseRecorder {
+	t.Helper()
+	return call(t, f.srv.acceptInvite, http.MethodPost, "/api/invites/"+convID+"/accept",
+		map[string]string{"id": convID}, v, "")
 }
 
 // call runs a handler core with a path parameter and JSON body.
@@ -426,16 +440,15 @@ func TestConvCreateConversation(t *testing.T) {
 		t.Fatalf("space_uri = %v, want %s", got["space_uri"], f.spaces.nextSpaceURI)
 	}
 	id, _ := got["id"].(string)
-	code, _ := got["invite_code"].(string)
-	if id == "" || code == "" {
-		t.Fatalf("missing id or invite_code: %v", got)
+	if id == "" || got["kind"] != "group" {
+		t.Fatalf("missing id or kind: %v", got)
 	}
 
 	conv, err := f.db.GetATPConversation(id)
 	if err != nil {
 		t.Fatalf("GetATPConversation: %v", err)
 	}
-	if conv.Title != "Friends" || conv.InviteCode != code || conv.OwnerDID != convAliceDID {
+	if conv.Title != "Friends" || conv.Kind != "group" || conv.OwnerDID != convAliceDID {
 		t.Fatalf("stored conversation = %+v", conv)
 	}
 	role, isMember, err := f.db.ATPMemberRole(id, convAliceDID)
@@ -499,7 +512,7 @@ func TestConvCreateConversationReauthSignsOut(t *testing.T) {
 
 func TestConvCreateConversationCleansUpSpaceOnDBFailure(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "existing", "at://space/existing", "code-existing", "Existing")
+	f.seedConversation(t, "existing", "at://space/existing", "Existing")
 	f.spaces.nextSpaceURI = "at://space/existing" // force the UNIQUE space_uri failure
 
 	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
@@ -529,7 +542,7 @@ func TestConvListConversationsEmptyArray(t *testing.T) {
 
 func TestConvListConversationsNewCount(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -544,7 +557,7 @@ func TestConvListConversationsNewCount(t *testing.T) {
 		t.Fatalf("conversations = %v", got)
 	}
 	c := got[0]
-	if c["id"] != "c1" || c["title"] != "Friends" || c["invite_code"] != "code-one" ||
+	if c["id"] != "c1" || c["title"] != "Friends" || c["kind"] != "group" ||
 		c["role"] != "owner" || c["owner_did"] != convAliceDID {
 		t.Fatalf("conversation = %v", c)
 	}
@@ -556,12 +569,12 @@ func TestConvListConversationsNewCount(t *testing.T) {
 	}
 }
 
-func TestJoinConversation(t *testing.T) {
+func TestAcceptInvite(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
+	f.invite(t, "c1", convBob)
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"  code-one  "}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
@@ -578,122 +591,13 @@ func TestJoinConversation(t *testing.T) {
 	}
 }
 
-func TestJoinConversationIdempotent(t *testing.T) {
+func TestAcceptConversationOwnerReauth(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
-
-	for i := 0; i < 2; i++ {
-		rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-			`{"invite_code":"code-one"}`)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("join %d status = %d (%s), want 200", i, rec.Code, rec.Body.String())
-		}
-		if role := decodeBody[map[string]any](t, rec)["role"]; role != "member" {
-			t.Fatalf("join %d role = %v", i, role)
-		}
-	}
-	if len(f.spaces.putCalls) != 1 {
-		t.Fatalf("put calls = %v, want exactly one", f.spaces.putCalls)
-	}
-}
-
-func TestJoinConversationOwnerStaysOwner(t *testing.T) {
-	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
-
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convAlice,
-		`{"invite_code":"code-one"}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
-	}
-	if role := decodeBody[map[string]any](t, rec)["role"]; role != "owner" {
-		t.Fatalf("role = %v, want owner", role)
-	}
-	if len(f.spaces.putCalls) != 0 {
-		t.Fatalf("put calls = %v, want none", f.spaces.putCalls)
-	}
-}
-
-func TestJoinConversationUnknownInvite(t *testing.T) {
-	f := newConvFixture(t)
-
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"nope"}`)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d (%s), want 404", rec.Code, rec.Body.String())
-	}
-	if len(f.spaces.putCalls) != 0 {
-		t.Fatalf("put calls = %v, want none", f.spaces.putCalls)
-	}
-}
-
-func TestJoinConversationRequiresCode(t *testing.T) {
-	f := newConvFixture(t)
-
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"   "}`)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d (%s), want 400", rec.Code, rec.Body.String())
-	}
-}
-
-func TestJoinConversationRateLimited(t *testing.T) {
-	f := newConvFixture(t)
-	f.srv.InviteLimiter = videos.NewRateLimiter(1, time.Minute)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
-
-	first := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob, `{"invite_code":"nope"}`)
-	if first.Code != http.StatusNotFound {
-		t.Fatalf("first status = %d, want 404", first.Code)
-	}
-	second := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob, `{"invite_code":"code-one"}`)
-	if second.Code != http.StatusTooManyRequests {
-		t.Fatalf("second status = %d (%s), want 429", second.Code, second.Body.String())
-	}
-}
-
-func TestJoinConversationRotatedInviteRaces(t *testing.T) {
-	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
-
-	// Hold the conversation lock so the join resolves the code, then waits.
-	unlock := f.srv.lockConversation("c1")
-
-	type result struct {
-		rec *httptest.ResponseRecorder
-	}
-	done := make(chan result, 1)
-	go func() {
-		done <- result{call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil,
-			convBob, `{"invite_code":"code-one"}`)}
-	}()
-
-	// Give the join goroutine time to look up the invite and block on the lock.
-	time.Sleep(100 * time.Millisecond)
-	if err := f.db.RotateATPInviteCode("c1", "code-rotated"); err != nil {
-		t.Fatalf("rotate invite: %v", err)
-	}
-	unlock()
-
-	got := <-done
-	if got.rec.Code != http.StatusNotFound {
-		t.Fatalf("status = %d (%s), want 404 for a rotated-away code", got.rec.Code, got.rec.Body.String())
-	}
-	if len(f.spaces.putCalls) != 0 {
-		t.Fatalf("put calls = %v, want none", f.spaces.putCalls)
-	}
-	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
-		t.Fatalf("membership = %v, %v; want none", isMember, err)
-	}
-}
-
-func TestJoinConversationOwnerReauth(t *testing.T) {
-	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
+	f.invite(t, "c1", convBob)
 	f.accounts.errs[convAliceDID] = ErrReauthRequired
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
 	}
@@ -702,15 +606,15 @@ func TestJoinConversationOwnerReauth(t *testing.T) {
 	}
 }
 
-func TestJoinConversationLocalFailureRevokesRemotely(t *testing.T) {
+func TestAcceptConversationLocalFailureRevokesRemotely(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
+	f.invite(t, "c1", convBob)
 	// Closing the database after the remote grant makes the local member write
 	// fail, which must trigger the compensating RemoveMember.
 	f.spaces.onPutMember = func() { f.db.Close() }
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
 	}
@@ -721,7 +625,7 @@ func TestJoinConversationLocalFailureRevokesRemotely(t *testing.T) {
 
 func TestMembers(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -749,7 +653,7 @@ func TestMembers(t *testing.T) {
 
 func TestMembersRejectsNonMember(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	rec := call(t, f.srv.conversationMembers, http.MethodGet, "/api/conversations/c1/members",
 		map[string]string{"id": "c1"}, convMallory, "")
@@ -760,7 +664,7 @@ func TestMembersRejectsNonMember(t *testing.T) {
 
 func TestMarkSeen(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -798,7 +702,7 @@ func TestMarkSeen(t *testing.T) {
 
 func TestMarkSeenRejectsNonMember(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	rec := call(t, f.srv.markSeen, http.MethodPost, "/api/conversations/c1/seen",
 		map[string]string{"id": "c1"}, convMallory, "")
@@ -807,55 +711,9 @@ func TestMarkSeenRejectsNonMember(t *testing.T) {
 	}
 }
 
-func TestRotateInvite(t *testing.T) {
-	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
-
-	rec := call(t, f.srv.rotateInvite, http.MethodPost, "/api/conversations/c1/rotate-invite",
-		map[string]string{"id": "c1"}, convAlice, "")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
-	}
-	code, _ := decodeBody[map[string]any](t, rec)["invite_code"].(string)
-	if code == "" || code == "code-one" {
-		t.Fatalf("new code = %q", code)
-	}
-	conv, err := f.db.GetATPConversation("c1")
-	if err != nil {
-		t.Fatalf("GetATPConversation: %v", err)
-	}
-	if conv.InviteCode != code {
-		t.Fatalf("stored code = %q, want %q", conv.InviteCode, code)
-	}
-	if _, err := f.db.GetATPConversationByInvite("code-one"); err == nil {
-		t.Fatal("old invite code still resolves")
-	}
-}
-
-func TestRotateInviteOwnerOnly(t *testing.T) {
-	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
-	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
-		t.Fatalf("add member: %v", err)
-	}
-
-	rec := call(t, f.srv.rotateInvite, http.MethodPost, "/api/conversations/c1/rotate-invite",
-		map[string]string{"id": "c1"}, convBob, "")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
-	}
-	conv, err := f.db.GetATPConversation("c1")
-	if err != nil {
-		t.Fatalf("GetATPConversation: %v", err)
-	}
-	if conv.InviteCode != "code-one" {
-		t.Fatalf("invite code changed to %q", conv.InviteCode)
-	}
-}
-
 func TestRenameConversation(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	rec := call(t, f.srv.renameConversation, http.MethodPost, "/api/conversations/c1/rename",
 		map[string]string{"id": "c1"}, convAlice, `{"title":"  Old Friends  "}`)
@@ -876,7 +734,7 @@ func TestRenameConversation(t *testing.T) {
 
 func TestRenameConversationOwnerOnly(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -897,7 +755,7 @@ func TestRenameConversationOwnerOnly(t *testing.T) {
 
 func TestRenameConversationRejectsBadTitles(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	for _, body := range []string{`{"title":"   "}`, `{"title":"` + strings.Repeat("x", maxConversationTitle+1) + `"}`} {
 		rec := call(t, f.srv.renameConversation, http.MethodPost, "/api/conversations/c1/rename",
@@ -910,7 +768,7 @@ func TestRenameConversationRejectsBadTitles(t *testing.T) {
 
 func TestRemoveMemberOwnerRemovesMember(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -939,7 +797,7 @@ func TestRemoveMemberOwnerRemovesMember(t *testing.T) {
 
 func TestRemoveMemberSelf(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -959,7 +817,7 @@ func TestRemoveMemberSelf(t *testing.T) {
 
 func TestRemoveMemberCannotRemoveOther(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	for _, member := range []struct{ did, handle string }{{convBobDID, convBobHandle}, {convMalloryDID, "mallory.test"}} {
 		if err := f.db.AddATPMember("c1", member.did, member.handle, "member"); err != nil {
 			t.Fatalf("add member: %v", err)
@@ -981,7 +839,7 @@ func TestRemoveMemberCannotRemoveOther(t *testing.T) {
 
 func TestRemoveMemberOwnerCannotLeave(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convAliceDID,
 		map[string]string{"id": "c1", "username": convAliceDID}, convAlice, "")
@@ -998,7 +856,7 @@ func TestRemoveMemberOwnerCannotLeave(t *testing.T) {
 
 func TestRemoveMemberUnknownTarget(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
 		map[string]string{"id": "c1", "username": convBobDID}, convAlice, "")
@@ -1012,7 +870,7 @@ func TestRemoveMemberUnknownTarget(t *testing.T) {
 
 func TestRemoveMemberRejectsNonMember(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 
 	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convAliceDID,
 		map[string]string{"id": "c1", "username": convAliceDID}, convMallory, "")
@@ -1023,7 +881,7 @@ func TestRemoveMemberRejectsNonMember(t *testing.T) {
 
 func TestRemoveMemberRemoteFailureKeepsLocal(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -1041,7 +899,7 @@ func TestRemoveMemberRemoteFailureKeepsLocal(t *testing.T) {
 
 func TestRemoveMemberOwnerReauth(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -1229,7 +1087,7 @@ func TestConvCreateGroupDescribeHostFailure(t *testing.T) {
 func TestConvCreateGroupDBFailureDeletesSpace(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedConversation(t, "existing", convGroupSpaceURI, "code-existing", "Existing")
+	f.seedConversation(t, "existing", convGroupSpaceURI, "Existing")
 	f.groups.nextSpaceURI = convGroupSpaceURI // force the UNIQUE space_uri failure
 
 	rec := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convAlice, `{}`)
@@ -1245,13 +1103,13 @@ func TestConvCreateGroupDBFailureDeletesSpace(t *testing.T) {
 	}
 }
 
-func TestJoinGroupConversationRequestAndAdmit(t *testing.T) {
+func TestAcceptGroupConversationRequestAndAdmit(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+	f.invite(t, "c1", convBob)
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
@@ -1273,14 +1131,14 @@ func TestJoinGroupConversationRequestAndAdmit(t *testing.T) {
 	}
 }
 
-func TestJoinGroupAlreadyPendingAdmits(t *testing.T) {
+func TestAcceptGroupAlreadyPendingAdmits(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+	f.invite(t, "c1", convBob)
 	f.groups.requestJoinErr = &spaces.XRPCError{Status: http.StatusConflict, Name: "AlreadyPending"}
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
@@ -1292,14 +1150,14 @@ func TestJoinGroupAlreadyPendingAdmits(t *testing.T) {
 	}
 }
 
-func TestJoinGroupAlreadyMemberReconcilesWithoutAdmitOrEject(t *testing.T) {
+func TestAcceptGroupAlreadyMemberReconcilesWithoutAdmitOrEject(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+	f.invite(t, "c1", convBob)
 	f.groups.requestJoinErr = &spaces.XRPCError{Status: http.StatusConflict, Name: "AlreadyMember"}
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
@@ -1311,17 +1169,18 @@ func TestJoinGroupAlreadyMemberReconcilesWithoutAdmitOrEject(t *testing.T) {
 	}
 }
 
-func TestJoinGroupLocalFailureEjectsOnlyWhenAdmitted(t *testing.T) {
+func TestAcceptGroupLocalFailureEjectsOnlyWhenAdmitted(t *testing.T) {
 	t.Run("admitted", func(t *testing.T) {
 		f := newConvFixture(t)
 		f.enableGroups()
-		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+		f.invite(t, "c1", convBob)
+		f.invite(t, "c1", convBob)
 		// Closing the database after the admit makes the local member write fail,
 		// which must trigger the compensating EjectMember.
 		f.groups.onAdmit = func() { f.db.Close() }
 
-		rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-			`{"invite_code":"code-one"}`)
+		rec := f.accept(t, "c1", convBob)
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
 		}
@@ -1333,12 +1192,12 @@ func TestJoinGroupLocalFailureEjectsOnlyWhenAdmitted(t *testing.T) {
 	t.Run("already member", func(t *testing.T) {
 		f := newConvFixture(t)
 		f.enableGroups()
-		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+		f.invite(t, "c1", convBob)
 		f.groups.requestJoinErr = &spaces.XRPCError{Status: http.StatusConflict, Name: "AlreadyMember"}
 		f.groups.onRequestJoin = func() { f.db.Close() }
 
-		rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-			`{"invite_code":"code-one"}`)
+		rec := f.accept(t, "c1", convBob)
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
 		}
@@ -1348,14 +1207,14 @@ func TestJoinGroupLocalFailureEjectsOnlyWhenAdmitted(t *testing.T) {
 	})
 }
 
-func TestJoinGroupOwnerReauth503(t *testing.T) {
+func TestAcceptGroupOwnerReauth503(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+	f.invite(t, "c1", convBob)
 	f.accounts.errs[convAliceDID] = ErrReauthRequired
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
 	}
@@ -1367,14 +1226,14 @@ func TestJoinGroupOwnerReauth503(t *testing.T) {
 	}
 }
 
-func TestJoinGroupViewerReauth401(t *testing.T) {
+func TestAcceptGroupViewerReauth401(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+	f.invite(t, "c1", convBob)
 	f.accounts.errs[convBobDID] = ErrReauthRequired
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d (%s), want 401", rec.Code, rec.Body.String())
 	}
@@ -1383,12 +1242,12 @@ func TestJoinGroupViewerReauth401(t *testing.T) {
 	}
 }
 
-func TestJoinGroupUnavailableWhenNoGroupHost503(t *testing.T) {
+func TestAcceptGroupUnavailableWhenNoGroupHost503(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+	f.invite(t, "c1", convBob)
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d (%s), want 503", rec.Code, rec.Body.String())
 	}
@@ -1403,13 +1262,13 @@ func TestJoinGroupUnavailableWhenNoGroupHost503(t *testing.T) {
 	}
 }
 
-func TestJoinPersonalConversationWithGroupsEnabled(t *testing.T) {
+func TestAcceptPersonalConversationWithGroupsEnabled(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
+	f.invite(t, "c1", convBob)
 
-	rec := call(t, f.srv.joinConversation, http.MethodPost, "/api/conversations/join", nil, convBob,
-		`{"invite_code":"code-one"}`)
+	rec := f.accept(t, "c1", convBob)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d (%s), want 200", rec.Code, rec.Body.String())
 	}
@@ -1424,7 +1283,7 @@ func TestJoinPersonalConversationWithGroupsEnabled(t *testing.T) {
 func TestRemoveGroupMemberEjects(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -1458,7 +1317,8 @@ func TestRemoveGroupMemberAlreadyGone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newConvFixture(t)
 			f.enableGroups()
-			f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+			f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+			f.invite(t, "c1", convBob)
 			if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 				t.Fatalf("add member: %v", err)
 			}
@@ -1485,7 +1345,7 @@ func TestRemoveGroupMemberAlreadyGone(t *testing.T) {
 
 func TestRemoveGroupUnavailableWhenNoGroupHost503(t *testing.T) {
 	f := newConvFixture(t)
-	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+	f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}
@@ -1510,7 +1370,8 @@ func TestSelfLeaveGroupUsesLeaveGroup(t *testing.T) {
 	t.Run("stale owner session", func(t *testing.T) {
 		f := newConvFixture(t)
 		f.enableGroups()
-		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+		f.invite(t, "c1", convBob)
 		if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 			t.Fatalf("add member: %v", err)
 		}
@@ -1536,7 +1397,8 @@ func TestSelfLeaveGroupUsesLeaveGroup(t *testing.T) {
 	t.Run("already gone upstream", func(t *testing.T) {
 		f := newConvFixture(t)
 		f.enableGroups()
-		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "code-one", "Friends")
+		f.seedGroupConversation(t, "c1", convGroupSpaceURI, "Friends")
+		f.invite(t, "c1", convBob)
 		if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 			t.Fatalf("add member: %v", err)
 		}
@@ -1556,7 +1418,7 @@ func TestSelfLeaveGroupUsesLeaveGroup(t *testing.T) {
 func TestRemovePersonalMemberWithGroupsEnabled(t *testing.T) {
 	f := newConvFixture(t)
 	f.enableGroups()
-	f.seedConversation(t, "c1", "at://space/1", "code-one", "Friends")
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
 	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
 		t.Fatalf("add member: %v", err)
 	}

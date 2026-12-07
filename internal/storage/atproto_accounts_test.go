@@ -85,9 +85,9 @@ func TestClearATPAccountTokensKeepsAccount(t *testing.T) {
 	// A conversation owned by the account must survive the token purge, since
 	// atp_conversations.owner_did references the account row.
 	if _, err := db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family", "happy-blue-waffle",
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family",
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}

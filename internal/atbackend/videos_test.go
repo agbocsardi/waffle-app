@@ -99,9 +99,9 @@ func (e *videoEnv) seedConversation(t *testing.T, convID, spaceURI string, membe
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := e.db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		convID, spaceURI, "did:plc:alice", "Family", "invite-"+convID,
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		convID, spaceURI, "did:plc:alice", "Family",
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}

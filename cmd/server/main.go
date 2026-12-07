@@ -183,6 +183,7 @@ func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux
 		BlobMaxBytes:  cfg.BlobMaxBytes,
 		DefaultPDS:    cfg.DefaultPDS,
 		DevLogin:      cfg.ATProtoDevLogin,
+		Handles:       oauthClient,
 		OAuth:         oauthClient,
 		OAuthStore:    wiring.Accounts,
 		Sealer:        wiring.Sealer,

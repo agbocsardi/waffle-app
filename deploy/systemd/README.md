@@ -28,6 +28,8 @@ WAFFLE_DB=/var/lib/waffle/waffle.db
 WAFFLE_VIDEOS_DIR=/var/lib/waffle/videos
 WAFFLE_PUBLIC_URL=https://waffle.example.com
 WAFFLE_SECURE_COOKIES=true
+WAFFLE_SECRET_KEY=<head -c 32 /dev/urandom | base64>
+WAFFLE_BLOB_CACHE_DIR=/var/lib/waffle/blobcache
 WAFFLE_BACKUP_DIR=/var/lib/waffle/backups
 WAFFLE_BACKUP_RETENTION=7
 ```

@@ -216,49 +216,41 @@
             justify-content: space-between;
             gap: 12px;
         }
-        .invite-pill {
-            display: inline-block;
-            padding: 8px 10px;
-            border-radius: 999px;
-            background: #fff3df;
-            color: #7d4b13;
-            font-size: 0.9rem;
-            font-weight: 700;
-        }
-        .invite-actions {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 10px;
-            align-items: center;
-            margin-top: 8px;
-        }
-        .invite-actions {
-            flex-wrap: nowrap;
-        }
-        .invite-actions .invite-pill {
-            min-width: 0;
-            margin: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
-        #copy-code-button {
-            flex-shrink: 0;
-        }
         .video-meta {
             min-width: 0;
             overflow: hidden;
             text-overflow: ellipsis;
             white-space: nowrap;
         }
-        #copy-code-button {
-            font-size: 0.9rem;
-            padding: 8px 14px;
-            min-height: 36px;
-        }
-        #app-create-button,
-        #upload-button {
+        .panel > button,
+        #upload-button,
+        #leave-button {
             width: 100%;
+        }
+        .panel-subhead {
+            margin-top: 18px;
+        }
+        .invites-panel {
+            border-color: var(--accent);
+            background: #fffaf1;
+        }
+        .invite-row {
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--line);
+        }
+        .invite-row:last-child {
+            padding-bottom: 0;
+            border-bottom: 0;
+        }
+        .invite-text {
+            margin: 0 0 10px;
+        }
+        .invited-badge {
+            color: var(--accent);
+            background: rgba(216, 148, 69, 0.14);
+        }
+        .nudge p {
+            margin-bottom: 10px;
         }
         .panel > :last-child {
             margin-bottom: 0;
@@ -279,8 +271,14 @@
         .member-name {
             display: flex;
             align-items: center;
+            flex-wrap: wrap;
             gap: 6px;
             min-width: 0;
+            overflow-wrap: anywhere;
+        }
+        .owner-badge,
+        .member-remove {
+            flex-shrink: 0;
         }
         .owner-badge {
             font-size: 0.7rem;
@@ -300,7 +298,6 @@
             border-color: rgba(154, 59, 59, 0.25);
         }
         #leave-button {
-            margin-top: 4px;
             color: #9a3b3b;
             border-color: rgba(154, 59, 59, 0.25);
         }
@@ -600,27 +597,6 @@
             <p id="boot-error-message" class="status-message" role="status"></p>
         </div>
 
-        <div id="auth-section" class="section stack hidden">
-            <div>
-                <h2>Join a group</h2>
-                <p class="subtle">Paste an invite code from a friend.</p>
-                <input type="text" id="invite-code" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
-                <input type="text" id="username" placeholder="Your Name" autocomplete="name">
-                <button id="join-button" onclick="joinConversation()">Join Group</button>
-            </div>
-
-            <hr style="width: 100%; border: 0; border-top: 1px solid var(--line); margin: 0;">
-
-            <div>
-                <h2>Start a new group</h2>
-                <p class="subtle">Create the first waffle space and share the invite.</p>
-                <input type="text" id="create-username" placeholder="Your Name" autocomplete="name">
-                <input type="text" id="conversation-name" placeholder="Group Name">
-                <button id="auth-create-button" onclick="createConversation()">Create Group</button>
-            </div>
-            <p id="auth-message" class="status-message" role="status"></p>
-        </div>
-
         <div id="atproto-auth" class="section stack hidden">
             <div>
                 <h2>Sign in</h2>
@@ -631,8 +607,6 @@
                 <label class="field-label" for="atproto-handle">Handle or PDS</label>
                 <input type="text" id="atproto-handle" placeholder="alice.bsky.social" autocomplete="username" autocapitalize="none" spellcheck="false">
                 <p class="subtle">Use a PDS URL instead if your handle doesn't resolve.</p>
-                <label class="field-label" for="atproto-oauth-invite">Invite code (optional)</label>
-                <input type="text" id="atproto-oauth-invite" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
                 <button id="atproto-oauth-button" type="button" onclick="startOAuthLogin()">Sign in with AT Protocol</button>
                 <p class="subtle">You'll approve the sign-in at your PDS, then come back here.</p>
             </div>
@@ -649,8 +623,6 @@
                         <input type="text" id="atproto-identifier" placeholder="you.example.com" autocomplete="username" autocapitalize="none" spellcheck="false">
                         <label class="field-label" for="atproto-password">Password</label>
                         <input type="password" id="atproto-password" placeholder="App password" autocomplete="current-password">
-                        <label class="field-label" for="atproto-invite">Invite code (optional)</label>
-                        <input type="text" id="atproto-invite" placeholder="e.g. happy-blue-waffle" inputmode="search" autocomplete="off">
                     </div>
                     <button id="atproto-login-button" type="button" onclick="signInWithATProto()">Sign In</button>
                 </div>
@@ -660,43 +632,51 @@
         <div id="app-section" class="stack hidden">
             <section id="home-panel" class="section stack">
                 <div class="detail-header">
-                    <h2>Your groups</h2>
+                    <h2>Waffles</h2>
                     <div class="header-actions">
-                        <button class="refresh-button" type="button" onclick="refreshFromButton(this)" aria-label="Refresh groups">
+                        <button class="refresh-button" type="button" onclick="refreshFromButton(this)" aria-label="Refresh">
                             <svg class="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v5h-5"></path></svg>
                             Refresh
                         </button>
                         <button class="logout-button" type="button" onclick="logout()">Log out</button>
                     </div>
                 </div>
-                <p class="subtle">Pick a group to watch or upload waffles.</p>
+                <div id="invites-panel" class="panel invites-panel hidden">
+                    <h3>Invites</h3>
+                    <div id="invites-list" class="stack"></div>
+                </div>
+
                 <div id="conversations-list" class="conversation-list"></div>
+                <p id="app-message" class="status-message" role="status"></p>
 
                 <div class="panel">
-                    <h3>Create new group</h3>
-                    <input type="text" id="app-conversation-name" placeholder="Group Name">
-                    <button id="app-create-button" onclick="createConversationFromApp()">Create Group</button>
-                    <p id="app-message" class="status-message" role="status"></p>
+                    <h3>Waffle with someone</h3>
+                    <input type="text" id="new-direct-handle" placeholder="their.handle" autocomplete="off" autocapitalize="none" spellcheck="false">
+                    <button id="new-direct-button" type="button" onclick="createConversation('direct')">Start chat</button>
+                </div>
+
+                <div class="panel">
+                    <h3>New group</h3>
+                    <input type="text" id="new-group-name" placeholder="Group name" autocomplete="off">
+                    <button id="new-group-button" class="secondary-button" type="button" onclick="createConversation('group')">Create group</button>
                 </div>
             </section>
 
             <section id="conversation-detail" class="section stack hidden">
                 <div class="detail-header">
-                    <button class="secondary-button" type="button" onclick="showHome()">← Groups</button>
+                    <button class="secondary-button" type="button" onclick="showHome()">← Back</button>
                     <button class="refresh-button" type="button" onclick="refreshFromButton(this)" aria-label="Refresh waffles">
                         <svg class="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v5h-5"></path></svg>
                         Refresh
                     </button>
                 </div>
 
-                <div>
-                    <h2 id="selected-conversation-title">Select a group</h2>
-                    <div class="invite-actions">
-                        <p id="invite-code-display" class="invite-pill"></p>
-                        <button id="copy-code-button" class="secondary-button" type="button" onclick="copyInviteCode()" aria-label="Copy invite code">Copy</button>
-                    </div>
+                <h2 id="selected-conversation-title"></h2>
+
+                <div id="nudge" class="panel nudge hidden">
+                    <p class="subtle">Not on Waffle yet? They'll see your invite the first time they sign in. Let them know:</p>
+                    <button type="button" class="secondary-button" onclick="sendNudge()">Tell them about Waffle</button>
                 </div>
-                <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
 
                 <div class="panel">
                     <h3>Upload waffle</h3>
@@ -716,21 +696,22 @@
                     <div id="videos-list" class="video-list"><p class="empty-state">No waffles here yet.</p></div>
                 </div>
 
-                <div class="panel">
+                <div id="members-panel" class="panel">
                     <h3>Members</h3>
                     <div id="members-list" class="members-list"></div>
-                    <button id="leave-button" class="secondary-button" type="button" onclick="leaveConversation()">Leave group</button>
                 </div>
 
                 <div id="owner-panel" class="panel hidden">
-                    <h3>Manage group</h3>
+                    <h3>Add someone</h3>
+                    <input type="text" id="invite-handle" placeholder="their.handle" autocomplete="off" autocapitalize="none" spellcheck="false">
+                    <button id="invite-button" type="button" onclick="inviteMember()">Invite</button>
+                    <h3 class="panel-subhead">Rename group</h3>
                     <input type="text" id="rename-input" placeholder="New group name" autocomplete="off">
-                    <div class="split-actions">
-                        <button class="secondary-button" type="button" onclick="renameConversation()">Rename</button>
-                        <button class="secondary-button" type="button" onclick="rotateInvite()">New invite</button>
-                    </div>
+                    <button class="secondary-button" type="button" onclick="renameConversation()">Rename</button>
                     <p id="manage-status" class="status-message" role="status"></p>
                 </div>
+
+                <button id="leave-button" class="secondary-button" type="button" onclick="leaveConversation()">Leave group</button>
             </section>
         </div>
     </main>

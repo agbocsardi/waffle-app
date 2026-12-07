@@ -17,7 +17,6 @@ func seedOAuthState(hash string, expiresAt time.Time) storage.ATPOAuthState {
 		ExpectedDID: "did:plc:alice",
 		PDSURL:      "https://pds-a.example.com",
 		RedirectURI: "https://waffle.example.com/atproto/oauth/callback",
-		InviteCode:  "happy-blue-waffle",
 		DPoPNonce:   "nonce-1",
 		VerifierEnc: []byte("sealed-verifier"),
 		DPoPKeyEnc:  []byte("sealed-dpop"),
@@ -45,7 +44,7 @@ func TestCreateConsumeATPOAuthState(t *testing.T) {
 	if got.ExpectedDID != want.ExpectedDID || got.PDSURL != want.PDSURL || got.RedirectURI != want.RedirectURI {
 		t.Fatalf("state targets = %+v", got)
 	}
-	if got.InviteCode != want.InviteCode || got.DPoPNonce != want.DPoPNonce {
+	if got.DPoPNonce != want.DPoPNonce {
 		t.Fatalf("state extras = %+v", got)
 	}
 	if string(got.VerifierEnc) != "sealed-verifier" || string(got.DPoPKeyEnc) != "sealed-dpop" {

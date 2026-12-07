@@ -41,7 +41,6 @@ export WAFFLE_TRANSCODE_WORKERS=2
 export WAFFLE_TRANSCODE_QUEUE=10
 export WAFFLE_UPLOAD_RATE_LIMIT=10
 export WAFFLE_UPLOAD_RATE_WINDOW=3600
-export WAFFLE_UPLOAD_QUOTA_BYTES=1073741824
 export WAFFLE_BACKUP_DIR=/var/lib/waffle/backups
 export WAFFLE_BACKUP_RETENTION=7
 export WAFFLE_TRUSTED_PROXIES=127.0.0.1,::1
@@ -55,12 +54,9 @@ then spoof the header and dodge rate limits.
 
 Run the app behind Caddy, not directly on the public internet.
 
-### AT Protocol backend
-
-The AT Protocol backend (`WAFFLE_BACKEND=atproto`) needs extra settings:
+### AT Protocol settings
 
 ```bash
-export WAFFLE_BACKEND=atproto
 export WAFFLE_SECRET_KEY=$(head -c 32 /dev/urandom | base64)
 export WAFFLE_PUBLIC_URL=https://waffle.example.com
 export WAFFLE_OAUTH_CLIENT_KEY=...
@@ -101,8 +97,8 @@ unset to keep the default personal-Space behaviour.
   does not migrate group-backed rows: their videos and members stay where they
   are. If the group host is removed, membership changes on those rows fail with
   `503`.
-- The conversation owner must be signed in to admit new members through the
-  invite link or to eject members. Members can leave on their own with
+- The conversation owner must be signed in for an invitee's accept to admit
+  them, or to eject members. Members can leave on their own with
   `org.atgrp.leaveGroup` even when the owner's session is stale.
 - If group creation succeeds but space creation fails afterwards, the orphaned
   group DID is written to the log for manual cleanup.
@@ -146,7 +142,7 @@ waffle.example.com {
 
 ```bash
 curl -fsS http://127.0.0.1:8080/api/health
-# {"status":"ok","backend":"sqlite"}
+# {"status":"ok","backend":"atproto"}
 ```
 
 It answers `200` when the database returns from a `SELECT 1` and every configured
@@ -209,6 +205,6 @@ Still recommended before broader use:
 - persistent sessions or signed cookies (done)
 - logout (done)
 - rate limits (done)
-- storage quotas (done)
+- storage quotas (dropped with the SQLite backend; per-user upload rate limits remain)
 - bounded FFmpeg worker queue (done)
 - daily backups (done)

@@ -39,7 +39,7 @@ func TestCreateATPConversationAddsOwner(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
 
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("CreateATPConversation: %v", err)
 	}
 
@@ -47,7 +47,7 @@ func TestCreateATPConversationAddsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetATPConversation: %v", err)
 	}
-	if conv.Title != "Friends" || conv.SpaceURI != "at://space/1" || conv.OwnerDID != "did:plc:alice" || conv.InviteCode != "code-one" {
+	if conv.Title != "Friends" || conv.SpaceURI != "at://space/1" || conv.OwnerDID != "did:plc:alice" {
 		t.Fatalf("conversation = %+v", conv)
 	}
 	if conv.CreatedAt.IsZero() {
@@ -76,32 +76,12 @@ func TestCreateATPConversationIsAtomic(t *testing.T) {
 
 	// Unknown owner DID trips the atp_accounts foreign key after the
 	// conversation insert; the transaction must roll that insert back.
-	err := db.CreateATPConversation("c1", "at://space/1", "did:plc:ghost", "ghost.test", "Friends", "code-one")
+	err := db.CreateATPConversation("c1", "at://space/1", "did:plc:ghost", "ghost.test", "Friends")
 	if err == nil {
 		t.Fatal("expected failure for missing owner account")
 	}
 	if _, err := db.GetATPConversation("c1"); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("conversation left behind: %v", err)
-	}
-}
-
-func TestGetATPConversationByInvite(t *testing.T) {
-	db := newTestDB(t)
-	seedAccount(t, db, "did:plc:alice", "alice.test")
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
-		t.Fatalf("CreateATPConversation: %v", err)
-	}
-
-	conv, err := db.GetATPConversationByInvite("code-one")
-	if err != nil {
-		t.Fatalf("GetATPConversationByInvite: %v", err)
-	}
-	if conv.ID != "c1" {
-		t.Fatalf("conversation id = %q, want c1", conv.ID)
-	}
-
-	if _, err := db.GetATPConversationByInvite("nope"); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("unknown invite err = %v, want sql.ErrNoRows", err)
 	}
 }
 
@@ -114,7 +94,7 @@ func TestListATPConversationsForDID(t *testing.T) {
 	base := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 
 	// c1: alice owns, bob and carol are members.
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("create c1: %v", err)
 	}
 	if err := db.AddATPMember("c1", "did:plc:bob", "bob.test", "member"); err != nil {
@@ -124,7 +104,7 @@ func TestListATPConversationsForDID(t *testing.T) {
 		t.Fatalf("add carol: %v", err)
 	}
 	// c2: bob owns, alice is not a member.
-	if err := db.CreateATPConversation("c2", "at://space/2", "did:plc:bob", "bob.test", "Work", "code-two"); err != nil {
+	if err := db.CreateATPConversation("c2", "at://space/2", "did:plc:bob", "bob.test", "Work"); err != nil {
 		t.Fatalf("create c2: %v", err)
 	}
 
@@ -206,7 +186,7 @@ func TestAddATPMemberIsIdempotent(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
 	seedAccount(t, db, "did:plc:bob", "bob.test")
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("create conversation: %v", err)
 	}
 
@@ -245,7 +225,7 @@ func TestAddATPMemberIsIdempotent(t *testing.T) {
 func TestRemoveATPMemberAndSeen(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("create conversation: %v", err)
 	}
 
@@ -273,38 +253,21 @@ func TestRemoveATPMemberAndSeen(t *testing.T) {
 	}
 }
 
-func TestRotateAndRenameATPConversation(t *testing.T) {
+func TestRenameATPConversation(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
 	seedAccount(t, db, "did:plc:bob", "bob.test")
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("create c1: %v", err)
 	}
-	if err := db.CreateATPConversation("c2", "at://space/2", "did:plc:bob", "bob.test", "Work", "code-two"); err != nil {
+	if err := db.CreateATPConversation("c2", "at://space/2", "did:plc:bob", "bob.test", "Work"); err != nil {
 		t.Fatalf("create c2: %v", err)
-	}
-
-	if err := db.RotateATPInviteCode("c1", "code-new"); err != nil {
-		t.Fatalf("RotateATPInviteCode: %v", err)
-	}
-	conv, err := db.GetATPConversation("c1")
-	if err != nil {
-		t.Fatalf("GetATPConversation: %v", err)
-	}
-	if conv.InviteCode != "code-new" {
-		t.Fatalf("invite code = %q, want code-new", conv.InviteCode)
-	}
-	if err := db.RotateATPInviteCode("c1", "code-two"); err == nil {
-		t.Fatal("rotating onto another conversation's code should fail")
-	}
-	if err := db.RotateATPInviteCode("missing", "code-x"); err == nil {
-		t.Fatal("rotating a missing conversation should fail")
 	}
 
 	if err := db.RenameATPConversation("c1", "Closed Friends"); err != nil {
 		t.Fatalf("RenameATPConversation: %v", err)
 	}
-	conv, err = db.GetATPConversation("c1")
+	conv, err := db.GetATPConversation("c1")
 	if err != nil {
 		t.Fatalf("GetATPConversation: %v", err)
 	}
@@ -320,7 +283,7 @@ func TestUpdateATPMemberHandle(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
 	seedAccount(t, db, "did:plc:bob", "bob.test")
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("create c1: %v", err)
 	}
 	if err := db.AddATPMember("c1", "did:plc:bob", "bob.test", "member"); err != nil {
@@ -345,7 +308,7 @@ func TestATPConversationGroupDIDRoundTrip(t *testing.T) {
 
 	if err := db.CreateATPConversationInGroup(
 		"c1", "at://did:plc:alice/space/app.waffle.conversation/1", "did:plc:groupone",
-		"did:plc:alice", "alice.test", "Family", "code-one",
+		"did:plc:alice", "alice.test", "Family",
 	); err != nil {
 		t.Fatalf("CreateATPConversationInGroup: %v", err)
 	}
@@ -357,16 +320,8 @@ func TestATPConversationGroupDIDRoundTrip(t *testing.T) {
 	if conv.GroupDID != "did:plc:groupone" {
 		t.Fatalf("group_did = %q, want did:plc:groupone", conv.GroupDID)
 	}
-	if conv.OwnerDID != "did:plc:alice" || conv.Title != "Family" || conv.InviteCode != "code-one" {
+	if conv.OwnerDID != "did:plc:alice" || conv.Title != "Family" {
 		t.Fatalf("conversation = %+v", conv)
-	}
-
-	byInvite, err := db.GetATPConversationByInvite("code-one")
-	if err != nil {
-		t.Fatalf("GetATPConversationByInvite: %v", err)
-	}
-	if byInvite.ID != "c1" || byInvite.GroupDID != "did:plc:groupone" {
-		t.Fatalf("conversation by invite = %+v", byInvite)
 	}
 }
 
@@ -374,7 +329,7 @@ func TestATPConversationGroupDIDDefaultsEmpty(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
 
-	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
 		t.Fatalf("CreateATPConversation: %v", err)
 	}
 
@@ -384,14 +339,6 @@ func TestATPConversationGroupDIDDefaultsEmpty(t *testing.T) {
 	}
 	if conv.GroupDID != "" {
 		t.Fatalf("personal conversation group_did = %q, want empty", conv.GroupDID)
-	}
-
-	byInvite, err := db.GetATPConversationByInvite("code-one")
-	if err != nil {
-		t.Fatalf("GetATPConversationByInvite: %v", err)
-	}
-	if byInvite.GroupDID != "" {
-		t.Fatalf("personal conversation group_did by invite = %q, want empty", byInvite.GroupDID)
 	}
 }
 
@@ -445,7 +392,7 @@ func TestMigrateAddsGroupDIDToExistingDB(t *testing.T) {
 	if conv.GroupDID != "" {
 		t.Fatalf("migrated group_did = %q, want empty", conv.GroupDID)
 	}
-	if conv.OwnerDID != "did:plc:alice" || conv.Title != "Old Group" || conv.InviteCode != "code-legacy" {
+	if conv.OwnerDID != "did:plc:alice" || conv.Title != "Old Group" {
 		t.Fatalf("migrated conversation = %+v", conv)
 	}
 }

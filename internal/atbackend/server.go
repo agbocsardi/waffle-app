@@ -88,6 +88,12 @@ type GroupsAPI interface {
 	LeaveGroup(ctx context.Context, user spaces.Account, groupDID string) error
 }
 
+// HandleResolver resolves a handle to its DID through the handle's own
+// records, returning the normalised handle. *oauth.Client implements it.
+type HandleResolver interface {
+	ResolveHandle(ctx context.Context, raw string) (did, handle string, err error)
+}
+
 // Viewer is one signed-in account as seen by a request.
 type Viewer struct {
 	DID        string
@@ -112,6 +118,8 @@ type Server struct {
 	Creds    CredentialSource
 	Spaces   SpacesAPI
 	Groups   GroupsAPI // nil => creator-owned personal spaces
+	// Handles resolves a typed handle to its DID when inviting someone.
+	Handles HandleResolver
 
 	Blobs *blobcache.Cache
 	Queue *videos.Queue
@@ -292,10 +300,13 @@ func Register(mux *http.ServeMux, srv *Server) {
 
 	mux.HandleFunc("POST /api/conversations", srv.CreateConversation)
 	mux.HandleFunc("GET /api/conversations", srv.ListConversations)
-	mux.HandleFunc("POST /api/conversations/join", srv.JoinConversation)
 	mux.HandleFunc("GET /api/conversations/{id}/members", srv.ConversationMembers)
 	mux.HandleFunc("POST /api/conversations/{id}/seen", srv.MarkSeen)
-	mux.HandleFunc("POST /api/conversations/{id}/rotate-invite", srv.RotateInvite)
+	mux.HandleFunc("POST /api/conversations/{id}/invites", srv.InviteMember)
+	mux.HandleFunc("DELETE /api/conversations/{id}/invites/{did}", srv.WithdrawInvite)
+	mux.HandleFunc("GET /api/invites", srv.ListInvites)
+	mux.HandleFunc("POST /api/invites/{id}/accept", srv.AcceptInvite)
+	mux.HandleFunc("POST /api/invites/{id}/decline", srv.DeclineInvite)
 	mux.HandleFunc("POST /api/conversations/{id}/rename", srv.RenameConversation)
 	mux.HandleFunc("DELETE /api/conversations/{id}/members/{username}", srv.RemoveMember)
 

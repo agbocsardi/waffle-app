@@ -115,8 +115,7 @@ func (s *Server) OAuthStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Input      string `json:"input"`
-		InviteCode string `json:"invite_code"`
+		Input string `json:"input"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBody)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -168,7 +167,6 @@ func (s *Server) OAuthStart(w http.ResponseWriter, r *http.Request) {
 		ExpectedDID: res.ExpectedDID,
 		PDSURL:      res.PDSURL,
 		RedirectURI: res.RedirectURI,
-		InviteCode:  body.InviteCode,
 		DPoPNonce:   res.DPoPNonce,
 		VerifierEnc: verifierEnc,
 		DPoPKeyEnc:  dpopEnc,
@@ -192,8 +190,8 @@ func (s *Server) OAuthStart(w http.ResponseWriter, r *http.Request) {
 // OAuthCallback finishes an OAuth login: it consumes the pending state, trades
 // the code for tokens, stores the grant and signs the browser in.
 func (s *Server) OAuthCallback(w http.ResponseWriter, r *http.Request) {
-	// A callback URL carries a code and a state, and sometimes an invite code.
-	// Neither may be cached or leak through a Referer header.
+	// A callback URL carries a code and a state. Neither may be cached or leak
+	// through a Referer header.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
@@ -297,11 +295,7 @@ func (s *Server) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("atproto: signed in with oauth", "did", tokens.DID)
 
-	target := "/"
-	if st.InviteCode != "" {
-		target = "/?invite=" + url.QueryEscape(st.InviteCode)
-	}
-	w.Header().Set("Location", target)
+	w.Header().Set("Location", "/")
 	w.WriteHeader(http.StatusSeeOther)
 }
 

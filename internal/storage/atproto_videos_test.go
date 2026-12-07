@@ -25,9 +25,9 @@ func seedATPConversation(t *testing.T, db *storage.DB, members ...string) string
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		convID, spaceURI, "did:plc:alice", "Family", "invite-code",
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		convID, spaceURI, "did:plc:alice", "Family",
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}

@@ -21,9 +21,9 @@ func TestATProtoSchemaAndConversationHelpers(t *testing.T) {
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family", "happy-blue-waffle",
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family",
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}
@@ -32,7 +32,7 @@ func TestATProtoSchemaAndConversationHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetATPConversation: %v", err)
 	}
-	if conv.ID != "conv-1" || conv.OwnerDID != "did:plc:alice" || conv.Title != "Family" || conv.InviteCode != "happy-blue-waffle" {
+	if conv.ID != "conv-1" || conv.OwnerDID != "did:plc:alice" || conv.Title != "Family" {
 		t.Fatalf("unexpected conversation %+v", conv)
 	}
 	if conv.SpaceURI != "at://did:plc:alice/space/app.waffle.conversation/abc" {
@@ -94,9 +94,9 @@ func TestATProtoSchemaCascades(t *testing.T) {
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family", "code",
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family",
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}
@@ -151,9 +151,9 @@ func TestATProtoSchemaOAuthDefaults(t *testing.T) {
 
 	// atp_videos.indexed_at defaults to 0, which sorts before any real watermark.
 	if _, err := db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family", "code",
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		"conv-1", "at://did:plc:alice/space/app.waffle.conversation/abc", "did:plc:alice", "Family",
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}

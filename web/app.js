@@ -1,9 +1,7 @@
-let backend = null;
 let bootConfig = null;
-// Display name for the signed-in account (AT Protocol handle, or SQLite username).
+// Display name for the signed-in account (their handle).
 let currentUser = null;
-// Stable identity for ownership checks: the DID on AT Protocol (survives handle
-// changes), the username on SQLite.
+// Stable identity for ownership checks: the DID, which survives handle changes.
 let currentUserId = null;
 let selectedConversation = null;
 // Snapshot of the selected conversation's last_seen_at, captured when the user
@@ -230,13 +228,11 @@ function initExclusiveVideoPlayback() {
     }, true);
 }
 
-// boot asks the server which backend it runs. A failure is reported inline and
-// never falls back to SQLite, so a misconfigured or unreachable server can't
-// drop the user into the wrong sign-in screen.
+// boot loads the server's sign-in options. A failure is reported inline so an
+// unreachable server can't show a sign-in screen that cannot work.
 async function boot() {
     document.getElementById('auth-loading').classList.remove('hidden');
     document.getElementById('boot-error').classList.add('hidden');
-    document.getElementById('auth-section').classList.add('hidden');
     document.getElementById('atproto-auth').classList.add('hidden');
     document.getElementById('app-section').classList.add('hidden');
 
@@ -246,14 +242,12 @@ async function boot() {
             throw new Error(`config: ${response.status}`);
         }
         const config = await response.json();
-        if (!config || (config.backend !== 'sqlite' && config.backend !== 'atproto')) {
-            throw new Error('config: unknown backend');
+        if (!config) {
+            throw new Error('config: empty');
         }
-        backend = config.backend;
         bootConfig = config;
     } catch (error) {
         console.error('Error loading config:', error);
-        backend = null;
         bootConfig = null;
         showBootError('Waffle could not reach the server. Check your connection, then retry.');
         return;
@@ -264,52 +258,10 @@ async function boot() {
 
 function showBootError(message) {
     document.getElementById('auth-loading').classList.add('hidden');
-    document.getElementById('auth-section').classList.add('hidden');
     document.getElementById('atproto-auth').classList.add('hidden');
     document.getElementById('app-section').classList.add('hidden');
     document.getElementById('boot-error').classList.remove('hidden');
     document.getElementById('boot-error-message').textContent = message || '';
-}
-
-function getInviteCodeFromURL() {
-    return new URLSearchParams(window.location.search).get('invite');
-}
-
-// clearInviteParam drops the invite query param so a link is redeemed once and
-// can't re-submit in a loop on refresh.
-function clearInviteParam() {
-    const url = new URL(window.location.href);
-    if (!url.searchParams.has('invite')) {
-        return;
-    }
-    url.searchParams.delete('invite');
-    const query = url.searchParams.toString();
-    window.history.replaceState({}, '', url.pathname + (query ? `?${query}` : '') + url.hash);
-}
-
-function prefillInviteCode() {
-    const inviteCode = getInviteCodeFromURL();
-    if (!inviteCode) {
-        return;
-    }
-    ['invite-code', 'atproto-oauth-invite', 'atproto-invite'].forEach(id => {
-        const input = document.getElementById(id);
-        if (input && !input.value) {
-            input.value = inviteCode;
-        }
-    });
-    if (backend === 'atproto') {
-        return;
-    }
-    const usernameInput = document.getElementById('username');
-    if (usernameInput) {
-        usernameInput.focus();
-    }
-}
-
-// currentAuthMessageId is the inline status area for the active sign-in screen.
-function currentAuthMessageId() {
-    return backend === 'atproto' ? 'atproto-message' : 'auth-message';
 }
 
 // login_error messages map the coarse codes the OAuth callback redirects with
@@ -376,19 +328,13 @@ function showAuth() {
     document.getElementById('boot-error').classList.add('hidden');
     document.getElementById('app-section').classList.add('hidden');
 
-    const isATP = backend === 'atproto';
-    document.getElementById('auth-section').classList.toggle('hidden', isATP);
-    document.getElementById('atproto-auth').classList.toggle('hidden', !isATP);
+    document.getElementById('atproto-auth').classList.remove('hidden');
 
-    if (isATP) {
-        applyAuthOptions();
-        const loginError = consumeLoginErrorParam();
-        if (loginError) {
-            setMessage('atproto-message', loginError);
-        }
+    applyAuthOptions();
+    const loginError = consumeLoginErrorParam();
+    if (loginError) {
+        setMessage('atproto-message', loginError);
     }
-
-    prefillInviteCode();
 }
 
 function normalize(value) {
@@ -460,9 +406,9 @@ function setLoading(buttonId, loading, originalText) {
 // applyIdentity records the signed-in account: a stable ID for ownership checks
 // and a readable name for display. Covers both backends' /api/me shapes.
 function applyIdentity(data) {
-    const id = (data && (data.did || data.username)) || '';
+    const id = (data && data.did) || '';
     currentUserId = id || null;
-    currentUser = (data && (data.handle || data.username)) || id || null;
+    currentUser = (data && data.handle) || id || null;
 }
 
 // resetSession clears all signed-in state and view data without touching the
@@ -478,31 +424,15 @@ function resetSession() {
     document.getElementById('conversation-detail').classList.add('hidden');
     document.getElementById('home-panel').classList.remove('hidden');
     document.getElementById('conversations-list').innerHTML = '';
+    document.getElementById('invites-list').innerHTML = '';
+    document.getElementById('invites-panel').classList.add('hidden');
     document.getElementById('videos-list').innerHTML = '<p class="empty-state">No waffles here yet.</p>';
     document.getElementById('upload-status').textContent = '';
-    setMessage('auth-message', '');
     setMessage('atproto-message', '');
     document.getElementById('upload-button').disabled = true;
-    document.getElementById('share-invite-button').disabled = true;
-    const createUsername = document.getElementById('create-username');
-    if (createUsername) {
-        createUsername.value = '';
-    }
-    const conversationName = document.getElementById('conversation-name');
-    if (conversationName) {
-        conversationName.value = '';
-    }
     const password = document.getElementById('atproto-password');
     if (password) {
         password.value = '';
-    }
-    const atpInvite = document.getElementById('atproto-invite');
-    if (atpInvite) {
-        atpInvite.value = '';
-    }
-    const oauthInvite = document.getElementById('atproto-oauth-invite');
-    if (oauthInvite) {
-        oauthInvite.value = '';
     }
     const oauthHandle = document.getElementById('atproto-handle');
     if (oauthHandle) {
@@ -513,12 +443,11 @@ function resetSession() {
 function handleSessionExpired() {
     resetSession();
     showAuth();
-    setMessage(currentAuthMessageId(), 'Please sign in again.');
+    setMessage('atproto-message', 'Please sign in again.');
 }
 
 // handleUnauthorizedResponse returns the user to the sign-in screen when a
-// protected call comes back 401. It ignores 401s with no session, because some
-// endpoints (an invalid invite code on SQLite) reuse 401 for a normal error.
+// protected call comes back 401 while they think they are signed in.
 function handleUnauthorizedResponse(response) {
     if (response.status !== 401 || !currentUserId) {
         return false;
@@ -563,62 +492,13 @@ async function restoreSession() {
         applyIdentity(data);
         document.getElementById('auth-loading').classList.add('hidden');
         document.getElementById('boot-error').classList.add('hidden');
-        document.getElementById('auth-section').classList.add('hidden');
         document.getElementById('atproto-auth').classList.add('hidden');
         document.getElementById('app-section').classList.remove('hidden');
         renderConversations(data.conversations || []);
-        submitPendingInvite();
+        renderInvites(data.invites || []);
     } catch (error) {
         console.error('Error restoring session:', error);
         showAuth();
-    }
-}
-
-// submitPendingInvite redeems a ?invite= link once: right after signing in, and
-// when an already signed-in visitor opens an invite link.
-async function submitPendingInvite() {
-    const inviteCode = getInviteCodeFromURL();
-    if (!inviteCode || !currentUserId) {
-        return;
-    }
-
-    // Drop the param before the request so a failure can't loop on refresh.
-    clearInviteParam();
-
-    const payload = backend === 'atproto'
-        ? { invite_code: inviteCode }
-        : { invite_code: inviteCode, username: currentUserId };
-
-    try {
-        const response = await fetch('/api/conversations/join', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-        });
-
-        if (response.ok) {
-            setMessage('app-message', `Joined group with invite ${inviteCode}.`);
-            await loadConversations();
-            return;
-        }
-
-        // AT Protocol reports a bad code as 404 and an owner whose credentials
-        // are gone as 503; both stay inline so the visitor is not signed out.
-        if (response.status === 404 || (response.status === 401 && backend !== 'atproto')) {
-            setMessage('app-message', 'That invite code is invalid.');
-            return;
-        }
-        if (response.status === 401 && handleUnauthorizedResponse(response)) {
-            return;
-        }
-        if (response.status === 503) {
-            setMessage('app-message', 'The group owner needs to sign in again before you can join.');
-            return;
-        }
-        setMessage('app-message', await readErrorMessage(response, 'Could not join group.'));
-    } catch (error) {
-        console.error('Error joining from invite link:', error);
-        setMessage('app-message', 'Error joining group.');
     }
 }
 
@@ -647,9 +527,7 @@ function oauthStartErrorMessage(status, code) {
 // callback can redeem it after the account is signed in.
 async function startOAuthLogin() {
     const handleInput = document.getElementById('atproto-handle');
-    const inviteInput = document.getElementById('atproto-oauth-invite');
     const identity = normalize(handleInput.value);
-    const inviteCode = normalize(inviteInput.value);
 
     setMessage('atproto-message', '');
     if (!identity) {
@@ -663,7 +541,7 @@ async function startOAuthLogin() {
         const response = await fetch('/api/atproto/oauth/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ input: identity, invite_code: inviteCode })
+            body: JSON.stringify({ input: identity })
         });
 
         if (!response.ok) {
@@ -693,7 +571,7 @@ async function startOAuthLogin() {
             return;
         }
 
-        // Leave the PDS URL and invite code in place: the browser restores this
+        // Leave the handle in place: the browser restores this
         // page on a canceled sign-in, and a retry should not need retyping.
         window.location.assign(redirectTarget);
     } catch (error) {
@@ -708,12 +586,10 @@ async function signInWithATProto() {
     const pdsInput = document.getElementById('atproto-pds');
     const identifierInput = document.getElementById('atproto-identifier');
     const passwordInput = document.getElementById('atproto-password');
-    const inviteInput = document.getElementById('atproto-invite');
 
     const pdsUrl = normalize(pdsInput.value) || normalize(bootConfig && bootConfig.default_pds);
     const identifier = normalize(identifierInput.value);
     const password = passwordInput.value || '';
-    const inviteCode = normalize(inviteInput.value);
 
     setMessage('atproto-message', '');
     if (!pdsUrl || !identifier || !password) {
@@ -735,14 +611,6 @@ async function signInWithATProto() {
         }
 
         passwordInput.value = '';
-        // Carry an invite typed on this screen into the URL so restoreSession
-        // redeems it through the same single path as an invite link.
-        if (inviteCode) {
-            const url = new URL(window.location.href);
-            url.searchParams.set('invite', inviteCode);
-            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-        }
-        inviteInput.value = '';
         await restoreSession();
     } catch (error) {
         console.error('AT Protocol sign in failed:', error);
@@ -763,129 +631,190 @@ async function logout() {
     showAuth();
 }
 
-async function joinConversation() {
-    const inviteCode = normalize(document.getElementById('invite-code').value);
-    const username = normalize(document.getElementById('username').value);
-
-    if (!inviteCode || !username) {
-        setMessage('auth-message', 'Please enter an invite code and your name.');
+// createConversation starts a 1:1 (kind "direct", from a handle) or a group
+// (kind "group", from a name). A 1:1 with someone you already talk to opens
+// the existing one.
+async function createConversation(kind) {
+    const isDirect = kind === 'direct';
+    const inputId = isDirect ? 'new-direct-handle' : 'new-group-name';
+    const buttonId = isDirect ? 'new-direct-button' : 'new-group-button';
+    const input = document.getElementById(inputId);
+    const value = normalize(input.value);
+    setMessage('app-message', '');
+    if (!value) {
+        setMessage('app-message', isDirect ? 'Enter their handle.' : 'Enter a group name.');
+        input.focus();
         return;
     }
 
-    setLoading('join-button', true, 'Join Group');
-    setMessage('auth-message', '');
-
-    try {
-        const response = await fetch('/api/conversations/join', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ invite_code: inviteCode, username: username })
-        });
-
-        if (response.ok) {
-            currentUser = username;
-            currentUserId = username;
-            document.getElementById('auth-section').classList.add('hidden');
-            document.getElementById('app-section').classList.remove('hidden');
-            loadConversations();
-        } else {
-            setMessage('auth-message', await response.text() || 'Failed to join group');
-        }
-    } catch (error) {
-        console.error('Error:', error);
-        setMessage('auth-message', 'Error joining group');
-    } finally {
-        setLoading('join-button', false);
-    }
-}
-
-async function createConversation() {
-    const name = normalize(document.getElementById('conversation-name').value);
-    const username = normalize(document.getElementById('create-username').value);
-    await createConversationWithName(name, username, 'auth-create-button');
-}
-
-async function createConversationFromApp() {
-    const nameInput = document.getElementById('app-conversation-name');
-    await createConversationWithName(normalize(nameInput.value), currentUser, 'app-create-button');
-    nameInput.value = '';
-}
-
-async function createConversationWithName(name, username, buttonId) {
-    setLoading(buttonId, true, 'Create Group');
-    const messageId = currentUserId ? 'app-message' : currentAuthMessageId();
-    setMessage(messageId, '');
-
-    username = normalize(username);
-    // AT Protocol accounts are already identified by their session, so only a
-    // group name is needed there.
-    const needsUsername = backend !== 'atproto';
-    if (!name || (needsUsername && !username)) {
-        setMessage(messageId, needsUsername ? 'Please enter a group name and your name.' : 'Please enter a group name.');
-        setLoading(buttonId, false);
-        return;
-    }
-
-    const payload = backend === 'atproto' ? { title: name } : { name: name, username: username };
-
+    setLoading(buttonId, true);
     try {
         const response = await fetch('/api/conversations', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(isDirect ? { kind: 'direct', handle: value } : { kind: 'group', title: value })
         });
-
         if (handleUnauthorizedResponse(response)) {
             return;
         }
-
-        if (response.ok) {
-            const data = await response.json();
-            // Only SQLite identifies accounts by the username typed here; an AT
-            // Protocol session already knows the DID, which must not be replaced.
-            if (backend !== 'atproto' && username) {
-                currentUser = username || currentUser;
-                currentUserId = username || currentUserId;
-            }
-            document.getElementById('auth-section').classList.add('hidden');
-            document.getElementById('atproto-auth').classList.add('hidden');
-            document.getElementById('app-section').classList.remove('hidden');
-            selectedConversation = data;
-            const createdName = data.name || data.title || name;
-            setMessage(messageId, `Created ${createdName}. Invite code: ${data.invite_code}`);
-            loadConversations();
-            selectConversation(data);
+        if (!response.ok) {
+            setMessage('app-message', await inviteErrorMessage(response, isDirect ? 'Could not start the chat.' : 'Could not create the group.'));
             return;
         }
-
-        const message = await readErrorMessage(response, 'Failed to create group');
-        setMessage(messageId, message || 'Failed to create group');
+        const data = await response.json();
+        input.value = '';
+        await loadConversations();
+        selectConversation(data);
+        if (isDirect && response.status === 201) {
+            setMessage('upload-status', `Invite sent to @${data.peer.handle}.`);
+            offerNudge(data.peer.handle);
+        }
     } catch (error) {
-        console.error('Error:', error);
-        setMessage(messageId, 'Error creating group');
+        console.error('Error creating conversation:', error);
+        setMessage('app-message', 'Could not reach the server.');
     } finally {
         setLoading(buttonId, false);
+    }
+}
+
+// inviteErrorMessage maps handle-invite failures onto short copy.
+async function inviteErrorMessage(response, fallback) {
+    const data = await response.clone().json().catch(() => null);
+    switch (data && data.error) {
+        case 'handle_not_found':
+            return "We couldn't find that handle.";
+        case 'invalid_handle':
+            return 'That doesn\'t look like a handle (e.g. alice.bsky.social).';
+        case 'cannot_invite_self':
+            return "That's you!";
+        case 'already_member':
+            return "They're already in this group.";
+        case 'direct_exists':
+            return 'You left your chat with them. Ask them to invite you again.';
+        case 'rate_limited':
+            return 'Too many invites. Try again in a minute.';
+        default:
+            return readErrorMessage(response, fallback);
+    }
+}
+
+// offerNudge shows a share button that tells the invitee about Waffle, since
+// someone who has never signed in won't see the invite until they do.
+function offerNudge(handle) {
+    const nudge = document.getElementById('nudge');
+    nudge.dataset.handle = handle;
+    nudge.classList.remove('hidden');
+}
+
+async function sendNudge() {
+    const nudge = document.getElementById('nudge');
+    const handle = nudge.dataset.handle || '';
+    const text = `I invited you (@${handle}) to a Wednesday Waffle chat. Sign in with your Bluesky / AT Protocol account to see it:`;
+    const url = window.location.origin + '/';
+    try {
+        if (navigator.share) {
+            await navigator.share({ title: 'Wednesday Waffle', text, url });
+            return;
+        }
+        await navigator.clipboard.writeText(`${text} ${url}`);
+        setMessage('upload-status', 'Message copied. Paste it to them anywhere.');
+    } catch (error) {
+        if (error && error.name === 'AbortError') {
+            return;
+        }
+        window.prompt('Send them this:', `${text} ${url}`);
     }
 }
 
 async function loadConversations() {
     try {
-        const response = await fetch('/api/conversations');
-
-        if (handleUnauthorizedResponse(response)) {
+        const [convResponse, inviteResponse] = await Promise.all([
+            fetch('/api/conversations'),
+            fetch('/api/invites'),
+        ]);
+        if (handleUnauthorizedResponse(convResponse) || handleUnauthorizedResponse(inviteResponse)) {
             return;
         }
-
-        if (response.ok) {
-            const conversations = await response.json();
-            renderConversations(conversations);
+        if (convResponse.ok) {
+            renderConversations(await convResponse.json());
+        }
+        if (inviteResponse.ok) {
+            renderInvites(await inviteResponse.json());
         }
     } catch (error) {
         console.error('Error loading conversations:', error);
+    }
+}
+
+// conversationName is what a conversation is called on screen: a group's
+// title, or the other person's handle in a 1:1.
+function conversationName(conv) {
+    if (conv.kind === 'direct' && conv.peer) {
+        return `@${conv.peer.handle}`;
+    }
+    return conv.title || 'Untitled group';
+}
+
+// renderInvites lists invitations waiting for an answer.
+function renderInvites(invites) {
+    const panel = document.getElementById('invites-panel');
+    const list = document.getElementById('invites-list');
+    list.innerHTML = '';
+    panel.classList.toggle('hidden', invites.length === 0);
+    invites.forEach(invite => {
+        const row = document.createElement('div');
+        row.className = 'invite-row';
+        const text = document.createElement('p');
+        text.className = 'invite-text';
+        const who = document.createElement('strong');
+        who.textContent = `@${invite.inviter_handle}`;
+        text.appendChild(who);
+        text.appendChild(document.createTextNode(invite.kind === 'direct'
+            ? ' wants to waffle with you'
+            : ` invited you to ${invite.title}`));
+        const actions = document.createElement('div');
+        actions.className = 'split-actions';
+        const accept = document.createElement('button');
+        accept.type = 'button';
+        accept.textContent = 'Accept';
+        accept.onclick = () => answerInvite(invite, true, accept);
+        const decline = document.createElement('button');
+        decline.type = 'button';
+        decline.className = 'secondary-button';
+        decline.textContent = 'Decline';
+        decline.onclick = () => answerInvite(invite, false, decline);
+        actions.append(accept, decline);
+        row.append(text, actions);
+        list.appendChild(row);
+    });
+}
+
+async function answerInvite(invite, accept, button) {
+    button.disabled = true;
+    setMessage('app-message', '');
+    try {
+        const response = await fetch(`/api/invites/${encodeURIComponent(invite.conversation_id)}/${accept ? 'accept' : 'decline'}`, { method: 'POST' });
+        if (handleUnauthorizedResponse(response)) {
+            return;
+        }
+        if (response.status === 503) {
+            setMessage('app-message', `@${invite.inviter_handle} needs to sign in to Waffle again before you can join.`);
+            return;
+        }
+        if (!response.ok) {
+            setMessage('app-message', await readErrorMessage(response, 'That invite is no longer available.'));
+            await loadConversations();
+            return;
+        }
+        await loadConversations();
+        if (accept) {
+            selectConversation(await response.json());
+        }
+    } catch (error) {
+        console.error('Error answering invite:', error);
+        setMessage('app-message', 'Could not reach the server.');
+    } finally {
+        button.disabled = false;
     }
 }
 
@@ -894,7 +823,7 @@ function renderConversations(conversations) {
     conversationsList.innerHTML = '';
 
     if (conversations.length === 0) {
-        conversationsList.innerHTML = '<p class="empty-state">No groups yet. Create one below, or open an invite link from a friend.</p>';
+        conversationsList.innerHTML = '<p class="empty-state">Nothing here yet. Start a chat with a friend\'s handle, or make a group.</p>';
         return;
     }
 
@@ -908,10 +837,17 @@ function renderConversations(conversations) {
         }
         const hasNew = conv.new_count > 0;
         button.innerHTML = `<span class="conversation-name"></span><span class="conversation-meta"></span>${hasNew ? '<span class="new-dot"></span>' : ''}`;
-        button.querySelector('.conversation-name').textContent = conv.name || conv.title || '';
-        const meta = hasNew
+        button.querySelector('.conversation-name').textContent = conversationName(conv);
+        let meta = hasNew
             ? `${conv.new_count} new ${conv.new_count === 1 ? 'waffle' : 'waffles'}`
             : 'All caught up';
+        if (conv.kind === 'direct' && conv.peer && conv.peer.status === 'invited') {
+            meta = 'Invite pending';
+        } else if (conv.kind === 'direct' && conv.peer && conv.peer.status === 'gone') {
+            meta = 'They left';
+        } else if (conv.kind !== 'direct') {
+            meta = `Group · ${meta}`;
+        }
         button.querySelector('.conversation-meta').textContent = meta;
         button.onclick = () => selectConversation(conv);
         conversationsList.appendChild(button);
@@ -977,27 +913,27 @@ function selectConversation(conversation) {
     currentFeedSeenAt = conversation.last_seen_at ? new Date(conversation.last_seen_at) : null;
     document.getElementById('home-panel').classList.add('hidden');
     document.getElementById('conversation-detail').classList.remove('hidden');
-    document.getElementById('selected-conversation-title').textContent = conversation.name || conversation.title || '';
-    document.getElementById('invite-code-display').textContent = conversation.invite_code;
+    document.getElementById('selected-conversation-title').textContent = conversationName(conversation);
+    const isDirect = conversation.kind === 'direct';
+    document.getElementById('members-panel').classList.toggle('hidden', isDirect);
+    document.getElementById('nudge').classList.add('hidden');
     const fileInput = document.getElementById('video-file');
     if (fileInput) {
         fileInput.value = '';
     }
     document.getElementById('file-picker-label').textContent = 'No video selected';
     document.getElementById('upload-button').disabled = true;
-    document.getElementById('share-invite-button').disabled = false;
     document.getElementById('upload-status').textContent = '';
     const isOwner = conversation.role === 'owner';
-    document.getElementById('owner-panel').classList.toggle('hidden', !isOwner);
-    // AT Protocol space owners cannot leave their own space (the backend
-    // rejects it with 409), so the button is hidden for them.
-    const leaveButton = document.getElementById('leave-button');
-    if (leaveButton) {
-        leaveButton.classList.toggle('hidden', backend === 'atproto' && isOwner);
-    }
+    document.getElementById('owner-panel').classList.toggle('hidden', !isOwner || isDirect);
+    // Owners cannot leave their own space (the backend rejects it with 409).
+    document.getElementById('leave-button').classList.toggle('hidden', isOwner);
+    document.getElementById('leave-button').textContent = isDirect ? 'Leave chat' : 'Leave group';
     document.getElementById('rename-input').value = '';
     document.getElementById('manage-status').textContent = '';
-    loadMembers(conversation.id);
+    if (!isDirect) {
+        loadMembers(conversation.id);
+    }
     markConversationSeen(conversation.id);
 
     document.querySelectorAll('.conversation-card').forEach(card => {
@@ -1023,18 +959,9 @@ async function markConversationSeen(conversationId) {
     }
 }
 
-// normalizeMember accepts both member shapes: a bare username string (SQLite) or
-// an object with DID, handle, and role (AT Protocol).
 function normalizeMember(member) {
-    if (typeof member === 'string') {
-        return { id: member, name: member, role: '' };
-    }
-    const id = (member && (member.did || member.username)) || '';
-    return {
-        id: id,
-        name: (member && (member.handle || member.username)) || id,
-        role: (member && member.role) || ''
-    };
+    const id = (member && member.did) || '';
+    return { id: id, name: (member && member.handle) || id, role: (member && member.role) || '' };
 }
 
 async function loadMembers(conversationId) {
@@ -1052,9 +979,9 @@ async function loadMembers(conversationId) {
         if (!selectedConversation || selectedConversation.id !== conversationId) {
             return;
         }
-        const members = (Array.isArray(rawMembers) ? rawMembers : (rawMembers && rawMembers.members) || []).map(normalizeMember);
+        const members = ((rawMembers && rawMembers.members) || []).map(normalizeMember);
         const conversation = selectedConversation || {};
-        const ownerId = conversation.owner_did || conversation.owner_id || conversation.owner || '';
+        const ownerId = conversation.owner_did || '';
         const canManage = conversation.role === 'owner';
         members.forEach(member => {
             const row = document.createElement('div');
@@ -1069,14 +996,19 @@ async function loadMembers(conversationId) {
                 badge.className = 'owner-badge';
                 badge.textContent = 'owner';
                 nameWrap.appendChild(badge);
+            } else if (member.role === 'invited') {
+                const badge = document.createElement('span');
+                badge.className = 'owner-badge invited-badge';
+                badge.textContent = 'invited';
+                nameWrap.appendChild(badge);
             }
             row.appendChild(nameWrap);
             if (canManage && member.id !== currentUserId) {
                 const btn = document.createElement('button');
                 btn.className = 'secondary-button member-remove';
                 btn.type = 'button';
-                btn.textContent = 'Remove';
-                btn.onclick = () => removeMember(member);
+                btn.textContent = member.role === 'invited' ? 'Cancel' : 'Remove';
+                btn.onclick = () => member.role === 'invited' ? withdrawInvite(member) : removeMember(member);
                 row.appendChild(btn);
             }
             list.appendChild(row);
@@ -1086,17 +1018,53 @@ async function loadMembers(conversationId) {
     }
 }
 
-async function copyInviteCode() {
-    if (!selectedConversation) {
+async function inviteMember() {
+    if (!selectedConversation) return;
+    const input = document.getElementById('invite-handle');
+    const handle = normalize(input.value);
+    if (!handle) {
+        setMessage('manage-status', 'Enter their handle.');
         return;
     }
-    const code = selectedConversation.invite_code;
+    setLoading('invite-button', true);
     try {
-        await navigator.clipboard.writeText(code);
-        setMessage('upload-status', 'Invite code copied.');
+        const response = await fetch(`/api/conversations/${selectedConversation.id}/invites`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ handle }),
+        });
+        if (handleUnauthorizedResponse(response)) {
+            return;
+        }
+        if (!response.ok) {
+            setMessage('manage-status', await inviteErrorMessage(response, 'Could not send the invite.'));
+            return;
+        }
+        const data = await response.json();
+        input.value = '';
+        setMessage('manage-status', `Invite sent to @${data.handle}.`);
+        offerNudge(data.handle);
+        loadMembers(selectedConversation.id);
     } catch (error) {
-        console.error('Copy failed:', error);
-        window.prompt('Copy this invite code:', code);
+        console.error('Error inviting:', error);
+        setMessage('manage-status', 'Could not reach the server.');
+    } finally {
+        setLoading('invite-button', false);
+    }
+}
+
+async function withdrawInvite(member) {
+    if (!selectedConversation) return;
+    try {
+        const response = await fetch(`/api/conversations/${selectedConversation.id}/invites/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
+        if (handleUnauthorizedResponse(response)) {
+            return;
+        }
+        setMessage('manage-status', response.ok ? `Invite to @${member.name} cancelled.` : 'Could not cancel the invite.');
+        loadMembers(selectedConversation.id);
+    } catch (error) {
+        console.error('Error withdrawing invite:', error);
+        setMessage('manage-status', 'Could not reach the server.');
     }
 }
 
@@ -1107,7 +1075,7 @@ async function renameConversation() {
     const status = document.getElementById('manage-status');
     if (!name) { status.textContent = 'Enter a new name.'; return; }
     try {
-        const renamePayload = backend === 'atproto' ? { title: name } : { name };
+        const renamePayload = { title: name };
         const response = await fetch(`/api/conversations/${selectedConversation.id}/rename`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1134,30 +1102,6 @@ async function renameConversation() {
     }
 }
 
-async function rotateInvite() {
-    if (!selectedConversation) return;
-    const status = document.getElementById('manage-status');
-    if (!confirm('Generate a new invite code? The old code will stop working.')) return;
-    try {
-        const response = await fetch(`/api/conversations/${selectedConversation.id}/rotate-invite`, { method: 'POST' });
-        if (handleUnauthorizedResponse(response)) {
-            return;
-        }
-        if (!response.ok) {
-            status.textContent = response.status === 403 ? 'Only the owner can rotate the code.' : 'Could not rotate code.';
-            return;
-        }
-        const data = await response.json();
-        selectedConversation.invite_code = data.invite_code;
-        document.getElementById('invite-code-display').textContent = data.invite_code;
-        status.textContent = 'New invite code generated.';
-        loadConversations();
-    } catch (error) {
-        console.error('Error rotating invite:', error);
-        status.textContent = 'Error rotating code.';
-    }
-}
-
 async function removeMember(member) {
     if (!selectedConversation) return;
     if (!confirm(`Remove ${member.name} from the group?`)) return;
@@ -1181,7 +1125,8 @@ async function removeMember(member) {
 
 async function leaveConversation() {
     if (!selectedConversation || !currentUserId) return;
-    if (!confirm('Leave this group? You can rejoin with the invite code.')) return;
+    const what = selectedConversation.kind === 'direct' ? 'chat' : 'group';
+    if (!confirm(`Leave this ${what}? Someone will need to invite you again to rejoin.`)) return;
     const isOwner = selectedConversation.role === 'owner';
     try {
         const response = await fetch(`/api/conversations/${selectedConversation.id}/members/${encodeURIComponent(currentUserId)}`, { method: 'DELETE' });
@@ -1372,29 +1317,6 @@ function uploadVideo() {
     request.send(formData);
 }
 
-async function shareInvite() {
-    if (!selectedConversation) {
-        return;
-    }
-
-    const url = `${window.location.origin}/?invite=${encodeURIComponent(selectedConversation.invite_code)}`;
-    try {
-        if (navigator.share) {
-            await navigator.share({
-                title: 'Join my Wednesday Waffle',
-                url
-            });
-            return;
-        }
-
-        await navigator.clipboard.writeText(url);
-        setMessage('upload-status', 'Invite link copied.');
-    } catch (error) {
-        console.error('Invite sharing failed:', error);
-        window.prompt('Copy this invite link:', url);
-    }
-}
-
 // Video statuses that mean the backend is still working on the upload.
 const ACTIVE_VIDEO_STATUSES = ['pending', 'processing', 'publishing'];
 
@@ -1518,7 +1440,7 @@ function buildVideoHeader(video) {
     // so their ready videos are deletable too. Videos still being
     // published (pending/processing) are not, because the backend would
     // reject the delete with 409 while the upload job is live.
-    const canDelete = mine && (backend === 'atproto' ? (video.status === 'error' || video.status === 'ready') : true);
+    const canDelete = mine && (video.status === 'error' || video.status === 'ready');
     if (canDelete) {
         const deleteButton = document.createElement('button');
         deleteButton.type = 'button';

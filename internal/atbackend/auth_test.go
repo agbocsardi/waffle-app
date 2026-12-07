@@ -163,12 +163,12 @@ func (f *authFixture) seedSession(t *testing.T, did string, expiresAt time.Time)
 	return "cookie-token-" + did
 }
 
-func (f *authFixture) seedConversation(t *testing.T, id, did, title, invite string) {
+func (f *authFixture) seedConversation(t *testing.T, id, did, title string) {
 	t.Helper()
 	if _, err := f.db.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		id, "at://"+did+"/space/app.waffle.conversation/"+id, did, title, invite,
+		`INSERT INTO atp_conversations (id, space_uri, owner_did, title)
+		 VALUES (?, ?, ?, ?)`,
+		id, "at://"+did+"/space/app.waffle.conversation/"+id, did, title,
 	); err != nil {
 		t.Fatalf("insert conversation: %v", err)
 	}
@@ -408,7 +408,16 @@ func TestLoginWithoutWiring(t *testing.T) {
 func TestMeReportsViewerAndConversations(t *testing.T) {
 	f := newAuthFixture(t)
 	token := f.seedSession(t, authAliceDID, authNow.Add(time.Hour))
-	f.seedConversation(t, "conv-1", authAliceDID, "Family", "happy-blue-waffle")
+	f.seedConversation(t, "conv-1", authAliceDID, "Family")
+	if err := f.db.CreateATPInvite("conv-1", "did:plc:bob", "bob.test", authAliceDID); err != nil {
+		t.Fatalf("seed invite: %v", err)
+	}
+	if _, err := f.db.Exec(`INSERT INTO atp_conversations (id, space_uri, owner_did, title) VALUES ('conv-bob', 'at://bob/space', ?, 'Bobs')`, authAliceDID); err != nil {
+		t.Fatalf("seed bob conversation: %v", err)
+	}
+	if err := f.db.CreateATPInvite("conv-bob", authAliceDID, authAliceHandle, authAliceDID); err != nil {
+		t.Fatalf("seed alice invite: %v", err)
+	}
 
 	rec := httptest.NewRecorder()
 	f.srv.Me(rec, withCookie(httptest.NewRequest(http.MethodGet, "/api/me", nil), ATPSessionCookieName, token))
@@ -419,26 +428,33 @@ func TestMeReportsViewerAndConversations(t *testing.T) {
 	var body struct {
 		DID           string `json:"did"`
 		Handle        string `json:"handle"`
-		Username      string `json:"username"`
 		Conversations []struct {
-			ID         string `json:"id"`
-			Title      string `json:"title"`
-			InviteCode string `json:"invite_code"`
-			Role       string `json:"role"`
-			OwnerDID   string `json:"owner_did"`
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+			Title    string `json:"title"`
+			Role     string `json:"role"`
+			OwnerDID string `json:"owner_did"`
 		} `json:"conversations"`
+		Invites []struct {
+			ConversationID string `json:"conversation_id"`
+			Title          string `json:"title"`
+		} `json:"invites"`
 	}
 	decodeJSON(t, rec, &body)
 
-	if body.DID != authAliceDID || body.Handle != authAliceHandle || body.Username != authAliceHandle {
+	if body.DID != authAliceDID || body.Handle != authAliceHandle {
 		t.Fatalf("viewer = %+v", body)
 	}
 	if len(body.Conversations) != 1 {
 		t.Fatalf("conversations = %+v, want one", body.Conversations)
 	}
 	conv := body.Conversations[0]
-	if conv.ID != "conv-1" || conv.Title != "Family" || conv.InviteCode != "happy-blue-waffle" || conv.Role != "owner" || conv.OwnerDID != authAliceDID {
+	if conv.ID != "conv-1" || conv.Title != "Family" || conv.Kind != "group" || conv.Role != "owner" || conv.OwnerDID != authAliceDID {
 		t.Fatalf("conversation = %+v", conv)
+	}
+	// Invites sent by alice are not hers to answer; the one addressed to her is.
+	if len(body.Invites) != 1 || body.Invites[0].ConversationID != "conv-bob" || body.Invites[0].Title != "Bobs" {
+		t.Fatalf("invites = %+v", body.Invites)
 	}
 }
 

@@ -151,6 +151,7 @@ func buildE2EServer(t *testing.T, d *storage.DB, opts e2eServerOptions) (*httpte
 		Sealer:       wiring.Sealer,
 		Creds:        wiring.Creds,
 		OAuth:        oauthClient,
+		Handles:      oauthClient,
 		OAuthConfig:  oauthCfg,
 		OAuthLogin:   true,
 		Spaces:       sp,
@@ -284,14 +285,13 @@ func TestSnowglobeE2E(t *testing.T) {
 		t.Fatalf("create conversation status = %d body=%s", resp.StatusCode, string(body))
 	}
 	var conv struct {
-		ID         string `json:"id"`
-		SpaceURI   string `json:"space_uri"`
-		InviteCode string `json:"invite_code"`
+		ID       string `json:"id"`
+		SpaceURI string `json:"space_uri"`
 	}
 	if err := json.Unmarshal(body, &conv); err != nil {
 		t.Fatalf("decode conversation: %v", err)
 	}
-	if conv.ID == "" || conv.SpaceURI == "" || conv.InviteCode == "" {
+	if conv.ID == "" || conv.SpaceURI == "" {
 		t.Fatalf("incomplete conversation response: %+v", conv)
 	}
 	t.Cleanup(func() {
@@ -303,13 +303,9 @@ func TestSnowglobeE2E(t *testing.T) {
 		}
 	})
 
-	// 3. Bob joins via invite (cross-PDS PutMember using Alice's stored owner session).
-	resp, body = doJSON(t, bobClient, http.MethodPost, ts.URL+"/api/conversations/join", map[string]string{
-		"invite_code": conv.InviteCode,
-	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("bob join status = %d body=%s", resp.StatusCode, string(body))
-	}
+	// 3. Alice invites Bob by handle; Bob accepts (cross-PDS PutMember using
+	// Alice's stored owner session).
+	inviteAndAcceptE2E(t, aliceClient, bobClient, ts.URL, conv.ID, bobLogin.Handle)
 
 	// 4. Bob uploads real MP4 -> 202, poll Alice's feed until ready.
 	var mpBuf bytes.Buffer

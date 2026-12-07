@@ -177,10 +177,9 @@ type seededState struct {
 	state    string
 	verifier string
 	dpopKey  *ecdsa.PrivateKey
-	invite   string
 }
 
-func (f *oauthFixture) seedState(t *testing.T, state, invite string) seededState {
+func (f *oauthFixture) seedState(t *testing.T, state string) seededState {
 	t.Helper()
 	key, err := dpop.GenerateKey()
 	if err != nil {
@@ -209,7 +208,6 @@ func (f *oauthFixture) seedState(t *testing.T, state, invite string) seededState
 		ExpectedDID: oauthAliceDID,
 		PDSURL:      oauthPDS,
 		RedirectURI: oauthPublic + "/oauth/callback",
-		InviteCode:  invite,
 		DPoPNonce:   "nonce-1",
 		VerifierEnc: verifierEnc,
 		DPoPKeyEnc:  keyEnc,
@@ -217,7 +215,7 @@ func (f *oauthFixture) seedState(t *testing.T, state, invite string) seededState
 	}, oauthNow); err != nil {
 		t.Fatalf("CreateATPOAuthState: %v", err)
 	}
-	return seededState{state: state, verifier: verifier, dpopKey: key, invite: invite}
+	return seededState{state: state, verifier: verifier, dpopKey: key}
 }
 
 func (f *oauthFixture) callbackRequest(query url.Values, host string) *http.Request {
@@ -328,7 +326,7 @@ func TestOAuthStartStoresSealedStateAndReturnsAuthorizeURL(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	f.srv.OAuthStart(rec, oauthPOST(`{"input":"alice.test","invite_code":"invite-42"}`))
+	f.srv.OAuthStart(rec, oauthPOST(`{"input":"alice.test"}`))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
 	}
@@ -346,9 +344,6 @@ func TestOAuthStartStoresSealedStateAndReturnsAuthorizeURL(t *testing.T) {
 	st, err := f.db.ConsumeATPOAuthState(hashSessionToken("state-1"), oauthNow)
 	if err != nil {
 		t.Fatalf("ConsumeATPOAuthState: %v", err)
-	}
-	if st.InviteCode != "invite-42" {
-		t.Fatalf("invite code = %q, want it preserved", st.InviteCode)
 	}
 	if st.Issuer != oauthIssuer || st.ExpectedDID != oauthAliceDID || st.PDSURL != oauthPDS {
 		t.Fatalf("state = %+v", st)
@@ -513,8 +508,8 @@ func TestOAuthStartReportsCapacity(t *testing.T) {
 		if _, err := tx.Exec(`
 			INSERT INTO atp_oauth_states (
 				state_hash, client_id, issuer, expected_did, pds_url, redirect_uri,
-				invite_code, dpop_nonce, pkce_verifier_enc, dpop_key_enc, expires_at
-			) VALUES (?, '', '', '', '', '', '', '', X'00', X'00', ?)`,
+				dpop_nonce, pkce_verifier_enc, dpop_key_enc, expires_at
+			) VALUES (?, '', '', '', '', '', '', X'00', X'00', ?)`,
 			fmt.Sprintf("filler-%d", i), oauthNow.Add(time.Hour).Unix(),
 		); err != nil {
 			tx.Rollback()
@@ -550,7 +545,7 @@ func TestOAuthCallbackSetsNoStoreHeaders(t *testing.T) {
 
 func TestOAuthCallbackDeniedLoginBurnsState(t *testing.T) {
 	f := newOAuthFixture(t)
-	f.seedState(t, "state-1", "")
+	f.seedState(t, "state-1")
 
 	rec := f.callback(t, url.Values{"error": {"access_denied"}, "state": {"state-1"}})
 	if rec.Code != http.StatusSeeOther {
@@ -585,7 +580,7 @@ func TestOAuthCallbackRejectsMalformedCallbacks(t *testing.T) {
 	for name, query := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newOAuthFixture(t)
-			f.seedState(t, "state-1", "")
+			f.seedState(t, "state-1")
 			rec := f.callback(t, query)
 			if rec.Code != http.StatusSeeOther {
 				t.Fatalf("status = %d, want 303", rec.Code)
@@ -600,7 +595,7 @@ func TestOAuthCallbackRejectsMalformedCallbacks(t *testing.T) {
 func TestOAuthCallbackRejectsForeignHost(t *testing.T) {
 	f := newOAuthFixture(t)
 	f.srv.AllowedHost = "waffle.example.com"
-	f.seedState(t, "state-1", "")
+	f.seedState(t, "state-1")
 
 	rec := httptest.NewRecorder()
 	f.srv.OAuthCallback(rec, f.callbackRequest(url.Values{"code": {"abc"}, "state": {"state-1"}, "iss": {oauthIssuer}}, "evil.example.com"))
@@ -618,7 +613,7 @@ func TestOAuthCallbackRejectsForeignHost(t *testing.T) {
 
 func TestOAuthCallbackSignsTheBrowserIn(t *testing.T) {
 	f := newOAuthFixture(t)
-	seeded := f.seedState(t, "state-1", "")
+	seeded := f.seedState(t, "state-1")
 	f.flow.exchangeToken = oauth.TokenSet{
 		DID:          oauthAliceDID,
 		PDSURL:       oauthPDS,
@@ -694,20 +689,9 @@ func TestOAuthCallbackSignsTheBrowserIn(t *testing.T) {
 	}
 }
 
-func TestOAuthCallbackKeepsInviteCode(t *testing.T) {
-	f := newOAuthFixture(t)
-	f.seedState(t, "state-1", "invite/42")
-	f.flow.exchangeToken = oauth.TokenSet{DID: oauthAliceDID, PDSURL: oauthPDS, Issuer: oauthIssuer}
-
-	rec := f.callback(t, url.Values{"code": {"abc"}, "state": {"state-1"}, "iss": {oauthIssuer}})
-	if loc := rec.Header().Get("Location"); loc != "/?invite=invite%2F42" {
-		t.Fatalf("location = %q", loc)
-	}
-}
-
 func TestOAuthCallbackKeepsExistingHandle(t *testing.T) {
 	f := newOAuthFixture(t)
-	f.seedState(t, "state-1", "")
+	f.seedState(t, "state-1")
 	f.flow.exchangeToken = oauth.TokenSet{DID: oauthAliceDID, PDSURL: oauthPDS, Issuer: oauthIssuer}
 	if err := f.db.UpsertATPAccount(storage.ATPAccountRow{
 		DID: oauthAliceDID, Handle: "alice.test", PDSURL: oauthPDS,
@@ -733,7 +717,7 @@ func TestOAuthCallbackMapsExchangeFailures(t *testing.T) {
 	for name, exchangeErr := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newOAuthFixture(t)
-			f.seedState(t, "state-1", "")
+			f.seedState(t, "state-1")
 			f.flow.exchangeErr = exchangeErr
 
 			rec := f.callback(t, url.Values{"code": {"abc"}, "state": {"state-1"}, "iss": {"https://evil.example.com"}})
@@ -761,8 +745,8 @@ func TestOAuthCallbackMapsExchangeFailures(t *testing.T) {
 
 func TestOAuthCallbackUnsealsWithMatchingState(t *testing.T) {
 	f := newOAuthFixture(t)
-	f.seedState(t, "state-1", "")
-	f.seedState(t, "state-2", "")
+	f.seedState(t, "state-1")
+	f.seedState(t, "state-2")
 	f.flow.exchangeToken = oauth.TokenSet{DID: oauthAliceDID, PDSURL: oauthPDS, Issuer: oauthIssuer}
 
 	// The verifier sealed for state-1 must not open for state-2, so no state can
@@ -786,7 +770,7 @@ func TestOAuthCallbackUnsealsWithMatchingState(t *testing.T) {
 
 func TestOAuthCallbackWithoutWiring(t *testing.T) {
 	f := newOAuthFixture(t)
-	f.seedState(t, "state-1", "")
+	f.seedState(t, "state-1")
 	f.srv.OAuthStore = nil
 
 	rec := f.callback(t, url.Values{"code": {"abc"}, "state": {"state-1"}, "iss": {oauthIssuer}})

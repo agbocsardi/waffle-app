@@ -76,6 +76,8 @@ WAFFLE_DB=/data/waffle.db
 WAFFLE_VIDEOS_DIR=/data/videos
 WAFFLE_PUBLIC_URL=https://waffle.example.com
 WAFFLE_SECURE_COOKIES=true
+WAFFLE_SECRET_KEY=<head -c 32 /dev/urandom | base64>
+WAFFLE_BLOB_CACHE_DIR=/data/blobcache
 WAFFLE_SESSION_MAX_AGE=2592000
 ```
 

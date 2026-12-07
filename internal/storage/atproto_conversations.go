@@ -3,52 +3,101 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 )
 
 // ATPConversationSummary is one conversation as seen by one of its members. It
 // carries the caller's role plus the unread count and last activity the home
-// screen needs.
+// screen needs. For a direct conversation, Peer* describe the other person.
 type ATPConversationSummary struct {
 	ID            string
 	SpaceURI      string
 	OwnerDID      string
 	Title         string
-	InviteCode    string
+	Kind          string
 	Role          string
 	CreatedAt     time.Time
 	NewCount      int
 	LatestVideoAt *time.Time
 	LastSeenAt    *time.Time
+
+	PeerDID    string
+	PeerHandle string
+	// PeerJoined reports the peer is a member; PeerInvited that their invite
+	// is still pending. Both false means they declined or left.
+	PeerJoined  bool
+	PeerInvited bool
 }
 
-// CreateATPConversation inserts a personal-space conversation and its owner
-// membership in one transaction.
-func (db *DB) CreateATPConversation(id, spaceURI, ownerDID, ownerHandle, title, inviteCode string) error {
-	return db.CreateATPConversationInGroup(id, spaceURI, "", ownerDID, ownerHandle, title, inviteCode)
+// conversationColumns is the column list scanned by scanTargets.
+const conversationColumns = `id, space_uri, group_did, owner_did, title, kind, peer_did, peer_handle, created_at`
+
+func (c *ATPConversation) scanTargets() []any {
+	return []any{&c.ID, &c.SpaceURI, &c.GroupDID, &c.OwnerDID, &c.Title, &c.Kind, &c.PeerDID, &c.PeerHandle, &c.CreatedAt}
 }
 
-// CreateATPConversationInGroup inserts a conversation (optionally owned by an
-// atgrp group DID) and its owner membership in one transaction.
-func (db *DB) CreateATPConversationInGroup(id, spaceURI, groupDID, ownerDID, ownerHandle, title, inviteCode string) error {
+// IsUniqueViolation reports whether err is a SQLite UNIQUE constraint failure.
+// String matching avoids depending on the driver's typed error.
+func IsUniqueViolation(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint")
+}
+
+// CreateATPConversation inserts a personal-space group conversation and its
+// owner membership in one transaction.
+func (db *DB) CreateATPConversation(id, spaceURI, ownerDID, ownerHandle, title string) error {
+	return db.CreateATPConversationInGroup(id, spaceURI, "", ownerDID, ownerHandle, title)
+}
+
+// CreateATPConversationInGroup inserts a group conversation (optionally owned
+// by an atgrp group DID) and its owner membership in one transaction.
+func (db *DB) CreateATPConversationInGroup(id, spaceURI, groupDID, ownerDID, ownerHandle, title string) error {
+	return db.createConversation(ATPConversation{
+		ID: id, SpaceURI: spaceURI, GroupDID: groupDID, OwnerDID: ownerDID, Title: title, Kind: KindGroup,
+	}, ownerHandle)
+}
+
+// CreateATPDirectConversation inserts a 1:1 between the owner and peer: the
+// conversation, the owner's membership and the peer's pending invite, in one
+// transaction. A second 1:1 for the same pair fails with a UNIQUE violation.
+func (db *DB) CreateATPDirectConversation(id, spaceURI, groupDID, ownerDID, ownerHandle, peerDID, peerHandle string) error {
+	return db.createConversation(ATPConversation{
+		ID: id, SpaceURI: spaceURI, GroupDID: groupDID, OwnerDID: ownerDID,
+		Kind: KindDirect, PeerDID: peerDID, PeerHandle: peerHandle,
+	}, ownerHandle)
+}
+
+func (db *DB) createConversation(c ATPConversation, ownerHandle string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin create atproto conversation: %w", err)
 	}
 	defer tx.Rollback()
 
+	var directKey any
+	if c.Kind == KindDirect {
+		directKey = directPairKey(c.OwnerDID, c.PeerDID)
+	}
 	if _, err := tx.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, group_did, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
-		id, spaceURI, groupDID, ownerDID, title, inviteCode,
+		`INSERT INTO atp_conversations (id, space_uri, group_did, owner_did, title, kind, peer_did, peer_handle, direct_key)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.SpaceURI, c.GroupDID, c.OwnerDID, c.Title, c.Kind, c.PeerDID, c.PeerHandle, directKey,
 	); err != nil {
 		return fmt.Errorf("create atproto conversation: %w", err)
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO atp_members (conversation_id, did, handle, role) VALUES (?, ?, ?, 'owner')`,
-		id, ownerDID, ownerHandle,
+		c.ID, c.OwnerDID, ownerHandle,
 	); err != nil {
 		return fmt.Errorf("create atproto conversation owner: %w", err)
+	}
+	if c.Kind == KindDirect {
+		if _, err := tx.Exec(
+			`INSERT INTO atp_invites (conversation_id, invitee_did, invitee_handle, inviter_did) VALUES (?, ?, ?, ?)`,
+			c.ID, c.PeerDID, c.PeerHandle, c.OwnerDID,
+		); err != nil {
+			return fmt.Errorf("create atproto direct invite: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit atproto conversation: %w", err)
@@ -56,20 +105,27 @@ func (db *DB) CreateATPConversationInGroup(id, spaceURI, groupDID, ownerDID, own
 	return nil
 }
 
-// GetATPConversationByInvite loads a conversation by its invite code. It returns
-// sql.ErrNoRows when the code does not match any conversation.
-func (db *DB) GetATPConversationByInvite(inviteCode string) (*ATPConversation, error) {
+// directPairKey is the order-independent key of a DID pair.
+func directPairKey(a, b string) string {
+	if b < a {
+		a, b = b, a
+	}
+	return a + " " + b
+}
+
+// GetATPDirectConversation finds the 1:1 between two DIDs in either direction,
+// returning sql.ErrNoRows when there is none.
+func (db *DB) GetATPDirectConversation(a, b string) (*ATPConversation, error) {
 	conv := &ATPConversation{}
 	err := db.QueryRow(
-		`SELECT id, space_uri, group_did, owner_did, title, invite_code, created_at
-		 FROM atp_conversations WHERE invite_code = ?`,
-		inviteCode,
-	).Scan(&conv.ID, &conv.SpaceURI, &conv.GroupDID, &conv.OwnerDID, &conv.Title, &conv.InviteCode, &conv.CreatedAt)
+		`SELECT `+conversationColumns+` FROM atp_conversations WHERE direct_key = ?`,
+		directPairKey(a, b),
+	).Scan(conv.scanTargets()...)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows
 		}
-		return nil, fmt.Errorf("get atproto conversation by invite: %w", err)
+		return nil, fmt.Errorf("get atproto direct conversation: %w", err)
 	}
 	return conv, nil
 }
@@ -89,7 +145,7 @@ func (db *DB) GetATPConversationByInvite(inviteCode string) (*ATPConversation, e
 // same resolution the SQLite backend's upload timestamps have.
 func (db *DB) ListATPConversationsForDID(did string) ([]ATPConversationSummary, error) {
 	rows, err := db.Query(`
-		SELECT c.id, c.space_uri, c.owner_did, c.title, c.invite_code, c.created_at, m.role, m.last_seen_at,
+		SELECT c.id, c.space_uri, c.owner_did, c.title, c.kind, c.created_at, m.role, m.last_seen_at,
 		       (
 		           SELECT COUNT(*)
 		           FROM atp_videos v
@@ -110,7 +166,21 @@ func (db *DB) ListATPConversationsForDID(did string) ([]ATPConversationSummary, 
 		           WHERE v.conversation_id = c.id
 		           ORDER BY julianday(substr(v.created_at, 1, 19)) DESC, v.id DESC
 		           LIMIT 1
-		       ) AS latest_video_at
+		       ) AS latest_video_at,
+		       CASE WHEN c.kind = 'direct' THEN
+		           CASE WHEN c.owner_did = m.did THEN c.peer_did ELSE c.owner_did END
+		       ELSE '' END AS peer_did,
+		       CASE WHEN c.kind = 'direct' THEN
+		           CASE WHEN c.owner_did = m.did THEN c.peer_handle
+		                ELSE COALESCE((SELECT o.handle FROM atp_members o
+		                               WHERE o.conversation_id = c.id AND o.did = c.owner_did), '') END
+		       ELSE '' END AS peer_handle,
+		       CASE WHEN c.kind = 'direct' THEN EXISTS (
+		           SELECT 1 FROM atp_members p WHERE p.conversation_id = c.id AND p.did <> m.did
+		       ) ELSE 0 END AS peer_joined,
+		       CASE WHEN c.kind = 'direct' THEN EXISTS (
+		           SELECT 1 FROM atp_invites i WHERE i.conversation_id = c.id AND i.invitee_did <> m.did
+		       ) ELSE 0 END AS peer_invited
 		FROM atp_conversations c
 		JOIN atp_members m ON m.conversation_id = c.id
 		WHERE m.did = ?
@@ -126,8 +196,8 @@ func (db *DB) ListATPConversationsForDID(did string) ([]ATPConversationSummary, 
 		s := ATPConversationSummary{}
 		var lastSeen, latest sql.NullTime
 		if err := rows.Scan(
-			&s.ID, &s.SpaceURI, &s.OwnerDID, &s.Title, &s.InviteCode, &s.CreatedAt, &s.Role, &lastSeen,
-			&s.NewCount, &latest,
+			&s.ID, &s.SpaceURI, &s.OwnerDID, &s.Title, &s.Kind, &s.CreatedAt, &s.Role, &lastSeen,
+			&s.NewCount, &latest, &s.PeerDID, &s.PeerHandle, &s.PeerJoined, &s.PeerInvited,
 		); err != nil {
 			return nil, fmt.Errorf("scan atproto conversation: %w", err)
 		}
@@ -182,22 +252,6 @@ func (db *DB) MarkATPSeen(conversationID, did string, seenAt time.Time) error {
 	)
 	if err != nil {
 		return fmt.Errorf("mark atproto seen: %w", err)
-	}
-	return nil
-}
-
-// RotateATPInviteCode replaces a conversation's invite code. The UNIQUE
-// constraint rejects codes already used by another conversation.
-func (db *DB) RotateATPInviteCode(conversationID, newCode string) error {
-	res, err := db.Exec(
-		`UPDATE atp_conversations SET invite_code = ? WHERE id = ?`,
-		newCode, conversationID,
-	)
-	if err != nil {
-		return fmt.Errorf("rotate atproto invite code: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("atproto conversation not found")
 	}
 	return nil
 }

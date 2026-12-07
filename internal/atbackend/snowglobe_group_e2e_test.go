@@ -33,9 +33,8 @@ type e2eAccount struct {
 
 // e2eConversation is the create-conversation response the group flow asserts on.
 type e2eConversation struct {
-	ID         string `json:"id"`
-	SpaceURI   string `json:"space_uri"`
-	InviteCode string `json:"invite_code"`
+	ID       string `json:"id"`
+	SpaceURI string `json:"space_uri"`
 }
 
 // e2eVideo is one entry of the video list.
@@ -61,15 +60,20 @@ func loginE2E(t *testing.T, c *http.Client, baseURL, pds, identifier, password s
 	return acct
 }
 
-// joinE2E redeems an invite code, requiring a successful join.
-func joinE2E(t *testing.T, c *http.Client, baseURL, code string) {
+// inviteAndAcceptE2E has the owner invite handle and the invitee accept,
+// requiring both to succeed.
+func inviteAndAcceptE2E(t *testing.T, owner, invitee *http.Client, baseURL, convID, handle string) {
 	t.Helper()
 
-	resp, body := doJSON(t, c, http.MethodPost, baseURL+"/api/conversations/join", map[string]string{
-		"invite_code": code,
+	resp, body := doJSON(t, owner, http.MethodPost, baseURL+"/api/conversations/"+convID+"/invites", map[string]string{
+		"handle": handle,
 	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("invite %s status = %d body=%s", handle, resp.StatusCode, string(body))
+	}
+	resp, body = doJSON(t, invitee, http.MethodPost, baseURL+"/api/invites/"+convID+"/accept", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("join status = %d body=%s", resp.StatusCode, string(body))
+		t.Fatalf("accept status = %d body=%s", resp.StatusCode, string(body))
 	}
 }
 
@@ -289,7 +293,7 @@ func TestSnowglobeGroupConversation(t *testing.T) {
 	if err := json.Unmarshal(body, &conv); err != nil {
 		t.Fatalf("decode conversation: %v", err)
 	}
-	if conv.ID == "" || conv.SpaceURI == "" || conv.InviteCode == "" {
+	if conv.ID == "" || conv.SpaceURI == "" {
 		t.Fatalf("incomplete conversation response: %+v", conv)
 	}
 	stored, err := db.GetATPConversation(conv.ID)
@@ -311,8 +315,8 @@ func TestSnowglobeGroupConversation(t *testing.T) {
 		}
 	})
 
-	// 3. Bob joins the group through the invite code.
-	joinE2E(t, bobClient, ts.URL, conv.InviteCode)
+	// 3. Alice invites Bob by handle and Bob accepts.
+	inviteAndAcceptE2E(t, aliceClient, bobClient, ts.URL, conv.ID, bob.Handle)
 
 	// 4. Bob uploads the fixture and waits for the job to publish it.
 	uploadE2E(t, bobClient, ts.URL, conv.ID, fixturePath)
@@ -340,7 +344,7 @@ func TestSnowglobeGroupConversation(t *testing.T) {
 
 	// 7. Charlie joins and then leaves on his own credentials; the host must
 	// refuse a fresh space credential for him afterwards.
-	joinE2E(t, charlieClient, ts.URL, conv.InviteCode)
+	inviteAndAcceptE2E(t, aliceClient, charlieClient, ts.URL, conv.ID, charlie.Handle)
 	removeMemberE2E(t, charlieClient, ts.URL, conv.ID, charlie.DID)
 	if err := spaceCredentialE2E(t, srv, sp, charlie.DID, stored.SpaceURI); !errors.Is(err, spaces.ErrForbidden) {
 		t.Fatalf("host-side GetSpaceCredential for self-left charlie = %v, want ErrForbidden", err)

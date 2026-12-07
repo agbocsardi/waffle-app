@@ -18,7 +18,6 @@ type ATPOAuthState struct {
 	ExpectedDID string
 	PDSURL      string
 	RedirectURI string
-	InviteCode  string
 	DPoPNonce   string
 	VerifierEnc []byte
 	DPoPKeyEnc  []byte
@@ -59,11 +58,11 @@ func (db *DB) CreateATPOAuthState(s ATPOAuthState, now time.Time) error {
 	if _, err := tx.Exec(`
 		INSERT INTO atp_oauth_states (
 			state_hash, client_id, issuer, expected_did, pds_url, redirect_uri,
-			invite_code, dpop_nonce, pkce_verifier_enc, dpop_key_enc, expires_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			dpop_nonce, pkce_verifier_enc, dpop_key_enc, expires_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		s.StateHash, s.ClientID, s.Issuer, s.ExpectedDID, s.PDSURL, s.RedirectURI,
-		s.InviteCode, s.DPoPNonce, s.VerifierEnc, s.DPoPKeyEnc, s.ExpiresAt.UTC().Unix(),
+		s.DPoPNonce, s.VerifierEnc, s.DPoPKeyEnc, s.ExpiresAt.UTC().Unix(),
 	); err != nil {
 		return fmt.Errorf("create atproto oauth state: %w", err)
 	}
@@ -82,14 +81,14 @@ func (db *DB) ConsumeATPOAuthState(stateHash string, now time.Time) (*ATPOAuthSt
 	row := db.QueryRow(`
 		DELETE FROM atp_oauth_states WHERE state_hash = ?
 		RETURNING state_hash, client_id, issuer, expected_did, pds_url, redirect_uri,
-		          invite_code, dpop_nonce, pkce_verifier_enc, dpop_key_enc, expires_at
+		          dpop_nonce, pkce_verifier_enc, dpop_key_enc, expires_at
 	`, stateHash)
 
 	s := &ATPOAuthState{}
 	var expiresAt int64
 	if err := row.Scan(
 		&s.StateHash, &s.ClientID, &s.Issuer, &s.ExpectedDID, &s.PDSURL, &s.RedirectURI,
-		&s.InviteCode, &s.DPoPNonce, &s.VerifierEnc, &s.DPoPKeyEnc, &expiresAt,
+		&s.DPoPNonce, &s.VerifierEnc, &s.DPoPKeyEnc, &expiresAt,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows

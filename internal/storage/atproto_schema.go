@@ -6,14 +6,24 @@ import (
 	"time"
 )
 
+// Conversation kinds. A direct conversation is a 1:1 between its owner and
+// one peer; a group has a title and any number of members.
+const (
+	KindGroup  = "group"
+	KindDirect = "direct"
+)
+
 // ATPConversation is one Waffle conversation backed by an AT Protocol space.
 type ATPConversation struct {
-	ID         string
-	SpaceURI   string
-	GroupDID   string
-	OwnerDID   string
-	Title      string
-	InviteCode string
+	ID       string
+	SpaceURI string
+	GroupDID string
+	OwnerDID string
+	Title    string
+	Kind     string
+	// PeerDID and PeerHandle name the invited side of a direct conversation.
+	PeerDID    string
+	PeerHandle string
 	CreatedAt  time.Time
 }
 
@@ -58,8 +68,13 @@ func migrateATProto(db *sql.DB) error {
 			space_uri   TEXT UNIQUE NOT NULL,
 			owner_did   TEXT NOT NULL REFERENCES atp_accounts(did),
 			title       TEXT NOT NULL,
-			invite_code TEXT UNIQUE NOT NULL,
-			created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+			created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+			group_did   TEXT NOT NULL DEFAULT '',
+			kind        TEXT NOT NULL DEFAULT 'group',
+			peer_did    TEXT NOT NULL DEFAULT '',
+			peer_handle TEXT NOT NULL DEFAULT '',
+			-- direct_key is the sorted DID pair of a 1:1, so each pair has one.
+			direct_key  TEXT UNIQUE
 		);
 
 		CREATE TABLE IF NOT EXISTS atp_members (
@@ -74,6 +89,20 @@ func migrateATProto(db *sql.DB) error {
 
 		CREATE INDEX IF NOT EXISTS idx_atp_members_did
 		ON atp_members(did);
+
+		-- A pending invitation. The invitee may not have signed in yet, so the
+		-- DID has no account foreign key. Accepting or declining deletes the row.
+		CREATE TABLE IF NOT EXISTS atp_invites (
+			conversation_id TEXT NOT NULL REFERENCES atp_conversations(id) ON DELETE CASCADE,
+			invitee_did     TEXT NOT NULL,
+			invitee_handle  TEXT NOT NULL,
+			inviter_did     TEXT NOT NULL,
+			created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (conversation_id, invitee_did)
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_atp_invites_invitee
+		ON atp_invites(invitee_did);
 
 		CREATE TABLE IF NOT EXISTS atp_videos (
 			id              TEXT PRIMARY KEY,
@@ -112,7 +141,6 @@ func migrateATProto(db *sql.DB) error {
 			expected_did      TEXT NOT NULL DEFAULT '',
 			pds_url           TEXT NOT NULL DEFAULT '',
 			redirect_uri      TEXT NOT NULL,
-			invite_code       TEXT NOT NULL DEFAULT '',
 			dpop_nonce        TEXT NOT NULL DEFAULT '',
 			pkce_verifier_enc BLOB NOT NULL,
 			dpop_key_enc      BLOB NOT NULL,
@@ -143,9 +171,70 @@ func migrateATProto(db *sql.DB) error {
 		}
 	}
 
+	if err := dropConversationInviteCodes(db); err != nil {
+		return err
+	}
+
 	// Start the index clock above whatever this database already holds, so the
 	// strictly-increasing guarantee survives a restart or a backwards clock step.
 	return seedIndexWatermark(db)
+}
+
+// dropConversationInviteCodes rebuilds an atp_conversations table created while
+// conversations were joined by invite code. The UNIQUE NOT NULL invite_code
+// column cannot be dropped in place, so the rows move to a fresh table of the
+// current shape. Every existing conversation was a group.
+func dropConversationInviteCodes(db *sql.DB) error {
+	var hasInvite int
+	if err := db.QueryRow(
+		`SELECT COUNT(*) FROM pragma_table_info('atp_conversations') WHERE name = 'invite_code'`,
+	).Scan(&hasInvite); err != nil {
+		return fmt.Errorf("inspect atp_conversations: %w", err)
+	}
+	if hasInvite == 0 {
+		return nil
+	}
+
+	// Foreign keys must be off while the referenced table is swapped, or the
+	// DROP would cascade into members and videos. Row IDs are copied verbatim,
+	// so the references into the rebuilt table stay intact. The pragma is a no-op inside
+	// a transaction, so it is toggled around it.
+	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+		return fmt.Errorf("disable foreign keys: %w", err)
+	}
+	defer db.Exec(`PRAGMA foreign_keys = ON`)
+
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin invite-code migration: %w", err)
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		`CREATE TABLE atp_conversations_new (
+			id          TEXT PRIMARY KEY,
+			space_uri   TEXT UNIQUE NOT NULL,
+			owner_did   TEXT NOT NULL REFERENCES atp_accounts(did),
+			title       TEXT NOT NULL,
+			created_at  DATETIME DEFAULT CURRENT_TIMESTAMP,
+			group_did   TEXT NOT NULL DEFAULT '',
+			kind        TEXT NOT NULL DEFAULT 'group',
+			peer_did    TEXT NOT NULL DEFAULT '',
+			peer_handle TEXT NOT NULL DEFAULT '',
+			direct_key  TEXT UNIQUE
+		)`,
+		`INSERT INTO atp_conversations_new (id, space_uri, owner_did, title, created_at, group_did)
+		 SELECT id, space_uri, owner_did, title, created_at, group_did FROM atp_conversations`,
+		`DROP TABLE atp_conversations`,
+		`ALTER TABLE atp_conversations_new RENAME TO atp_conversations`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("drop atp_conversations.invite_code: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit invite-code migration: %w", err)
+	}
+	return nil
 }
 
 // seedIndexWatermark advances the shared index clock past the highest indexed_at
@@ -169,10 +258,9 @@ func seedIndexWatermark(db *sql.DB) error {
 func (db *DB) GetATPConversation(id string) (*ATPConversation, error) {
 	conv := &ATPConversation{}
 	err := db.QueryRow(
-		`SELECT id, space_uri, group_did, owner_did, title, invite_code, created_at
-		 FROM atp_conversations WHERE id = ?`,
+		`SELECT `+conversationColumns+` FROM atp_conversations WHERE id = ?`,
 		id,
-	).Scan(&conv.ID, &conv.SpaceURI, &conv.GroupDID, &conv.OwnerDID, &conv.Title, &conv.InviteCode, &conv.CreatedAt)
+	).Scan(conv.scanTargets()...)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows
