@@ -57,6 +57,13 @@ func (c *Client) RefreshWithSigner(ctx context.Context, did, issuer, clientID, r
 	}
 	prover.SetNonce(server.Issuer, dpopNonce)
 
+	// Prove the issuer still fronts the account's PDS before the refresh token
+	// is sent anywhere, so a stale or tampered issuer never receives it.
+	pds, err := c.verifySubject(ctx, did, server.Issuer)
+	if err != nil {
+		return TokenSet{}, err
+	}
+
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refreshToken},
@@ -80,11 +87,6 @@ func (c *Client) RefreshWithSigner(ctx context.Context, did, issuer, clientID, r
 	}
 	if tokens.Sub != did {
 		return TokenSet{}, fmt.Errorf("oauth: refreshed account %q is not %q: %w", tokens.Sub, did, ErrMixUp)
-	}
-
-	pds, err := c.verifySubject(ctx, tokens.Sub, server.Issuer)
-	if err != nil {
-		return TokenSet{}, err
 	}
 
 	return TokenSet{

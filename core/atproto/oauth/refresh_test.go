@@ -176,6 +176,11 @@ func TestRefreshRejectsAuthorizationServerMixUp(t *testing.T) {
 	if _, err := f.cli.Refresh(context.Background(), testDID, f.authServer(), testClientID, "refresh-0", key, ""); !errors.Is(err, ErrMixUp) {
 		t.Fatalf("error = %v, want ErrMixUp", err)
 	}
+	// The refresh token must not reach an issuer that no longer fronts the
+	// account's PDS.
+	if calls := f.tokenCalls(); len(calls) != 0 {
+		t.Fatalf("token calls = %d, want 0 before the issuer is verified", len(calls))
+	}
 }
 
 func TestRefreshRejectsWrongTokenType(t *testing.T) {
