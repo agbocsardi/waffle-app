@@ -59,9 +59,12 @@ func dnsAddrPorts(servers []string) ([]netip.AddrPort, error) {
 // addresses so a test can point it at a server on an ephemeral port.
 //
 // The returned function dials through net.Resolver, which keeps the behaviour
-// handle resolution needs: EDNS(0), the search-free rooted name, and the
+// handle resolution needs: EDNS(0), the rooted name tried first, and the
 // retry over TCP when a reply is truncated. Servers are tried in rotation, so
 // a device that lists a broken nameserver first still resolves.
+//
+// Because Dial ignores the address net passes it, a resulting *net.DNSError
+// names Go's fallback server (127.0.0.1:53 on Android), not the one dialled.
 func txtLookup(servers []netip.AddrPort) func(context.Context, string) ([]string, error) {
 	var next atomic.Uint64
 	resolver := &net.Resolver{
