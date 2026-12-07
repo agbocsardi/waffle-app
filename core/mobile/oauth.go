@@ -123,6 +123,9 @@ func NewOAuthClient(clientID, redirectURI string) (*OAuthClient, error) {
 			HTTP:       httpClient,
 			ResolveDID: resolver.PDSEndpoint,
 			Config:     config,
+			// Handle resolution goes to the device's nameservers when the app
+			// reported them (SetDNSServers), never to a resolver of our own.
+			LookupTXT: lookupTXT,
 		},
 	}, nil
 }
