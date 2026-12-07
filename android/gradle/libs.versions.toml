@@ -6,6 +6,8 @@ activityCompose = "1.13.0"
 junit = "4.13.2"
 androidxTestRunner = "1.7.0"
 androidxTestExtJunit = "1.3.0"
+browser = "1.10.0"
+lifecycleViewmodelCompose = "2.11.1"
 orgJson = "20260814"
 
 [libraries]
@@ -17,6 +19,8 @@ androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 androidx-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
 androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
+androidx-browser = { module = "androidx.browser:browser", version.ref = "browser" }
+androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycleViewmodelCompose" }
 # Android's org.json is part of the platform, so unit tests need the real
 # implementation on their classpath to exercise record serialisation.
 org-json = { module = "org.json:json", version.ref = "orgJson" }

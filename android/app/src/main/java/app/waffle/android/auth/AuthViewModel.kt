@@ -1,0 +1,83 @@
+package app.waffle.android.auth
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import app.waffle.core.mobile.Mobile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+// AuthUiState drives the whole app: a null did means the sign-in screen, a did
+// means the account screen. Everything else is an inline notice, never a dialog.
+data class AuthUiState(
+    val loaded: Boolean = false,
+    val busy: Boolean = false,
+    val did: String? = null,
+    val notice: String? = null,
+    val authorizeUrl: String? = null,
+)
+
+class AuthViewModel(application: Application) : AndroidViewModel(application) {
+    private val repo = AuthRepository(application)
+    private val _state = MutableStateFlow(AuthUiState())
+    val state: StateFlow<AuthUiState> = _state.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val loaded = repo.loadSession()
+            _state.update {
+                it.copy(loaded = true, did = loaded.record?.did, notice = loaded.notice)
+            }
+        }
+    }
+
+    fun signIn(input: String) {
+        val handle = input.trim()
+        if (handle.isEmpty() || _state.value.busy) return
+        _state.update { it.copy(busy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val url = repo.startLogin(handle)
+                _state.update { it.copy(busy = false, authorizeUrl = url) }
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, notice = failure(e)) }
+            }
+        }
+    }
+
+    // urlOpened drops the authorize URL once the Custom Tab has it, so a
+    // recomposition cannot open the browser a second time.
+    fun urlOpened() = _state.update { it.copy(authorizeUrl = null) }
+
+    fun onCallback(callbackUrl: String) {
+        _state.update { it.copy(busy = true, notice = null, authorizeUrl = null) }
+        viewModelScope.launch {
+            try {
+                val record = repo.completeLogin(callbackUrl)
+                _state.update { it.copy(busy = false, did = record.did, notice = null) }
+            } catch (e: Exception) {
+                _state.update { it.copy(busy = false, notice = failure(e)) }
+            }
+        }
+    }
+
+    fun signOut() {
+        _state.update { it.copy(busy = true, notice = null) }
+        viewModelScope.launch {
+            repo.signOut()
+            _state.update { AuthUiState(loaded = true) }
+        }
+    }
+
+    // failure turns a core error into one line the user can act on. The core's
+    // IsReauthRequired only accepts a core error, so a local failure is kept out
+    // of it and reported as-is.
+    private fun failure(e: Exception): String = when {
+        e is IllegalStateException -> e.message ?: "Sign-in could not continue."
+        Mobile.isReauthRequired(e) -> "That session has ended. Sign in again."
+        else -> "Sign-in failed: " + (e.message ?: e.javaClass.simpleName)
+    }
+}
