@@ -20,6 +20,17 @@ running_serial() {
   done
 }
 
+# WAFFLE_EMULATOR_PROXY points the emulator at an HTTP proxy, as host:port, for
+# a local AT Protocol test network whose hosts only answer through one
+# (docs/dev-snowglobe.md). Unset leaves the emulator on a direct connection.
+#
+# It is applied as the device's global proxy after boot, not as the emulator's
+# own -http-proxy: that flag intercepts every connection, and on the API 36
+# image it answers proxied names with 127.0.0.1 where nothing listens, so even
+# plain HTTP fails. The global proxy is what the browser honours, it uses
+# CONNECT with the hostname so no local DNS is needed, and the app's own traffic
+# is unaffected because the core picks its proxy inside the app.
+
 if [ -z "$(running_serial)" ]; then
   if ! "$avdmanager" list avd -c | grep -qx "$avd"; then
     # sdkmanager is idempotent; it skips packages that are already installed.
@@ -46,3 +57,12 @@ while :; do
   sleep 2
 done
 echo "start-android-emulator: $avd is ready on $serial"
+
+# ":0" is Android's "no proxy", so an unset variable undoes an earlier run
+# instead of leaving a dead proxy behind: the setting outlives the emulator.
+if [ -n "$WAFFLE_EMULATOR_PROXY" ]; then
+  "$adb" -s "$serial" shell settings put global http_proxy "$WAFFLE_EMULATOR_PROXY"
+  echo "start-android-emulator: the browser now uses $WAFFLE_EMULATOR_PROXY"
+else
+  "$adb" -s "$serial" shell settings put global http_proxy :0
+fi
