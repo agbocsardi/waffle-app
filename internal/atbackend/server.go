@@ -21,6 +21,7 @@ import (
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/auth"
 	"waffle-app/internal/blobcache"
+	"waffle-app/internal/clientip"
 	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
 )
@@ -116,6 +117,10 @@ type Server struct {
 	// accept when the app is published behind a name.
 	OAuthLogin  bool
 	AllowedHost string
+
+	// TrustedProxies resolves the client address for pre-authentication rate
+	// limiting. The zero value trusts no proxy and uses the peer address.
+	TrustedProxies clientip.Resolver
 
 	lockMu sync.Mutex
 	locks  map[string]*conversationLock

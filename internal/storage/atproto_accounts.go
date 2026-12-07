@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -161,6 +162,21 @@ func (db *DB) GetATPSession(tokenHash string, now time.Time) (string, bool, erro
 		return "", false, fmt.Errorf("get atproto session: %w", err)
 	}
 	return did, true, nil
+}
+
+// PurgeExpiredATPSessions deletes browser sessions whose expiry has passed and
+// reports how many rows went away. now is compared the same way GetATPSession
+// compares it, so a purged row is exactly one that could no longer sign in.
+func (db *DB) PurgeExpiredATPSessions(ctx context.Context, now time.Time) (int64, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM atp_sessions WHERE expires_at <= ?`, now.UTC())
+	if err != nil {
+		return 0, fmt.Errorf("purge expired atproto sessions: %w", err)
+	}
+	deleted, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("purge expired atproto sessions: %w", err)
+	}
+	return deleted, nil
 }
 
 // DeleteATPSession removes one browser session.

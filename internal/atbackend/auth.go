@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -137,7 +136,7 @@ func (s *Server) Login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "login_unavailable"})
 		return
 	}
-	if s.LoginLimiter != nil && !s.LoginLimiter.Allow(clientKey(r)) {
+	if s.LoginLimiter != nil && !s.LoginLimiter.Allow(s.clientKey(r)) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 		return
 	}
@@ -317,11 +316,8 @@ func newSessionToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// clientKey identifies the caller for pre-authentication rate limiting.
-func clientKey(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil || host == "" {
-		return "unknown"
-	}
-	return host
+// clientKey identifies the caller for pre-authentication rate limiting. It
+// believes X-Forwarded-For only from a configured trusted proxy.
+func (s *Server) clientKey(r *http.Request) string {
+	return s.TrustedProxies.ClientIP(r)
 }

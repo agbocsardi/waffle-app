@@ -1,13 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"time"
 
 	"waffle-app/internal/atbackend"
@@ -17,8 +22,10 @@ import (
 	"waffle-app/internal/atproto/transport"
 	"waffle-app/internal/auth"
 	"waffle-app/internal/blobcache"
+	"waffle-app/internal/clientip"
 	"waffle-app/internal/config"
 	"waffle-app/internal/conversations"
+	"waffle-app/internal/health"
 	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
 )
@@ -53,9 +60,16 @@ func main() {
 	defer db.Close()
 
 	mux := http.NewServeMux()
+
+	// Background work is cancelled before the database closes, and waited on so
+	// no goroutine can use the handle after Close.
+	background, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	var wg sync.WaitGroup
+
 	switch cfg.Backend {
 	case config.BackendATProto:
-		if err := registerATProto(mux, cfg, db); err != nil {
+		if err := registerATProto(background, &wg, mux, cfg, db); err != nil {
 			slog.Error("failed to configure atproto backend", "error", err)
 			os.Exit(1)
 		}
@@ -66,14 +80,56 @@ func main() {
 		}
 	}
 
+	mux.HandleFunc("GET /api/health", health.Handler(cfg.Backend, db.DB, healthDirs(cfg)...))
+
 	// Serve static files
 	mux.Handle("/", http.FileServer(http.Dir("web")))
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	srv := &http.Server{Addr: cfg.Addr, Handler: mux}
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.ListenAndServe() }()
 	slog.Info("server listening", "addr", cfg.Addr)
-	if err := http.ListenAndServe(cfg.Addr, mux); err != nil {
-		slog.Error("server error", "error", err)
+
+	serveFailed := false
+	select {
+	case err := <-serveErr:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("server error", "error", err)
+			serveFailed = true
+		}
+	case <-ctx.Done():
+		slog.Info("shutdown requested")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Warn("http shutdown", "error", err)
+	}
+	stopBackground()
+	wg.Wait()
+	// Close explicitly so a failing bind can still exit non-zero after the
+	// deferred cleanup would otherwise be skipped by os.Exit.
+	if err := db.Close(); err != nil {
+		slog.Warn("close database", "error", err)
+	}
+	slog.Info("server stopped")
+
+	if serveFailed {
 		os.Exit(1)
 	}
+}
+
+// healthDirs lists the directories the health probe checks for writability.
+func healthDirs(cfg config.Config) []health.Dir {
+	dirs := []health.Dir{{Name: "videos_dir", Path: cfg.VideosDir}}
+	if cfg.Backend == config.BackendATProto {
+		dirs = append(dirs, health.Dir{Name: "blob_cache_dir", Path: cfg.BlobCacheDir})
+	}
+	return dirs
 }
 
 // registerSQLite wires the original invite-code backend.
@@ -123,7 +179,7 @@ func registerSQLite(mux *http.ServeMux, cfg config.Config, db *storage.DB) error
 
 // registerATProto wires the AT Protocol backend. The upload queue is left for
 // its own slice, which starts it after RecoverJobs.
-func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) error {
+func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux, cfg config.Config, db *storage.DB) error {
 	httpClient, err := transport.NewClient(transport.Options{ProxyURL: cfg.SnowglobeProxy, CAFile: cfg.SnowglobeCA})
 	if err != nil {
 		return fmt.Errorf("build atproto transport: %w", err)
@@ -150,6 +206,7 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 		PublicURL:    cfg.PublicURL,
 		LoopbackAddr: cfg.Addr,
 		Scope:        cfg.ATProtoOAuthScope,
+		ClientKey:    cfg.OAuthClientKey,
 	}
 	oauthClient := &oauth.Client{HTTP: httpClient, ResolveDID: resolver.PDSEndpoint, Config: oauthConfig}
 	oauthClientID, err := atbackend.OAuthClientID(oauthConfig)
@@ -191,6 +248,8 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 		OAuthConfig:   oauthConfig,
 		OAuthLogin:    oauthClientID != "",
 		AllowedHost:   oauthAllowedHost(cfg),
+
+		TrustedProxies: clientip.New(cfg.TrustedProxies),
 	}
 	queue.RunJob = func(job videos.TranscodeJob) {
 		if err := srv.RunUploadJob(job.VideoID, job.InputPath, job.OutputPath, ""); err != nil {
@@ -203,11 +262,43 @@ func registerATProto(mux *http.ServeMux, cfg config.Config, db *storage.DB) erro
 	queue.Start()
 
 	atbackend.Register(mux, srv)
+	purgeExpiredSessions(ctx, wg, db)
 
 	if cfg.ATProtoDevLogin {
 		slog.Warn("DEV PASSWORD LOGIN ENABLED")
 	}
 	return nil
+}
+
+// purgeExpiredSessions deletes expired browser sessions once at startup and
+// then hourly until ctx is cancelled.
+func purgeExpiredSessions(ctx context.Context, wg *sync.WaitGroup, db *storage.DB) {
+	purge := func() {
+		deleted, err := db.PurgeExpiredATPSessions(ctx, time.Now())
+		if err != nil {
+			slog.Warn("atproto: purge expired sessions", "error", err)
+			return
+		}
+		if deleted > 0 {
+			slog.Info("atproto: purged expired sessions", "count", deleted)
+		}
+	}
+	purge()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				purge()
+			}
+		}
+	}()
 }
 
 // oauthAllowedHost is the Host header the OAuth routes must be addressed to. A

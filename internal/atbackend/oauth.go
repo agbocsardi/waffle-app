@@ -105,7 +105,7 @@ func (s *Server) OAuthStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "oauth_unavailable"})
 		return
 	}
-	if s.LoginLimiter != nil && !s.LoginLimiter.Allow(clientKey(r)) {
+	if s.LoginLimiter != nil && !s.LoginLimiter.Allow(s.clientKey(r)) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 		return
 	}

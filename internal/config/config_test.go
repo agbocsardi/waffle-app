@@ -2,8 +2,15 @@ package config_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
+	"net/netip"
+	"strings"
 	"testing"
+
 	"waffle-app/internal/config"
 )
 
@@ -98,6 +105,8 @@ func clearBackendEnv(t *testing.T) {
 		"WAFFLE_SECRET_KEY",
 		"WAFFLE_ATPROTO_DEFAULT_PDS",
 		"WAFFLE_ATPROTO_OAUTH_SCOPE",
+		"WAFFLE_OAUTH_CLIENT_KEY",
+		"WAFFLE_TRUSTED_PROXIES",
 	} {
 		t.Setenv(name, "")
 	}
@@ -687,6 +696,172 @@ func TestValidateATProtoPublicURL(t *testing.T) {
 		t.Setenv("WAFFLE_SECURE_COOKIES", "false")
 		if err := config.Load().Validate(); err == nil {
 			t.Fatal("expected public url with insecure cookies to be rejected")
+		}
+	})
+}
+
+// testOAuthClientKey returns a standard-base64 PKCS#8 DER private key on curve.
+func testOAuthClientKey(t *testing.T, curve elliptic.Curve) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	return base64.StdEncoding.EncodeToString(der)
+}
+
+func TestLoadTrustedProxies(t *testing.T) {
+	clearBackendEnv(t)
+	t.Setenv("WAFFLE_TRUSTED_PROXIES", " 127.0.0.1, 10.0.0.0/8,::1 , ::ffff:127.0.0.1/128,")
+
+	cfg := config.Load()
+	want := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.1/32"),
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("127.0.0.1/32"),
+	}
+	if len(cfg.TrustedProxies) != len(want) {
+		t.Fatalf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
+	}
+	for i := range want {
+		if cfg.TrustedProxies[i] != want[i] {
+			t.Fatalf("TrustedProxies[%d] = %v, want %v", i, cfg.TrustedProxies[i], want[i])
+		}
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid proxy list should validate, got %v", err)
+	}
+}
+
+func TestLoadTrustedProxiesEmpty(t *testing.T) {
+	for _, raw := range []string{"", "   ", " , "} {
+		t.Run(raw, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_TRUSTED_PROXIES", raw)
+
+			cfg := config.Load()
+			if len(cfg.TrustedProxies) != 0 {
+				t.Fatalf("TrustedProxies = %v, want none", cfg.TrustedProxies)
+			}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("empty proxy list should validate, got %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateRejectsMalformedTrustedProxies(t *testing.T) {
+	for name, raw := range map[string]string{
+		"not an ip":     "127.0.0.1, nope.invalid",
+		"bad prefix":    "10.0.0.0/33",
+		"port":          "127.0.0.1:8080",
+		"hostname":      "localhost",
+		"bad ipv6 mask": "::1/129",
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_TRUSTED_PROXIES", raw)
+
+			err := config.Load().Validate()
+			if err == nil {
+				t.Fatalf("expected %q to be rejected", raw)
+			}
+			if strings.Contains(err.Error(), raw) {
+				t.Fatalf("error leaks the configured value: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadOAuthClientKey(t *testing.T) {
+	clearBackendEnv(t)
+	encoded := testOAuthClientKey(t, elliptic.P256())
+	t.Setenv("WAFFLE_OAUTH_CLIENT_KEY", encoded)
+
+	cfg := config.Load()
+	if cfg.OAuthClientKey == nil {
+		t.Fatal("OAuthClientKey was not parsed")
+	}
+	if cfg.OAuthClientKey.Curve != elliptic.P256() {
+		t.Fatalf("OAuthClientKey curve = %v, want P-256", cfg.OAuthClientKey.Curve)
+	}
+	// The SQLite backend never uses a confidential OAuth client.
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("sqlite config with a client key should validate, got %v", err)
+	}
+}
+
+func TestValidateRejectsMalformedOAuthClientKey(t *testing.T) {
+	nonP256 := testOAuthClientKey(t, elliptic.P384())
+
+	cases := map[string]string{
+		"invalid base64": "!!!not-base64!!!",
+		"not a key":      base64.StdEncoding.EncodeToString([]byte("not a private key")),
+		"non-p256 key":   nonP256,
+	}
+	for name, value := range cases {
+		t.Run(name, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_OAUTH_CLIENT_KEY", value)
+
+			cfg := config.Load()
+			if cfg.OAuthClientKey != nil {
+				t.Fatal("malformed key should not produce a client key")
+			}
+			err := cfg.Validate()
+			if err == nil {
+				t.Fatal("expected the malformed key to be rejected")
+			}
+			if strings.Contains(err.Error(), value) {
+				t.Fatalf("error leaks the configured value: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateOAuthClientKeyRequiresPublicURL(t *testing.T) {
+	base := func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+		t.Setenv("WAFFLE_OAUTH_CLIENT_KEY", testOAuthClientKey(t, elliptic.P256()))
+	}
+
+	t.Run("loopback without public url", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+
+		err := config.Load().Validate()
+		if err == nil {
+			t.Fatal("expected a client key without a public url to be rejected")
+		}
+		if !strings.Contains(err.Error(), "WAFFLE_OAUTH_CLIENT_KEY requires WAFFLE_PUBLIC_URL") {
+			t.Fatalf("error = %v", err)
+		}
+	})
+
+	t.Run("public url with secure cookies", func(t *testing.T) {
+		base(t)
+		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
+		t.Setenv("WAFFLE_SECURE_COOKIES", "true")
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+
+		if err := config.Load().Validate(); err != nil {
+			t.Fatalf("confidential OAuth client config should validate, got %v", err)
+		}
+	})
+
+	t.Run("sqlite is unaffected", func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_OAUTH_CLIENT_KEY", testOAuthClientKey(t, elliptic.P256()))
+
+		if err := config.Load().Validate(); err != nil {
+			t.Fatalf("sqlite config with a client key should validate, got %v", err)
 		}
 	})
 }

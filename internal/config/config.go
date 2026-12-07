@@ -1,14 +1,18 @@
 package config
 
 import (
+	"crypto/ecdsa"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+
+	"waffle-app/internal/atproto/dpop"
 )
 
 const (
@@ -54,6 +58,12 @@ type Config struct {
 	DefaultPDS string
 	// ATProtoOAuthScope is the OAuth scope requested from the user's PDS.
 	ATProtoOAuthScope string
+	// OAuthClientKey makes the OAuth client confidential (private_key_jwt).
+	// Requires WAFFLE_PUBLIC_URL; nil means a public client.
+	OAuthClientKey *ecdsa.PrivateKey
+	// TrustedProxies are the peers whose X-Forwarded-For header is believed.
+	// Empty means the peer address is always the client address.
+	TrustedProxies []netip.Prefix
 
 	// parseErr records numeric env vars that were set but could not be parsed.
 	// Load falls back to the default so the value stays usable, and Validate
@@ -73,6 +83,14 @@ func Load() Config {
 		parseErrs = append(parseErrs, err)
 	}
 	secretKey, err := envSecretKey("WAFFLE_SECRET_KEY")
+	if err != nil {
+		parseErrs = append(parseErrs, err)
+	}
+	oauthClientKey, err := envOAuthClientKey("WAFFLE_OAUTH_CLIENT_KEY")
+	if err != nil {
+		parseErrs = append(parseErrs, err)
+	}
+	trustedProxies, err := envTrustedProxies("WAFFLE_TRUSTED_PROXIES")
 	if err != nil {
 		parseErrs = append(parseErrs, err)
 	}
@@ -104,6 +122,8 @@ func Load() Config {
 		SecretKey:         secretKey,
 		DefaultPDS:        envString("WAFFLE_ATPROTO_DEFAULT_PDS", ""),
 		ATProtoOAuthScope: envString("WAFFLE_ATPROTO_OAUTH_SCOPE", "atproto transition:generic"),
+		OAuthClientKey:    oauthClientKey,
+		TrustedProxies:    trustedProxies,
 
 		parseErr: errors.Join(parseErrs...),
 	}
@@ -166,6 +186,12 @@ func (c Config) Validate() error {
 	// it requires a port-free HTTPS public origin over secure cookies, or a
 	// loopback listen address for local development.
 	if c.Backend == BackendATProto {
+		// A confidential client is authenticated by its published metadata
+		// document, which only exists for a published HTTPS origin. Loopback
+		// clients are public clients by specification.
+		if c.OAuthClientKey != nil && strings.TrimSpace(c.PublicURL) == "" {
+			return errors.New("config: WAFFLE_OAUTH_CLIENT_KEY requires WAFFLE_PUBLIC_URL (loopback clients cannot be confidential)")
+		}
 		if len(c.SecretKey) != 32 {
 			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SECRET_KEY decoding to exactly 32 bytes")
 		}
@@ -329,6 +355,75 @@ func envSecretKey(name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s must decode to exactly 32 bytes, got %d", name, len(decoded))
 	}
 	return decoded, nil
+}
+
+// envOAuthClientKey decodes a standard-base64 PKCS#8 P-256 private key. Unset
+// is not an error; a malformed value is reported without ever echoing the key
+// material back.
+func envOAuthClientKey(name string) (*ecdsa.PrivateKey, error) {
+	value := os.Getenv(name)
+	if value == "" {
+		return nil, nil
+	}
+	der, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid base64", name)
+	}
+	key, err := dpop.ParseKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a P-256 PKCS#8 private key", name)
+	}
+	return key, nil
+}
+
+// envTrustedProxies parses a comma-separated list of IPs and CIDR prefixes. A
+// bare IP becomes a single-address prefix; IPv4-mapped IPv6 forms are
+// normalized to IPv4. Malformed entries are reported without echoing them.
+func envTrustedProxies(name string) ([]netip.Prefix, error) {
+	value := os.Getenv(name)
+	if strings.TrimSpace(value) == "" {
+		return nil, nil
+	}
+	var prefixes []netip.Prefix
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		prefix, err := parseTrustedProxy(entry)
+		if err != nil {
+			return nil, fmt.Errorf("%s contains an invalid IP or CIDR prefix", name)
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// parseTrustedProxy accepts either a bare IP or a CIDR prefix.
+func parseTrustedProxy(raw string) (netip.Prefix, error) {
+	if strings.Contains(raw, "/") {
+		prefix, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return netip.Prefix{}, err
+		}
+		return normalizeProxyPrefix(prefix), nil
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// normalizeProxyPrefix maps IPv4-mapped IPv6 prefixes onto IPv4. Prefixes
+// shorter than /96 cover more than the mapped range and are kept as they are.
+func normalizeProxyPrefix(prefix netip.Prefix) netip.Prefix {
+	addr := prefix.Addr()
+	if !addr.Is4In6() || prefix.Bits() < 96 {
+		return prefix
+	}
+	return netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
 }
 
 // envInt64Checked is envInt64 but reports malformed values instead of silently

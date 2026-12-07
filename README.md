@@ -35,6 +35,20 @@ Environment variables:
 - `WAFFLE_UPLOAD_QUOTA_BYTES` — per-user total storage quota in bytes (default `1073741824`, 1 GB)
 - `WAFFLE_BACKUP_DIR` — directory for timestamped backups (empty disables backups)
 - `WAFFLE_BACKUP_RETENTION` — number of backups to keep (default `7`)
+- `WAFFLE_TRUSTED_PROXIES` — comma-separated IPs/CIDRs whose `X-Forwarded-For` header is believed, e.g. `127.0.0.1,::1` behind Caddy (default: trust nobody)
+
+AT Protocol backend only:
+
+- `WAFFLE_BACKEND=atproto` — serve conversations and videos from AT Protocol spaces
+- `WAFFLE_SECRET_KEY` — base64 key encrypting stored AT Protocol credentials (exactly 32 bytes)
+- `WAFFLE_PUBLIC_URL` — port-free HTTPS origin published as the OAuth client id
+- `WAFFLE_OAUTH_CLIENT_KEY` — base64 PKCS#8 P-256 key making the OAuth client confidential (requires `WAFFLE_PUBLIC_URL`)
+- `WAFFLE_ATPROTO_DEFAULT_PDS` — PDS origin suggested at sign-in
+- `WAFFLE_ATPROTO_OAUTH_SCOPE` — requested OAuth scope
+- `WAFFLE_BLOB_CACHE_DIR` — on-disk blob cache directory (default `./blobcache`)
+- `WAFFLE_BLOB_CACHE_MAX_BYTES` / `WAFFLE_BLOB_MAX_BYTES` — cache and single-blob budgets
+
+See `DEPLOYMENT.md` for the OAuth client key one-liner and the health probe.
 
 ## Backups
 
@@ -57,6 +71,19 @@ go test ./...
 ---
 
 ## API Reference
+
+### Health check
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/health
+# {"status":"ok","backend":"sqlite"}
+```
+
+`GET /api/health` returns `200` when the database answers and every configured
+directory accepts a write, and `503` with the failed component names otherwise
+(`{"status":"degraded","backend":"...","failed":["database"]}`). The probe
+creates and removes a temp file, so restrict the route to local monitoring when
+publishing the app.
 
 ### Join a conversation
 Creates a session for the user if the invite code is valid.

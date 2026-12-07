@@ -44,14 +44,64 @@ export WAFFLE_UPLOAD_RATE_WINDOW=3600
 export WAFFLE_UPLOAD_QUOTA_BYTES=1073741824
 export WAFFLE_BACKUP_DIR=/var/lib/waffle/backups
 export WAFFLE_BACKUP_RETENTION=7
+export WAFFLE_TRUSTED_PROXIES=127.0.0.1,::1
 ```
 
+`WAFFLE_TRUSTED_PROXIES` names the proxies whose `X-Forwarded-For` header the
+app believes, so login rate limiting sees the real client address instead of
+Caddy's. Behind Caddy on the same host that is `127.0.0.1,::1`. Leave it unset
+when the app is reachable directly: anyone who can reach the app could
+then spoof the header and dodge rate limits.
+
 Run the app behind Caddy, not directly on the public internet.
+
+### AT Protocol backend
+
+The AT Protocol backend (`WAFFLE_BACKEND=atproto`) needs extra settings:
+
+```bash
+export WAFFLE_BACKEND=atproto
+export WAFFLE_SECRET_KEY=$(head -c 32 /dev/urandom | base64)
+export WAFFLE_PUBLIC_URL=https://waffle.example.com
+export WAFFLE_OAUTH_CLIENT_KEY=...
+export WAFFLE_BLOB_CACHE_DIR=/var/lib/waffle/blobcache
+export WAFFLE_ATPROTO_DEFAULT_PDS=https://pds.example.com
+```
+
+`WAFFLE_OAUTH_CLIENT_KEY` makes the OAuth client confidential (it signs
+`private_key_jwt` assertions instead of relying on a public client id). Generate
+a P-256 key and encode its PKCS#8 DER form as standard base64:
+
+```bash
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
+  | openssl pkcs8 -topk8 -nocrypt -outform DER \
+  | base64
+```
+
+Notes:
+
+- A confidential client needs a published metadata document, so the key requires
+  `WAFFLE_PUBLIC_URL`; a loopback-only development server cannot use one.
+- The server clock must be roughly in sync (NTP), because the client assertion is
+  time-bounded and authorization servers reject skewed clocks.
+- Setting, removing, or replacing this single key invalidates existing OAuth
+  refresh tokens: every signed-in AT Protocol user has to sign in again.
+
+The backend also purges expired browser sessions at startup and hourly, and
+requires `WAFFLE_SECRET_KEY` to decode to exactly 32 bytes.
 
 ## Caddyfile
 
 ```caddyfile
 waffle.example.com {
+    # The health probe writes a temp file per request, so keep it internal.
+    @health path /api/health
+    handle @health {
+        @external not remote_ip private_ranges
+        respond @external "forbidden" 403
+        reverse_proxy 127.0.0.1:8080
+    }
+
     reverse_proxy 127.0.0.1:8080
 
     encode zstd gzip
@@ -68,6 +118,25 @@ waffle.example.com {
     }
 }
 ```
+
+## Health check
+
+`GET /api/health` reports whether the app can serve traffic:
+
+```bash
+curl -fsS http://127.0.0.1:8080/api/health
+# {"status":"ok","backend":"sqlite"}
+```
+
+It answers `200` when the database returns from a `SELECT 1` and every configured
+directory accepts a temp-file write; otherwise `503` with the failed component
+names, e.g. `{"status":"degraded","backend":"atproto","failed":["blob_cache_dir"]}`.
+Paths and error text never appear in the body.
+
+Because each request probes with a small write, restrict the route: let Caddy
+answer only internal/private addresses (see the Caddyfile above) rather than
+exposing it to the public internet. Monitoring on the host can poll
+`http://127.0.0.1:8080/api/health` directly.
 
 ## Firewall
 

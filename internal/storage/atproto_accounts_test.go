@@ -1,6 +1,7 @@
 package storage_test
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -370,4 +371,83 @@ func TestClearATPAccountTokensClearsOAuthSecrets(t *testing.T) {
 	if !row.AccessExpiresAt.IsZero() {
 		t.Fatalf("access expiry survived the purge: %v", row.AccessExpiresAt)
 	}
+}
+
+func TestPurgeExpiredATPSessions(t *testing.T) {
+	db := newTestDB(t)
+	seedATPAccount(t, db, "did:plc:alice")
+
+	now := time.Now().UTC().Truncate(time.Second)
+	for tokenHash, expiresAt := range map[string]time.Time{
+		"hash-expired":  now.Add(-time.Hour),
+		"hash-boundary": now,
+		"hash-future":   now.Add(time.Hour),
+	} {
+		if err := db.CreateATPSession(tokenHash, "did:plc:alice", expiresAt); err != nil {
+			t.Fatalf("CreateATPSession(%s): %v", tokenHash, err)
+		}
+	}
+
+	deleted, err := db.PurgeExpiredATPSessions(context.Background(), now)
+	if err != nil {
+		t.Fatalf("PurgeExpiredATPSessions: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM atp_sessions`).Scan(&count); err != nil {
+		t.Fatalf("count sessions: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("sessions = %d, want only the unexpired one", count)
+	}
+	if _, ok, err := db.GetATPSession("hash-future", now); err != nil || !ok {
+		t.Fatalf("future session was purged: ok=%v err=%v", ok, err)
+	}
+
+	// A second run has nothing left to delete.
+	deleted, err = db.PurgeExpiredATPSessions(context.Background(), now)
+	if err != nil {
+		t.Fatalf("PurgeExpiredATPSessions (second): %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("deleted = %d on an already purged table, want 0", deleted)
+	}
+}
+
+func TestATPSessionsExpiryIndex(t *testing.T) {
+	db := newTestDB(t)
+
+	rows, err := db.Query(`PRAGMA index_list(atp_sessions)`)
+	if err != nil {
+		t.Fatalf("PRAGMA index_list: %v", err)
+	}
+	defer rows.Close()
+
+	var names []string
+	for rows.Next() {
+		var (
+			seq     int
+			name    string
+			unique  int
+			origin  string
+			partial int
+		)
+		if err := rows.Scan(&seq, &name, &unique, &origin, &partial); err != nil {
+			t.Fatalf("scan index list: %v", err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("index list rows: %v", err)
+	}
+
+	for _, name := range names {
+		if name == "idx_atp_sessions_exp" {
+			return
+		}
+	}
+	t.Fatalf("indexes = %v, want idx_atp_sessions_exp", names)
 }

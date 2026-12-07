@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"waffle-app/internal/atproto/session"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/auth"
+	"waffle-app/internal/clientip"
 	"waffle-app/internal/config"
 	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
@@ -689,4 +691,48 @@ func TestNewAuthWiring(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestLoginLimiterTrustedProxy checks that the login limiter buckets by the
+// forwarded client address when, and only when, the peer is a trusted proxy.
+func TestLoginLimiterTrustedProxy(t *testing.T) {
+	login := func(f *authFixture, remoteAddr, xff string) int {
+		req := authPOST(`{"identifier":"alice.test","password":"wrong"}`)
+		req.RemoteAddr = remoteAddr
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		rec := httptest.NewRecorder()
+		f.srv.Login(rec, req)
+		return rec.Code
+	}
+
+	t.Run("trusted proxy gets a bucket per forwarded client", func(t *testing.T) {
+		f := newAuthFixture(t)
+		f.srv.LoginLimiter = videos.NewRateLimiter(1, time.Hour)
+		f.srv.TrustedProxies = clientip.New([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+
+		if code := login(f, "127.0.0.1:5555", "198.51.100.1"); code == http.StatusTooManyRequests {
+			t.Fatal("first client was rate limited")
+		}
+		if code := login(f, "127.0.0.1:5555", "198.51.100.2"); code == http.StatusTooManyRequests {
+			t.Fatal("a different forwarded client shared the first client's bucket")
+		}
+		if code := login(f, "127.0.0.1:5555", "198.51.100.1"); code != http.StatusTooManyRequests {
+			t.Fatalf("third attempt = %d, want 429 for the repeated client", code)
+		}
+	})
+
+	t.Run("untrusted peer ignores the forwarded header", func(t *testing.T) {
+		f := newAuthFixture(t)
+		f.srv.LoginLimiter = videos.NewRateLimiter(1, time.Hour)
+		f.srv.TrustedProxies = clientip.New([]netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
+
+		if code := login(f, "203.0.113.9:5555", "198.51.100.1"); code == http.StatusTooManyRequests {
+			t.Fatal("first attempt was rate limited")
+		}
+		if code := login(f, "203.0.113.9:5555", "198.51.100.2"); code != http.StatusTooManyRequests {
+			t.Fatalf("second attempt = %d, want 429: a spoofed header must not create a new bucket", code)
+		}
+	})
 }
