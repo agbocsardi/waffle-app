@@ -75,7 +75,7 @@ a P-256 key and encode its PKCS#8 DER form as standard base64:
 ```bash
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
   | openssl pkcs8 -topk8 -nocrypt -outform DER \
-  | base64
+  | base64 | tr -d '\n'
 ```
 
 Notes:

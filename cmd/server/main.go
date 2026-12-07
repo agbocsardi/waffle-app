@@ -67,14 +67,19 @@ func main() {
 	defer stopBackground()
 	var wg sync.WaitGroup
 
+	var stopQueue func()
 	switch cfg.Backend {
 	case config.BackendATProto:
-		if err := registerATProto(background, &wg, mux, cfg, db); err != nil {
+		var err error
+		stopQueue, err = registerATProto(background, &wg, mux, cfg, db)
+		if err != nil {
 			slog.Error("failed to configure atproto backend", "error", err)
 			os.Exit(1)
 		}
 	default:
-		if err := registerSQLite(mux, cfg, db); err != nil {
+		var err error
+		stopQueue, err = registerSQLite(mux, cfg, db)
+		if err != nil {
 			slog.Error("failed to configure sqlite backend", "error", err)
 			os.Exit(1)
 		}
@@ -109,6 +114,9 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		slog.Warn("http shutdown", "error", err)
 	}
+	if stopQueue != nil {
+		stopQueue()
+	}
 	stopBackground()
 	wg.Wait()
 	// Close explicitly so a failing bind can still exit non-zero after the
@@ -133,11 +141,11 @@ func healthDirs(cfg config.Config) []health.Dir {
 }
 
 // registerSQLite wires the original invite-code backend.
-func registerSQLite(mux *http.ServeMux, cfg config.Config, db *storage.DB) error {
+func registerSQLite(mux *http.ServeMux, cfg config.Config, db *storage.DB) (func(), error) {
 	// Initialize session store
 	sessions, err := auth.NewStore(db.DB)
 	if err != nil {
-		return fmt.Errorf("initialize session store: %w", err)
+		return nil, fmt.Errorf("initialize session store: %w", err)
 	}
 
 	// Initialize transcoding queue
@@ -174,28 +182,28 @@ func registerSQLite(mux *http.ServeMux, cfg config.Config, db *storage.DB) error
 	mux.HandleFunc("DELETE /api/videos/{id}", videoHandler.Delete)
 	mux.HandleFunc("GET /api/videos/{id}/stream", videoHandler.Stream)
 	mux.HandleFunc("GET /api/videos/{id}/poster", videoHandler.Poster)
-	return nil
+	return transcodeQueue.Stop, nil
 }
 
-// registerATProto wires the AT Protocol backend. The upload queue is left for
-// its own slice, which starts it after RecoverJobs.
-func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux, cfg config.Config, db *storage.DB) error {
+// registerATProto wires the AT Protocol backend, recovers any pending upload
+// jobs, starts the upload queue, and schedules expired session purging.
+func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux, cfg config.Config, db *storage.DB) (func(), error) {
 	httpClient, err := transport.NewClient(transport.Options{ProxyURL: cfg.SnowglobeProxy, CAFile: cfg.SnowglobeCA})
 	if err != nil {
-		return fmt.Errorf("build atproto transport: %w", err)
+		return nil, fmt.Errorf("build atproto transport: %w", err)
 	}
 	resolver, err := identity.NewResolver(httpClient, cfg.PLCURL)
 	if err != nil {
-		return fmt.Errorf("build atproto identity resolver: %w", err)
+		return nil, fmt.Errorf("build atproto identity resolver: %w", err)
 	}
 	spacesClient := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
 	blobs, err := blobcache.New(cfg.BlobCacheDir, cfg.BlobCacheMaxBytes, cfg.BlobMaxBytes)
 	if err != nil {
-		return fmt.Errorf("open atproto blob cache: %w", err)
+		return nil, fmt.Errorf("open atproto blob cache: %w", err)
 	}
 	wiring, err := atbackend.BuildAuthWiring(db, cfg, httpClient, resolver.PDSEndpoint, spacesClient)
 	if err != nil {
-		return fmt.Errorf("build atproto auth wiring: %w", err)
+		return nil, fmt.Errorf("build atproto auth wiring: %w", err)
 	}
 
 	// OAuth needs a client_id the authorization server can fetch back. A
@@ -218,7 +226,7 @@ func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux
 
 	tmpDir := filepath.Join(cfg.VideosDir, "atproto-uploads")
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
-		return fmt.Errorf("create atproto upload dir: %w", err)
+		return nil, fmt.Errorf("create atproto upload dir: %w", err)
 	}
 
 	rateLimiter := videos.NewRateLimiter(cfg.UploadRateLimit, time.Duration(cfg.UploadRateWindow)*time.Second)
@@ -257,7 +265,7 @@ func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux
 		}
 	}
 	if err := srv.RecoverJobs(); err != nil {
-		return fmt.Errorf("recover atproto upload jobs: %w", err)
+		return nil, fmt.Errorf("recover atproto upload jobs: %w", err)
 	}
 	queue.Start()
 
@@ -267,7 +275,7 @@ func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux
 	if cfg.ATProtoDevLogin {
 		slog.Warn("DEV PASSWORD LOGIN ENABLED")
 	}
-	return nil
+	return queue.Stop, nil
 }
 
 // purgeExpiredSessions deletes expired browser sessions once at startup and

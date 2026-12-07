@@ -263,10 +263,10 @@ func Register(mux *http.ServeMux, srv *Server) {
 	}
 	if srv.OAuthLogin {
 		mux.HandleFunc("GET "+oauthClientMetadataPath, srv.OAuthClientMetadata)
+		mux.HandleFunc("GET /oauth/jwks.json", srv.OAuthJWKS)
 		mux.HandleFunc("POST /api/atproto/oauth/start", srv.OAuthStart)
 		mux.HandleFunc("GET /oauth/callback", srv.OAuthCallback)
 	}
-	mux.HandleFunc("GET /oauth/jwks.json", srv.OAuthJWKS)
 	mux.HandleFunc("GET /api/me", srv.Me)
 	mux.HandleFunc("POST /api/logout", srv.Logout)
 

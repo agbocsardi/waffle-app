@@ -134,3 +134,14 @@ func TestHandlerDoesNotLeakPathsOrErrors(t *testing.T) {
 		t.Fatalf("body leaks an error string: %s", body)
 	}
 }
+
+func TestHandlerEmptyDirPath(t *testing.T) {
+	db := newDB(t)
+	res, body := serve(t, health.Handler("sqlite", db.DB, health.Dir{Name: "videos_dir", Path: "  "}))
+	if res.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", res.StatusCode)
+	}
+	if body.Status != "degraded" || len(body.Failed) != 1 || body.Failed[0] != "videos_dir" {
+		t.Fatalf("body = %+v", body)
+	}
+}

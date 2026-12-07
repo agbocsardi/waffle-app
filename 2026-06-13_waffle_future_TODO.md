@@ -71,10 +71,10 @@ When resuming, run `go test ./...` and check Rodney screenshots on `390x844` bef
 - [x] **Phase 1 (Core ATProto Spaces packages, stdlib-only):** `internal/atproto/{transport,httpsig,identity,spaces}` + `internal/blobcache` (verified disk cache, singleflight, Range `206` serving) + live Snowglobe cross-PDS test against `uhl`.
 - [x] **Phase 2 (Live server wiring & UI):** `internal/atproto/session` (AES-256-GCM sealed tokens), `internal/atbackend` (separate `waffle_atp_session` cookie, conversations/invites, ffmpeg→PDS upload pipeline, auth-before-cache scoped Range proxy), `web/` ATProto UI + boot config, live Snowglobe E2E (`TestSnowglobeE2E`).
 - [x] **Phase 3 (OAuth 2.0 + DPoP & Published Video Deletion):** `internal/atproto/dpop` (RFC 9449 ES256), `internal/atproto/oauth` (PAR, PKCE S256, anti-mix-up checks, loopback & public client metadata, refresh), `com.atproto.space.deleteRecord` + watermarked chunked upstream pruning, `web/` OAuth login UI + SW `/oauth/` bypass (`v18`), full Gemini 4 Neon audits & fixes.
-- [ ] **Phase 4 (In progress):**
-  - Confidential OAuth client (`private_key_jwt` + JWKS) for longer owner refresh lifetimes.
-  - Ops hardening (`GET /api/health`, `WAFFLE_TRUSTED_PROXIES`, expired `atp_sessions` purge + index).
-  - Video duration extraction (`ffprobe` -> `VideoRecord.DurationMs` + UI).
+- [x] **Phase 4 (Confidential OAuth, Ops Hardening & Video Duration):**
+  - Confidential OAuth client (`private_key_jwt` + `GET /oauth/jwks.json` + `WAFFLE_OAUTH_CLIENT_KEY` + RFC 7638 `kid` + fresh `jti` on DPoP nonce retry + exact issuer matching + `invalid_client` non-wiping refresh).
+  - Ops hardening (`GET /api/health` on both backends, `internal/clientip` + `WAFFLE_TRUSTED_PROXIES` for Caddy, `idx_atp_sessions_exp` + startup/hourly `PurgeExpiredATPSessions`, graceful HTTP + queue + purge shutdown, `DEPLOYMENT.md` & `README.md` docs).
+  - Video duration extraction (`ffprobe` -> `VideoRecord.DurationMs` with forgiving unmarshal + `atp_videos.duration_ms` + `.duration-pill` in `web/app.js`, SW `v19`), full Gemini 4 Neon audit & fixes.
 - [ ] **Phase 5:**
   - Optional `atgrp` (`gh.waffle.local.snowglobe.at`) group-host integration for group-owned Spaces independent of a single creator's PDS.
   - Real-device iPhone standalone PWA OAuth redirect + cookie test & deployment docs.

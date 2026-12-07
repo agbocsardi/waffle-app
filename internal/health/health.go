@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -77,6 +78,9 @@ func databaseOK(parent context.Context, db *sql.DB) bool {
 // dirWritable proves the directory accepts writes by creating and removing a
 // temp file in it. The temp file is cleaned up even when the probe fails.
 func dirWritable(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
 	file, err := os.CreateTemp(path, ".waffle-health-*")
 	if err != nil {
 		return false

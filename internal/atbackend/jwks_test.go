@@ -46,9 +46,22 @@ func TestOAuthJWKS(t *testing.T) {
 		}
 	})
 
+	t.Run("oauth login disabled", func(t *testing.T) {
+		cfg := oauth.ClientConfig{PublicURL: oauthPublic, ClientKey: key}
+		srv := &Server{OAuthConfig: cfg, OAuthLogin: false}
+
+		mux := http.NewServeMux()
+		Register(mux, srv)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/oauth/jwks.json", nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404", rec.Code)
+		}
+	})
+
 	t.Run("confidential client", func(t *testing.T) {
 		cfg := oauth.ClientConfig{PublicURL: oauthPublic, ClientKey: key}
-		srv := &Server{OAuthConfig: cfg}
+		srv := &Server{OAuthConfig: cfg, OAuthLogin: true}
 
 		mux := http.NewServeMux()
 		Register(mux, srv)
