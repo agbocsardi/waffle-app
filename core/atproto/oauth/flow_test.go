@@ -240,6 +240,7 @@ func (result StartResult) storedState() StoredState {
 		PKCEVerifier: result.PKCEVerifier,
 		DPoPNonce:    result.DPoPNonce,
 		DPoPKey:      result.DPoPKey,
+		DPoPSigner:   result.DPoPSigner,
 	}
 }
 

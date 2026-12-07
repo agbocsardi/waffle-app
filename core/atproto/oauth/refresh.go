@@ -11,13 +11,25 @@ import (
 	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
 )
 
-// Refresh rotates the tokens of an existing session.
+// Refresh rotates the tokens of an existing session whose DPoP key is a
+// software key. It is RefreshWithSigner with the key wrapped in a
+// dpop.PrivateKeySigner.
+func (c *Client) Refresh(ctx context.Context, did, issuer, clientID, refreshToken string, dpopKey *ecdsa.PrivateKey, dpopNonce string) (TokenSet, error) {
+	if dpopKey == nil {
+		return TokenSet{}, fmt.Errorf("oauth: DPoP key is required: %w", ErrInvalidInput)
+	}
+	return c.RefreshWithSigner(ctx, did, issuer, clientID, refreshToken, dpop.PrivateKeySigner{Key: dpopKey}, dpopNonce)
+}
+
+// RefreshWithSigner rotates the tokens of an existing session and is the form a
+// native app uses, because its DPoP key lives in the Secure Enclave or Android
+// Keystore and cannot be exported: pass the session's TokenSet.DPoPSigner.
 //
 // The issuer is rediscovered from scratch, the refreshed subject must still be
 // did, and the subject's PDS must still name that issuer. A server that
 // definitively rejects the refresh token is reported as ErrReauthRequired so
 // the caller can drop the stored session.
-func (c *Client) Refresh(ctx context.Context, did, issuer, clientID, refreshToken string, dpopKey *ecdsa.PrivateKey, dpopNonce string) (TokenSet, error) {
+func (c *Client) RefreshWithSigner(ctx context.Context, did, issuer, clientID, refreshToken string, signer dpop.Signer, dpopNonce string) (TokenSet, error) {
 	if err := c.validate(); err != nil {
 		return TokenSet{}, err
 	}
@@ -30,17 +42,18 @@ func (c *Client) Refresh(ctx context.Context, did, issuer, clientID, refreshToke
 	if strings.TrimSpace(refreshToken) == "" {
 		return TokenSet{}, fmt.Errorf("oauth: refresh token is required: %w", ErrInvalidInput)
 	}
-	if dpopKey == nil {
-		return TokenSet{}, fmt.Errorf("oauth: DPoP key is required: %w", ErrInvalidInput)
+	if signer == nil {
+		return TokenSet{}, fmt.Errorf("oauth: DPoP signer is required: %w", ErrInvalidInput)
+	}
+
+	prover, err := dpop.NewProverWithSigner(signer)
+	if err != nil {
+		return TokenSet{}, fmt.Errorf("oauth: create DPoP prover: %w", err)
 	}
 
 	server, err := c.FetchAuthServer(ctx, issuer)
 	if err != nil {
 		return TokenSet{}, err
-	}
-	prover, err := dpop.NewProver(dpopKey)
-	if err != nil {
-		return TokenSet{}, fmt.Errorf("oauth: create DPoP prover: %w", err)
 	}
 	prover.SetNonce(server.Issuer, dpopNonce)
 
@@ -82,7 +95,8 @@ func (c *Client) Refresh(ctx context.Context, did, issuer, clientID, refreshToke
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
 		ExpiresAt:    expiresAt(tokens.ExpiresIn),
-		DPoPKey:      dpopKey,
+		DPoPKey:      softwareKey(signer),
+		DPoPSigner:   signer,
 		DPoPNonce:    prover.Nonce(server.Issuer),
 	}, nil
 }
