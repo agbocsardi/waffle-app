@@ -20,7 +20,42 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
+
+    buildTypes {
+        // Debug builds can be pointed at a local AT Protocol test network
+        // ("Snowglobe") whose TLS chains to a private CA. The CA is not
+        // committed: it is read at build time from the file named by
+        // WAFFLE_DEV_CA (an environment variable or -P property), and a build
+        // without it leaves the dev network off (docs/dev-snowglobe.md).
+        // Release builds never get the field, so no proxy and no extra trust
+        // root can reach ship code (spec/oauth.md §4).
+        getByName("debug") {
+            buildConfigField("String", "DEV_NETWORK_CA_PEM", devNetworkCA())
+        }
+    }
+}
+
+// devNetworkCA returns the PEM bundle a debug build bakes in for the local test
+// network, as a Java string literal, or "" when nothing names one. The file is
+// read here rather than shipped in the repo, so the same checkout works on any
+// machine and the CA never becomes a source file someone might copy into a
+// release resource.
+fun devNetworkCA(): String {
+    val path = System.getenv("WAFFLE_DEV_CA") ?: (project.findProperty("WAFFLE_DEV_CA") as String?)
+    if (path.isNullOrBlank()) return "\"\""
+    val file = project.file(path)
+    if (!file.isFile) {
+        logger.lifecycle("waffle: WAFFLE_DEV_CA=$path is not a file, so the dev network stays off")
+        return "\"\""
+    }
+    val pem = file.readText().trim()
+    return pem
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .let { "\"$it\"" }
 }
 
 dependencies {

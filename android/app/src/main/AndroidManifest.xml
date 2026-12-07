@@ -4,11 +4,15 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- DnsServers watches the default network's link properties to hand the
+         core the device's nameservers for handle resolution (spec/oauth.md §4). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- allowBackup="false" keeps the sealed session out of backups up to API 30;
          dataExtractionRules also excludes it from cloud backup and
          device-to-device transfer on API 31+ (spec §6). -->
     <application
+        android:name=".WaffleApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Waffle"
