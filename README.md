@@ -59,7 +59,7 @@ scripts/test-core      # go vet + go test in core/
 scripts/test-android   # unit tests + debug APK
 scripts/test-android-device   # instrumented tests on the connected device/emulator
 scripts/start-android-emulator  # boot the waffle-api36 AVD headless and wait for boot
-scripts/test-ios       # xcodegen + xcodebuild test
+scripts/test-ios       # core framework, then xcodegen + xcodebuild test
 scripts/test-all
 ```
 

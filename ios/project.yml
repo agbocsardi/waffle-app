@@ -21,12 +21,35 @@ targets:
         UILaunchScreen: {}
         NSCameraUsageDescription: Waffle records short videos for your friends.
         NSMicrophoneUsageDescription: Waffle records sound with your videos.
+        # The custom-scheme OAuth callback (spec/oauth.md §3) is intercepted by
+        # ASWebAuthenticationSession; declaring it here states the contract.
+        CFBundleURLTypes:
+          - CFBundleURLName: app.waffle.ios.oauth
+            CFBundleURLSchemes: [io.github.agbocsardi]
+    dependencies:
+      # A static gomobile framework (scripts/build-core-mobile), so it is linked
+      # into the app binary, not embedded as a dylib.
+      - framework: Frameworks/WaffleCore.xcframework
+        embed: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.waffle.ios
+        # The Go core reaches back into the generated ObjC classes that the
+        # gomobile framework defines, so load every object that defines one.
+        OTHER_LDFLAGS: $(inherited) -ObjC
   WaffleTests:
     type: bundle.unit-test
     platform: iOS
     sources: [WaffleTests]
     dependencies:
       - target: Waffle
+      # Headers only: the test bundle runs inside the app, which already carries
+      # the single copy of the Go runtime. Linking it twice would put two Go
+      # runtimes in one process.
+      - framework: Frameworks/WaffleCore.xcframework
+        embed: false
+        link: false
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        FRAMEWORK_SEARCH_PATHS: $(inherited) $(SRCROOT)/Frameworks
