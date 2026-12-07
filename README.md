@@ -16,7 +16,7 @@ fixtures/  Shared test inputs (videos, protocol, crypto)
 scripts/   test-core, test-ios, test-android, test-all
 ```
 
-The core is bundled into each app (gomobile bindings are the next step). It is
+The core is bundled into each app via gomobile (`scripts/build-core-mobile`). It is
 not a server. The native apps own UI, camera, transcoding, playback, secure key
 storage and background transfers.
 
