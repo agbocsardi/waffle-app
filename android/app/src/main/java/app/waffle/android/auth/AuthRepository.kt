@@ -84,7 +84,10 @@ class AuthRepository(context: Context) {
     // request never fails on an expired token, keep the session through any
     // other failure, and sign out only when the core calls the grant dead.
     private fun loadLocked(): LoadedSession {
-        val record = store.loadSession() ?: return LoadedSession(null, null)
+        // An unreadable record (corrupt file, or one written by a newer version)
+        // cannot be repaired, and its tokens are unusable anyway: start signed out.
+        val record = runCatching { store.loadSession() }.getOrNull()
+            ?: return LoadedSession(null, null)
         if (record.expiresAtUnix - nowSeconds() > REFRESH_AHEAD_SECONDS) {
             return LoadedSession(record, null)
         }
