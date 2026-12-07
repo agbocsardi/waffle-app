@@ -39,11 +39,13 @@ var devNetState struct {
 // nothing: a proxy needs its CA, and every value is validated here so a bad
 // hook fails at the call rather than inside a sign-in.
 //
-// Production sign-in cannot be weakened by this hook. transport.NewClient sends
-// only *.waffle.local.snowglobe.at and plc.directory through a proxy and trusts
-// the extra CA only on that route, so a real PDS or relay is always dialled
-// directly against the system roots. Clients that already exist keep the
-// transport they were built with.
+// transport.NewClient sends only *.waffle.local.snowglobe.at and plc.directory
+// through a proxy and trusts the extra CA only on that route, so TLS to a real
+// PDS or relay is always checked against the system roots. But with a proxy
+// installed, the proxy and its CA become a trust root for DID resolution: it
+// answers plc.directory, so it could point a production DID at another PDS.
+// That is why only development builds may call this. Clients that already
+// exist keep the transport they were built with.
 func SetDevNetwork(proxyURL string, caPEM []byte, plcURL string) error {
 	cfg := devNetwork{
 		proxyURL: strings.TrimSpace(proxyURL),

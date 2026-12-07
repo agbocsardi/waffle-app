@@ -274,12 +274,13 @@ created afterwards at a local AT Protocol test network: an HTTP(S) proxy that is
 the only way to reach that network's hosts, the private CA their TLS chains to,
 and optionally a replacement PLC directory. Three empty values restore
 production, a rejected call leaves the previous setting in place, and every
-value is validated at the call so a bad hook cannot fail mid-sign-in. It cannot
-weaken production sign-in: the core's transport sends only
-`*.waffle.local.snowglobe.at` and `plc.directory` through a proxy and trusts the
-extra CA only on that route, so a real PDS is still dialled directly against the
-system roots. Clients that already exist keep their transport. Ship it in
-development builds only.
+value is validated at the call so a bad hook cannot fail mid-sign-in. The core's
+transport sends only `*.waffle.local.snowglobe.at` and `plc.directory` through a
+proxy and trusts the extra CA only on that route, so TLS to a real PDS is still
+checked against the system roots. With a proxy installed, though, the proxy and
+its CA are a trust root for DID resolution (it answers `plc.directory`) and could
+point a production DID at another PDS. Clients that already exist keep their
+transport. Ship it in development builds only, never in a release build.
 
 ## 5. The DPoP key
 
