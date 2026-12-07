@@ -1,14 +1,12 @@
-# Local runtime data
+# Generated test fixtures
+/fixtures/videos/out/
+
+# Local runtime data from the retired web prototype
 /waffle.db
 /waffle.db-*
 /videos/
+/blobcache/
 /.waffle-data/
-
-# Generated test fixtures
-/fixtures/out/
-
-# Local browser automation state
-/.rodney/
 
 # OS/editor noise
 .DS_Store

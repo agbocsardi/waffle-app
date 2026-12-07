@@ -1,0 +1,32 @@
+name: Waffle
+options:
+  bundleIdPrefix: app.waffle
+  deploymentTarget:
+    iOS: "18.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Waffle:
+    type: application
+    platform: iOS
+    sources: [Waffle]
+    info:
+      path: Waffle/Info.plist
+      properties:
+        CFBundleDisplayName: Waffle
+        UILaunchScreen: {}
+        NSCameraUsageDescription: Waffle records short videos for your friends.
+        NSMicrophoneUsageDescription: Waffle records sound with your videos.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.waffle.ios
+  WaffleTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [WaffleTests]
+    dependencies:
+      - target: Waffle

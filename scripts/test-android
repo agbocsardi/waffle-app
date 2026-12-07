@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run Android unit tests and build a debug APK.
+set -e
+cd "$(dirname "$0")/../android"
+./gradlew :app:testDebugUnitTest :app:assembleDebug

@@ -1,0 +1,7 @@
+#!/bin/sh
+# Generate the Xcode project and run iOS unit tests. Needs Xcode and xcodegen.
+set -e
+cd "$(dirname "$0")/../ios"
+xcodegen generate
+xcodebuild test -project Waffle.xcodeproj -scheme Waffle \
+  -destination "${IOS_DESTINATION:-platform=iOS Simulator,name=iPhone 17}"

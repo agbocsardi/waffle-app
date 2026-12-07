@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run the shared Go core tests.
+set -e
+cd "$(dirname "$0")/../core"
+go vet ./...
+go test ./...
