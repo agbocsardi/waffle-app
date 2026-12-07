@@ -12,6 +12,6 @@ if [ -z "$("$adb" devices | awk 'NR > 1 && $2 == "device"')" ]; then
   exit 1
 fi
 
-"$dir/build-core-mobile"
+"$dir/build-core-mobile" android
 cd "$dir/../android"
 ./gradlew :app:connectedDebugAndroidTest

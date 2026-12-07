@@ -2,7 +2,7 @@
 # Bundle the Go core, generate the Xcode project and run iOS unit tests.
 set -e
 dir="$(dirname "$0")"
-"$dir/build-core-mobile"
+"$dir/build-core-mobile" ios
 cd "$dir/../ios"
 xcodegen generate
 xcodebuild test -project Waffle.xcodeproj -scheme Waffle \

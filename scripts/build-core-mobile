@@ -1,9 +1,15 @@
 #!/bin/sh
 # Bind the Go core for the native apps with gomobile.
-# Produces android/app/libs/waffle-core.aar and, when Xcode is present,
-# ios/Frameworks/WaffleCore.xcframework.
+#   scripts/build-core-mobile           both platforms (iOS only when Xcode works)
+#   scripts/build-core-mobile android   android/app/libs/waffle-core.aar
+#   scripts/build-core-mobile ios       ios/Frameworks/WaffleCore.xcframework
 set -e
 root="$(cd "$(dirname "$0")/.." && pwd)"
+target="${1:-all}"
+case "$target" in
+  all|android|ios) ;;
+  *) echo "usage: build-core-mobile [android|ios]" >&2; exit 2 ;;
+esac
 
 # gomobile and gobind are pinned as tools in core/go.mod. gomobile looks gobind
 # up on PATH, so build the pinned gobind into a scratch directory.
@@ -11,25 +17,31 @@ tooldir="$(mktemp -d)"
 trap 'rm -rf "$tooldir"' EXIT
 (cd "$root/core" && go build -o "$tooldir/gobind" golang.org/x/mobile/cmd/gobind)
 export PATH="$tooldir:$PATH"
+cd "$root/core"
 
-export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
-if [ -z "$ANDROID_NDK_HOME" ]; then
-  export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+if [ "$target" != ios ]; then
+  export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
   if [ -z "$ANDROID_NDK_HOME" ]; then
-    echo "build-core-mobile: no Android NDK under $ANDROID_HOME/ndk" >&2
-    exit 1
+    export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+    if [ -z "$ANDROID_NDK_HOME" ]; then
+      echo "build-core-mobile: no Android NDK under $ANDROID_HOME/ndk" >&2
+      exit 1
+    fi
   fi
+  mkdir -p "$root/android/app/libs"
+  go tool gomobile bind -target android -androidapi 29 -javapkg app.waffle.core \
+    -o "$root/android/app/libs/waffle-core.aar" ./mobile
 fi
 
-mkdir -p "$root/android/app/libs"
-cd "$root/core"
-go tool gomobile bind -target android -androidapi 29 -javapkg app.waffle.core \
-  -o "$root/android/app/libs/waffle-core.aar" ./mobile
-
-if xcodebuild -version >/dev/null 2>&1; then
-  mkdir -p "$root/ios/Frameworks"
-  go tool gomobile bind -target ios,iossimulator \
-    -o "$root/ios/Frameworks/WaffleCore.xcframework" ./mobile
-else
-  echo "build-core-mobile: skipping iOS framework, xcodebuild is unavailable"
+if [ "$target" != android ]; then
+  if xcodebuild -version >/dev/null 2>&1; then
+    mkdir -p "$root/ios/Frameworks"
+    go tool gomobile bind -target ios,iossimulator \
+      -o "$root/ios/Frameworks/WaffleCore.xcframework" ./mobile
+  elif [ "$target" = ios ]; then
+    echo "build-core-mobile: xcodebuild is unavailable; install Xcode" >&2
+    exit 1
+  else
+    echo "build-core-mobile: skipping iOS framework, xcodebuild is unavailable"
+  fi
 fi

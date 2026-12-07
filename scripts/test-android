@@ -2,6 +2,6 @@
 # Bundle the Go core, then run Android unit tests and build a debug APK.
 set -e
 dir="$(dirname "$0")"
-"$dir/build-core-mobile"
+"$dir/build-core-mobile" android
 cd "$dir/../android"
 ./gradlew :app:testDebugUnitTest :app:assembleDebug

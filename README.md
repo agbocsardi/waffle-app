@@ -54,7 +54,7 @@ adb shell pm get-app-links app.waffle.android   # agbocsardi.github.io: verified
 ## Testing
 
 ```bash
-scripts/build-core-mobile  # gomobile bind: Android .aar, iOS .xcframework
+scripts/build-core-mobile  # gomobile bind: Android .aar + iOS .xcframework (or pass android|ios)
 scripts/test-core      # go vet + go test in core/
 scripts/test-android   # unit tests + debug APK
 scripts/test-android-device   # instrumented tests on the connected device/emulator
