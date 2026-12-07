@@ -35,9 +35,9 @@ import (
 )
 
 const (
-	e2ePDSA  = "https://pds-a.waffle.local.snowglobe.at"
-	e2ePDSB  = "https://pds-b.waffle.local.snowglobe.at"
-	e2ePLC   = "https://plc.waffle.local.snowglobe.at"
+	e2ePDSA = "https://pds-a.waffle.local.snowglobe.at"
+	e2ePDSB = "https://pds-b.waffle.local.snowglobe.at"
+	e2ePLC  = "https://plc.waffle.local.snowglobe.at"
 )
 
 func requireE2EEnv(t *testing.T, key string) string {
@@ -339,7 +339,7 @@ func TestSnowglobeE2E(t *testing.T) {
 		t.Fatal("timed out waiting for uploaded video to become ready")
 	}
 
-	// 5. Alice streams Range: bytes=0-63 -> 206 + Cache-Control: private, no-store, and poster -> 200 image/jpeg.
+	// 5. Alice streams Range: bytes=0-63 -> 206 + Cache-Control: private, no-cache, and poster -> 200 image/jpeg.
 	streamReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/videos/"+readyVideoID+"/stream", nil)
 	streamReq.Header.Set("Range", "bytes=0-63")
 	streamResp, err := aliceClient.Do(streamReq)
@@ -354,8 +354,8 @@ func TestSnowglobeE2E(t *testing.T) {
 	if len(streamBytes) != 64 {
 		t.Fatalf("alice stream len = %d, want 64", len(streamBytes))
 	}
-	if got := streamResp.Header.Get("Cache-Control"); got != "private, no-store" {
-		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	if got := streamResp.Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Fatalf("Cache-Control = %q, want private, no-cache", got)
 	}
 	if got := streamResp.Header.Get("Content-Disposition"); got != "" {
 		t.Fatalf("unexpected Content-Disposition = %q", got)

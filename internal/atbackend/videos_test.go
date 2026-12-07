@@ -1811,15 +1811,15 @@ func TestParseFFprobeDuration(t *testing.T) {
 
 func TestVideoRecordUnmarshalMalformedDuration(t *testing.T) {
 	cases := map[string]string{
-		"string":       `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":"abc"}`,
-		"float":        `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":12.5}`,
-		"negative":     `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":-5}`,
-		"huge":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":999999999999}`,
-		"object":       `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":{}}`,
-		"array":        `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":[]}`,
-		"scientific":   `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":1e5}`,
+		"string":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":"abc"}`,
+		"float":          `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":12.5}`,
+		"negative":       `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":-5}`,
+		"huge":           `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":999999999999}`,
+		"object":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":{}}`,
+		"array":          `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":[]}`,
+		"scientific":     `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":1e5}`,
 		"int64_overflow": `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":99999999999999999999}`,
-		"null":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":null}`,
+		"null":           `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":null}`,
 	}
 
 	for name, raw := range cases {
@@ -2008,5 +2008,161 @@ func TestListVideosIncludesDurationMs(t *testing.T) {
 	}
 	if items[0].DurationMs != 42000 {
 		t.Fatalf("feed duration_ms = %d, want 42000", items[0].DurationMs)
+	}
+}
+
+// countingBody records how many request body bytes the handler consumed.
+type countingBody struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingBody) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// orderedUploadRequest builds an upload request whose parts appear in the given
+// order: a file part for every non-empty filename, a conversation_id field when
+// convID is non-empty.
+func orderedUploadRequest(t *testing.T, convIDFirst bool, convID string) (*http.Request, *countingBody, []byte) {
+	t.Helper()
+
+	payload := bytes.Repeat([]byte("w"), 1<<20)
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	writeFile := func() {
+		part, err := writer.CreateFormFile("file", "clip.mp4")
+		if err != nil {
+			t.Fatalf("create form file: %v", err)
+		}
+		if _, err := part.Write(payload); err != nil {
+			t.Fatalf("write form file: %v", err)
+		}
+	}
+	writeConv := func() {
+		if err := writer.WriteField("conversation_id", convID); err != nil {
+			t.Fatalf("write field: %v", err)
+		}
+	}
+	if convIDFirst {
+		writeConv()
+		writeFile()
+	} else {
+		writeFile()
+		writeConv()
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close multipart writer: %v", err)
+	}
+
+	body := &countingBody{r: bytes.NewReader(buf.Bytes())}
+	req := httptest.NewRequest(http.MethodPost, "/api/upload", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	return req, body, payload
+}
+
+func TestFeedURLsCarryContentCID(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	videoCID := cidFor(t, []byte("published video bytes"))
+	posterCID := cidFor(t, []byte("poster bytes"))
+	if err := env.db.UpsertATPVideo(storage.ATPVideo{
+		ID:             "video-1",
+		ConversationID: videoTestConvID,
+		AuthorDID:      "did:plc:alice",
+		RKey:           "3abc",
+		RecordCID:      "bafyrecord",
+		VideoCID:       videoCID,
+		VideoSize:      21,
+		PosterCID:      posterCID,
+		PosterSize:     12,
+		CreatedAt:      time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("upsert video: %v", err)
+	}
+
+	items, err := env.srv.feedItems(videoTestConvID)
+	if err != nil {
+		t.Fatalf("feedItems: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("feed has %d items, want 1", len(items))
+	}
+	if want := "/api/videos/video-1/stream?v=" + videoCID; items[0].StreamURL != want {
+		t.Fatalf("stream URL = %q, want %q", items[0].StreamURL, want)
+	}
+	if want := "/api/videos/video-1/poster?v=" + posterCID; items[0].PosterURL != want {
+		t.Fatalf("poster URL = %q, want %q", items[0].PosterURL, want)
+	}
+}
+
+func TestUploadRejectsNonMemberBeforeReadingFile(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	queue := videos.NewQueue(1, 1, env.db)
+	queue.RunJob = func(videos.TranscodeJob) {}
+	queue.Start()
+	t.Cleanup(queue.Stop)
+	env.srv.Queue = queue
+
+	req, body, payload := orderedUploadRequest(t, true, videoTestConvID)
+	rec := httptest.NewRecorder()
+	env.srv.uploadVideo(rec, req, videoTestBob)
+
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("non-member upload = %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+	if body.n > int64(len(payload)/2) {
+		t.Fatalf("handler read %d body bytes; the file part was drained before rejection", body.n)
+	}
+	if entries, err := os.ReadDir(filepath.Join(env.tmpDir, "atp-jobs")); err == nil && len(entries) != 0 {
+		t.Fatalf("job dirs left behind after rejection: %v", entries)
+	}
+}
+
+func TestUploadFileBeforeConversationIDWorks(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	queue := videos.NewQueue(1, 1, env.db)
+	submitted := make(chan videos.TranscodeJob, 1)
+	queue.RunJob = func(job videos.TranscodeJob) { submitted <- job }
+	queue.Start()
+	t.Cleanup(queue.Stop)
+	env.srv.Queue = queue
+
+	req, _, _ := orderedUploadRequest(t, false, videoTestConvID)
+	rec := httptest.NewRecorder()
+	env.srv.uploadVideo(rec, req, videoTestAlice)
+
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("file-first upload = %d, want 202 (%s)", rec.Code, rec.Body.String())
+	}
+
+	select {
+	case queued := <-submitted:
+		data, err := os.ReadFile(queued.InputPath)
+		if err != nil {
+			t.Fatalf("read queued input: %v", err)
+		}
+		if len(data) != 1<<20 {
+			t.Fatalf("queued input = %d bytes, want %d", len(data), 1<<20)
+		}
+		t.Cleanup(func() { os.RemoveAll(filepath.Dir(queued.InputPath)) })
+	case <-time.After(2 * time.Second):
+		t.Fatal("job was not queued")
+	}
+
+	// A non-member with file-first must leave no job dir behind either.
+	env.seedConversation(t, "conv-2", videoTestSpaceURI+"-2", "did:plc:alice")
+	req, _, _ = orderedUploadRequest(t, false, "conv-2")
+	rec = httptest.NewRecorder()
+	env.srv.uploadVideo(rec, req, videoTestBob)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("file-first non-member upload = %d, want 403", rec.Code)
 	}
 }

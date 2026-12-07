@@ -250,7 +250,7 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 	if got := rec.Header().Get("Content-Disposition"); got != "" {
 		t.Fatalf("unexpected Content-Disposition: %q", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
-		t.Fatalf("Cache-Control = %q, want private, no-store", got)
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-cache" {
+		t.Fatalf("Cache-Control = %q, want private, no-cache", got)
 	}
 }

@@ -9,7 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -32,6 +34,10 @@ const (
 	// maxDurationMs is the longest clip duration this backend accepts, in
 	// milliseconds. Anything longer is treated as unknown.
 	maxDurationMs = 24 * 60 * 60 * 1000
+	// maxUploadParts bounds how many multipart parts one upload may carry.
+	maxUploadParts = 16
+	// maxUploadFieldBytes bounds one non-file form value.
+	maxUploadFieldBytes = 4 << 10
 )
 
 // VideoRecord is the app.waffle.video record stored in a space.
@@ -369,8 +375,16 @@ func (s *Server) feedItems(convID string) ([]videoFeedItem, error) {
 			DurationMs:     video.DurationMs,
 		}
 		item.StreamURL = "/api/videos/" + video.ID + "/stream"
+		if video.VideoCID != "" {
+			// The CID busts the browser cache when a record key is reused for
+			// different content; the server ignores the parameter.
+			item.StreamURL += "?v=" + url.QueryEscape(video.VideoCID)
+		}
 		if item.HasPoster {
 			item.PosterURL = "/api/videos/" + video.ID + "/poster"
+			if video.PosterCID != "" {
+				item.PosterURL += "?v=" + url.QueryEscape(video.PosterCID)
+			}
 		}
 		items = append(items, timedItem{at: video.CreatedAt, item: item})
 	}
@@ -622,52 +636,118 @@ func (s *Server) uploadVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxATPUploadSize)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		slog.Warn("atproto upload: parse form", "error", err)
-		http.Error(w, "request too large or malformed", http.StatusBadRequest)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		slog.Warn("atproto upload: read multipart form", "error", err)
+		writeUploadReadError(w, err)
 		return
 	}
 
-	// Parsing a large body spills to temp files the standard parser owns.
-	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+	var (
+		convID    string
+		convSeen  bool
+		fileSeen  bool
+		jobID     string
+		jobDir    string
+		inputPath string
+		size      int64
+	)
+	// Any failure path below removes the private job directory it created.
+	defer func() {
+		if jobDir != "" {
+			os.RemoveAll(jobDir)
+		}
+	}()
+
+	for parts := 1; ; parts++ {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			slog.Warn("atproto upload: read multipart part", "error", err)
+			writeUploadReadError(w, err)
+			return
+		}
+		if parts > maxUploadParts {
+			part.Close()
+			http.Error(w, "too many form parts", http.StatusBadRequest)
+			return
+		}
+
+		switch part.FormName() {
+		case "conversation_id":
+			if convSeen {
+				part.Close()
+				http.Error(w, "'conversation_id' was sent more than once", http.StatusBadRequest)
+				return
+			}
+			convSeen = true
+			value, err := readUploadField(part)
+			part.Close()
+			if err != nil {
+				slog.Warn("atproto upload: read conversation_id", "error", err)
+				writeUploadReadError(w, err)
+				return
+			}
+			if value == "" {
+				http.Error(w, "'conversation_id' is required", http.StatusBadRequest)
+				return
+			}
+			convID = value
+			// Authorize as soon as the conversation is known, so a rejected
+			// upload never pays for transferring the file.
+			if _, ok, err := s.DB.ATPMemberRole(convID, v.DID); err != nil {
+				slog.Error("atproto upload: check membership", "error", err, "conversation_id", convID)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			} else if !ok {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+		case "file":
+			if fileSeen {
+				part.Close()
+				http.Error(w, "'file' was sent more than once", http.StatusBadRequest)
+				return
+			}
+			fileSeen = true
+
+			jobID = newTID()
+			dir := filepath.Join(s.jobsDir(), jobID)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				part.Close()
+				slog.Error("atproto upload: create job dir", "error", err, "job_id", jobID)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			jobDir = dir
+			inputPath = filepath.Join(dir, "input.tmp")
+
+			size, err = writeUpload(part, inputPath)
+			part.Close()
+			if err != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					slog.Warn("atproto upload: body too large", "error", err, "job_id", jobID)
+					writeUploadReadError(w, err)
+					return
+				}
+				slog.Error("atproto upload: save upload", "error", err, "job_id", jobID)
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+		default:
+			part.Close()
+		}
 	}
 
-	convID := r.FormValue("conversation_id")
 	if convID == "" {
 		http.Error(w, "'conversation_id' is required", http.StatusBadRequest)
 		return
 	}
-	if _, ok, err := s.DB.ATPMemberRole(convID, v.DID); err != nil {
-		slog.Error("atproto upload: check membership", "error", err, "conversation_id", convID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	} else if !ok {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-
-	file, _, err := r.FormFile("file")
-	if err != nil {
+	if !fileSeen {
 		http.Error(w, "file is required", http.StatusBadRequest)
-		return
-	}
-	defer file.Close()
-
-	jobID := newTID()
-	jobDir := filepath.Join(s.jobsDir(), jobID)
-	if err := os.MkdirAll(jobDir, 0o700); err != nil {
-		slog.Error("atproto upload: create job dir", "error", err, "job_id", jobID)
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-
-	inputPath := filepath.Join(jobDir, "input.tmp")
-	size, err := writeUpload(file, inputPath)
-	if err != nil {
-		slog.Error("atproto upload: save upload", "error", err, "job_id", jobID)
-		os.RemoveAll(jobDir)
-		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
 
@@ -680,7 +760,6 @@ func (s *Server) uploadVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 	}
 	if err := s.DB.CreateATPUploadJob(job); err != nil {
 		slog.Error("atproto upload: create job", "error", err, "job_id", jobID)
-		os.RemoveAll(jobDir)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -694,7 +773,6 @@ func (s *Server) uploadVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 		OutputPath: outputPath,
 	}) != nil {
 		slog.Warn("atproto upload: queue unavailable", "job_id", jobID)
-		os.RemoveAll(jobDir)
 		if err := s.DB.DeleteATPUploadJob(jobID); err != nil {
 			slog.Error("atproto upload: drop rejected job", "error", err, "job_id", jobID)
 		}
@@ -702,7 +780,32 @@ func (s *Server) uploadVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 		return
 	}
 
+	// The queued job owns the working directory now.
+	jobDir = ""
+
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": jobID, "status": "pending"})
+}
+
+// readUploadField reads one non-file multipart value, bounded in size.
+func readUploadField(part *multipart.Part) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(part, maxUploadFieldBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxUploadFieldBytes {
+		return "", errors.New("form field too large")
+	}
+	return string(data), nil
+}
+
+// writeUploadReadError maps a body read failure onto its HTTP answer.
+func writeUploadReadError(w http.ResponseWriter, err error) {
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		http.Error(w, "request too large or malformed", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, "request too large or malformed", http.StatusBadRequest)
 }
 
 // RunUploadJob publishes one finished upload to its space. The private job

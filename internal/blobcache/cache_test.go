@@ -729,7 +729,7 @@ func TestServeGET(t *testing.T) {
 	wantHeaders := map[string]string{
 		"Content-Type":           "video/mp4",
 		"Etag":                   `"` + bl.cid + `"`,
-		"Cache-Control":          "private, no-store",
+		"Cache-Control":          "private, no-cache",
 		"X-Content-Type-Options": "nosniff",
 		"Accept-Ranges":          "bytes",
 	}
@@ -837,9 +837,77 @@ func TestServeNotModified(t *testing.T) {
 	if rec.Body.Len() != 0 {
 		t.Fatalf("304 returned %d body bytes, want 0", rec.Body.Len())
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-cache" {
 		t.Fatalf("Cache-Control = %q on 304", got)
 	}
+}
+
+// TestServeNotModifiedWithRangeKeeps304 pins that revalidation wins over a
+// Range header: a matching ETag transfers no bytes even for a range request.
+func TestServeNotModifiedWithRangeKeeps304(t *testing.T) {
+	c := newTestCache(t, 1<<20, 1<<20)
+	bl := makeBlob(t, 'u', 128)
+	openBlob(t, c, bl, (&fetcher{}).fetch(bl.data)).Close()
+
+	header := http.Header{
+		"If-None-Match": []string{`"` + bl.cid + `"`},
+		"Range":         []string{"bytes=0-31"},
+	}
+	rec, err := serve(t, c, bl, http.MethodGet, "/x", "video/mp4", header, noFetch(t))
+	if err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("code = %d, want 304", rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("304 returned %d body bytes, want 0", rec.Body.Len())
+	}
+	if got := rec.Header().Get("ETag"); got != `"`+bl.cid+`"` {
+		t.Fatalf("ETag = %q, want strong cid tag", got)
+	}
+}
+
+// TestServeIfRange covers resuming a partially downloaded video: a matching
+// strong If-Range yields the requested range, a stale one yields the whole body.
+func TestServeIfRange(t *testing.T) {
+	c := newTestCache(t, 1<<20, 1<<20)
+	bl := makeBlob(t, 'v', 256)
+	openBlob(t, c, bl, (&fetcher{}).fetch(bl.data)).Close()
+
+	t.Run("matching tag serves the range", func(t *testing.T) {
+		header := http.Header{
+			"Range":    []string{"bytes=10-19"},
+			"If-Range": []string{`"` + bl.cid + `"`},
+		}
+		rec, err := serve(t, c, bl, http.MethodGet, "/x", "video/mp4", header, noFetch(t))
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		if rec.Code != http.StatusPartialContent {
+			t.Fatalf("code = %d, want 206", rec.Code)
+		}
+		if body := rec.Body.Bytes(); !bytes.Equal(body, bl.data[10:20]) {
+			t.Fatalf("range body = %d bytes, want 10", len(body))
+		}
+	})
+
+	t.Run("stale tag serves the whole body", func(t *testing.T) {
+		header := http.Header{
+			"Range":    []string{"bytes=10-19"},
+			"If-Range": []string{`"stale-tag"`},
+		}
+		rec, err := serve(t, c, bl, http.MethodGet, "/x", "video/mp4", header, noFetch(t))
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code = %d, want 200", rec.Code)
+		}
+		if body := rec.Body.Bytes(); !bytes.Equal(body, bl.data) {
+			t.Fatalf("body = %d bytes, want the whole blob", len(body))
+		}
+	})
 }
 
 func TestServeRejectsWrongMethod(t *testing.T) {

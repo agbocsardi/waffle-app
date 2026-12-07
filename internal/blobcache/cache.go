@@ -431,7 +431,10 @@ func (c *Cache) ServeScoped(w http.ResponseWriter, r *http.Request, namespace, c
 	h := w.Header()
 	h.Set("Content-Type", mediaType)
 	h.Set("ETag", `"`+cid+`"`)
-	h.Set("Cache-Control", "private, no-store")
+	// private, no-cache lets a browser keep the bytes yet revalidate every time,
+	// so revocation still takes effect on the next request while a 304 moves no
+	// body bytes.
+	h.Set("Cache-Control", "private, no-cache")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Del("Content-Disposition")
 
