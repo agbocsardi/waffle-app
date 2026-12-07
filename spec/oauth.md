@@ -202,6 +202,7 @@ every signature stays within the types gomobile binds (strings, numbers,
 
 ```go
 func NewOAuthClient(clientID, redirectURI string) (*OAuthClient, error)
+func SetDNSServers(servers string) error
 func (c *OAuthClient) StartLogin(input string, signer DPoPSigner) (*LoginStart, error)
 func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, signer DPoPSigner) (*Session, error)
 func (c *OAuthClient) Refresh(session *Session, signer DPoPSigner) (*Session, error)
@@ -212,6 +213,31 @@ func IsReauthRequired(err error) bool
 or redirect the rules in §2 and §3 do not allow. Its HTTP traffic goes through
 the core's SSRF-guarded, https-only transport and DID resolution through the
 identity resolver, so a loopback or private address is never a valid PDS.
+
+`SetDNSServers` is the one piece of resolver configuration the core cannot
+read from the OS: Go has no cgo path for DNS TXT records
+(`net/lookup_unix.go` sends every TXT query through the pure Go client), so
+`_atproto` lookups use what Go parsed out of `/etc/resolv.conf` — a file
+Android apps do not have. There the pure Go client falls back to the loopback
+stub in `net/defaultNS`, and a handle that publishes a TXT record (`bsky.app`)
+fails with `connection refused` while DID sign-in keeps working and A/AAAA
+lookups still go through the platform resolver.
+
+| | `SetDNSServers` |
+| --- | --- |
+| Argument | Comma-separated IP addresses, v4 or v6, a zone allowed: exactly what Android's `ConnectivityManager.getLinkProperties(activeNetwork).getDnsServers()` returns |
+| Rejected | Hostnames and `host:port` forms. The port is always 53, and a hostname would have to be resolved through the resolver being replaced. A rejected value leaves the previous setting in place |
+| When | Before `StartLogin`, and again on every network change (Android: default network's `onLinkPropertiesChanged`/`onAvailable`), because nameservers belong to the network. It also applies to clients created earlier: a client reads it on each lookup |
+| Clearing | `""` returns to the system resolver, which is the behaviour without the call |
+| Scope | `_atproto` TXT only. A/AAAA and https still go through the platform resolver, so certificates, proxies and VPN split tunnels are untouched |
+
+No DNS-over-HTTPS fallback exists, deliberately: atproto handle resolution uses
+the system's DNS, so the app's own network policy (split DNS, VPN, private DNS)
+keeps applying instead of every handle query going to a third party. Where the
+OS cannot supply nameservers at all, handle resolution needs the call. iOS runs
+the same pure Go TXT path, so whether it needs the call without it depends on
+whether `/etc/resolv.conf` exists there, which is unverified on a device: pass
+the servers on both platforms.
 
 | Type | Fields |
 | --- | --- |
@@ -364,6 +390,7 @@ management interface [OAuth §Authorization Interface]. See §10.
 | refresh verifies the issuer still fronts the account's PDS before sending the refresh token | `RefreshWithSigner` |
 | stored login state and stored session belong to this `client_id` | `decodeLoginState`, `OAuthClient.Refresh` |
 | every sign-in and refresh call is bounded by a context timeout | `StartLogin`, `CompleteLogin`, `Refresh` |
+| `_atproto` TXT lookups use the app-supplied nameservers when set, otherwise the system resolver; only IP addresses are accepted | `oauth.TXTLookup`, `mobile.SetDNSServers` |
 
 ## 10. Open questions
 
@@ -386,8 +413,10 @@ These are unresolved or unverified; do not read them as agreed behaviour.
    byte[] publicKeyY(); byte[] sign(byte[]) throws Exception; }` plus
    `Mobile$proxyDPoPSigner`, the Go-side proxy for a Java implementation. No
    reverse callback registry or cgo shim is needed; `mobile.DPoPSigner` (§5) is
-   the seam. The same interface is generated as an ObjC protocol for iOS, but
-   that framework has not been built here because Xcode is not installed.
+   the seam. The same interface is generated as the ObjC protocol
+   `MobileDPoPSigner` (`publicKeyX`, `publicKeyY`, `sign:error:`) in
+   `WaffleCore.xcframework`, which `scripts/build-core-mobile` now builds with
+   Xcode installed. Neither has been run against a device's keystore yet.
 
    Related and still unverified on a device: whether a caught error can be
    handed back to `IsReauthRequired`. In Java the thrown error is
@@ -422,3 +451,10 @@ These are unresolved or unverified; do not read them as agreed behaviour.
 10. **Loopback mode.** `LoopbackAddr` remains for local development and tests
    [OAuth §Localhost Client Development]. It has no place in a shipped app; is
    it worth keeping once the native path works?
+11. **Plain DNS for handle resolution.** `SetDNSServers` queries the network's
+   nameservers on UDP/TCP 53. Android's Private DNS can force DNS-over-TLS for
+   the platform resolver, and a network that blocks port 53 would fail these
+   queries even though the platform resolver works. Unverified on a device;
+   the fallback is the current behaviour, which fails everywhere on Android.
+   iOS runs the same pure Go TXT client, reading `/etc/resolv.conf` if it
+   exists there; also unverified on a device.
