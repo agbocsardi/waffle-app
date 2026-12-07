@@ -500,3 +500,76 @@ func TestErrNonceRequiredIsDistinct(t *testing.T) {
 		t.Error("ErrNonceRequired unexpectedly matches another error")
 	}
 }
+
+// TestSignES256LowSVerifies checks that the exported ES256 signer produces a
+// 64-byte low-S signature that plain crypto/ecdsa can verify, so other packages
+// can sign JWTs without duplicating the raw signature encoding.
+func TestSignES256LowSVerifies(t *testing.T) {
+	key := mustKey(t)
+	signingInput := "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkaWQ6cGxjOmFsaWNlIn0"
+
+	signature, err := SignES256(key, signingInput)
+	if err != nil {
+		t.Fatalf("SignES256: %v", err)
+	}
+	if len(signature) != 64 {
+		t.Fatalf("signature is %d bytes, want 64", len(signature))
+	}
+
+	r := new(big.Int).SetBytes(signature[:32])
+	s := new(big.Int).SetBytes(signature[32:])
+	halfN := new(big.Int).Rsh(elliptic.P256().Params().N, 1)
+	if s.Cmp(halfN) > 0 {
+		t.Fatalf("signature S is high: %x", s)
+	}
+
+	digest := sha256.Sum256([]byte(signingInput))
+	if !ecdsa.Verify(&key.PublicKey, digest[:], r, s) {
+		t.Fatal("signature does not verify against the signing key")
+	}
+
+	other, err := SignES256(key, signingInput)
+	if err != nil {
+		t.Fatalf("SignES256: %v", err)
+	}
+	if len(other) != 64 || string(other) == string(signature) {
+		t.Fatal("two signatures of the same input are identical, want fresh randomness")
+	}
+
+	if _, err := SignES256(nil, signingInput); err == nil {
+		t.Fatal("SignES256 with a nil key: want an error")
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-384 key: %v", err)
+	}
+	if _, err := SignES256(p384, signingInput); err == nil {
+		t.Fatal("SignES256 with a P-384 key: want an error")
+	}
+}
+
+// TestPublicJWKCoordinates checks the exported public JWK carries the key's
+// fixed-width coordinates and never the private scalar.
+func TestPublicJWKCoordinates(t *testing.T) {
+	key := mustKey(t)
+	jwk := PublicJWK(key)
+	if jwk.Kty != "EC" || jwk.Crv != "P-256" {
+		t.Fatalf("jwk = %+v", jwk)
+	}
+	wantX := base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32)))
+	wantY := base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32)))
+	if jwk.X != wantX || jwk.Y != wantY {
+		t.Fatalf("jwk coordinates = %q/%q, want %q/%q", jwk.X, jwk.Y, wantX, wantY)
+	}
+
+	if got := PublicJWK(nil); got != (JWK{}) {
+		t.Fatalf("PublicJWK(nil) = %+v, want zero JWK", got)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-384 key: %v", err)
+	}
+	if got := PublicJWK(p384); got != (JWK{}) {
+		t.Fatalf("PublicJWK(p384) = %+v, want zero JWK", got)
+	}
+}

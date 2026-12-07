@@ -25,7 +25,10 @@ const (
 	randomBytes = 32
 
 	errNameInvalidGrant = "invalid_grant"
-	errNameDPoPNonce    = "use_dpop_nonce"
+	// errNameInvalidClient marks a rejected client authentication, which says
+	// nothing about the grant itself.
+	errNameInvalidClient = "invalid_client"
+	errNameDPoPNonce     = "use_dpop_nonce"
 )
 
 var b64 = base64.RawURLEncoding
@@ -341,14 +344,19 @@ func (c *Client) verifySubject(ctx context.Context, did, issuer string) (string,
 
 // postDPoP POSTs a form to endpoint with a DPoP proof, retrying once when the
 // server answers with a nonce challenge. Nonces are recorded on prover for
-// issuer.
+// issuer. The form is re-encoded on every attempt so a confidential client
+// mints a fresh client assertion (a new jti) for each request.
 func (c *Client) postDPoP(ctx context.Context, issuer, endpoint string, form url.Values, prover *dpop.Prover) (int, []byte, error) {
 	if prover == nil {
 		return 0, nil, fmt.Errorf("oauth: DPoP prover is required: %w", ErrInvalidInput)
 	}
-	encoded := form.Encode()
 
 	for attempt := 0; ; attempt++ {
+		if err := c.Config.addClientAuth(form, issuer); err != nil {
+			return 0, nil, err
+		}
+		encoded := form.Encode()
+
 		proof, err := prover.Proof(http.MethodPost, endpoint, prover.Nonce(issuer), "")
 		if err != nil {
 			return 0, nil, fmt.Errorf("oauth: sign DPoP proof for %s: %w", endpoint, err)

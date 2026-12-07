@@ -775,3 +775,15 @@ func TestClientValidation(t *testing.T) {
 		})
 	}
 }
+
+// TestFetchAuthServerRejectsTrailingSlashIssuer keeps the issuer byte-exact:
+// stripping a slash would sign client assertions for an audience the server
+// never named.
+func TestFetchAuthServerRejectsTrailingSlashIssuer(t *testing.T) {
+	server, as, _ := wellKnownServer(t)
+	*as = validASDoc(server.URL + "/")
+
+	if _, err := testDiscoveryClient(server.URL).FetchAuthServer(context.Background(), server.URL); !errors.Is(err, ErrMixUp) {
+		t.Fatalf("error = %v, want ErrMixUp", err)
+	}
+}

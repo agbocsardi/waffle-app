@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -851,5 +852,150 @@ func TestStartAndExchangeWithPublicClient(t *testing.T) {
 	}
 	if tokens.DID != testDID {
 		t.Fatalf("DID = %q", tokens.DID)
+	}
+}
+
+// wantClientAssertion checks that form carries a private_key_jwt client
+// assertion for the expected client and audience.
+func wantClientAssertion(t *testing.T, form url.Values, audience, clientID string, key *ecdsa.PrivateKey) {
+	t.Helper()
+	if got := form.Get("client_id"); got != clientID {
+		t.Fatalf("client_id = %q, want %q", got, clientID)
+	}
+	if got := form.Get("client_assertion_type"); got != clientAssertionType {
+		t.Fatalf("client_assertion_type = %q, want %q", got, clientAssertionType)
+	}
+	assertion := form.Get("client_assertion")
+	if assertion == "" {
+		t.Fatalf("form carries no client_assertion: %v", form)
+	}
+	wantKid := ClientConfig{PublicURL: testPublicClientURL, ClientKey: key}.KeyID()
+	if kid := jwtHeader(t, assertion)["kid"]; kid != wantKid {
+		t.Fatalf("client assertion kid = %v, want %q", kid, wantKid)
+	}
+	claims := jwtSegment(t, assertion, 1)
+	for name, want := range map[string]string{"iss": clientID, "sub": clientID, "aud": audience} {
+		if claims[name] != want {
+			t.Fatalf("client assertion %s = %v, want %q", name, claims[name], want)
+		}
+	}
+	verifyES256(t, assertion, key)
+}
+
+// wantNoClientAssertion checks that a public client sent no assertion.
+func wantNoClientAssertion(t *testing.T, form url.Values) {
+	t.Helper()
+	if form.Has("client_assertion") || form.Has("client_assertion_type") {
+		t.Fatalf("a public client sent a client assertion: %v", form)
+	}
+}
+
+// newConfidentialFixture returns a fixture whose client signs every token
+// request with a private_key_jwt assertion.
+func newConfidentialFixture(t *testing.T) (*fixture, *ecdsa.PrivateKey) {
+	t.Helper()
+	f := newFixture(t)
+	key := testClientKey(t)
+	f.cli.Config = ClientConfig{PublicURL: testPublicClientURL, ClientKey: key}
+	return f, key
+}
+
+func TestStartExchangeRefreshSendClientAssertion(t *testing.T) {
+	f, key := newConfidentialFixture(t)
+	clientID := testClientIDPublic
+
+	result := f.start(t, testDID)
+	if result.ClientID != clientID {
+		t.Fatalf("client id = %q, want %q", result.ClientID, clientID)
+	}
+	calls := f.parCalls()
+	if len(calls) != 1 {
+		t.Fatalf("PAR calls = %d, want 1", len(calls))
+	}
+	wantClientAssertion(t, calls[0].form, f.authServer(), clientID, key)
+
+	if _, err := f.cli.Exchange(context.Background(), CallbackInput{
+		Code:  "code-1",
+		State: result.State,
+		Iss:   f.authServer(),
+	}, result.storedState()); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	tokenCalls := f.tokenCalls()
+	if len(tokenCalls) != 1 {
+		t.Fatalf("token calls = %d, want 1", len(tokenCalls))
+	}
+	wantClientAssertion(t, tokenCalls[0].form, f.authServer(), clientID, key)
+
+	if _, err := f.cli.Refresh(context.Background(), testDID, f.authServer(), clientID, "refresh-0", result.DPoPKey, ""); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	tokenCalls = f.tokenCalls()
+	if len(tokenCalls) != 2 {
+		t.Fatalf("token calls = %d, want 2", len(tokenCalls))
+	}
+	wantClientAssertion(t, tokenCalls[1].form, f.authServer(), clientID, key)
+}
+
+func TestPublicClientSendsNoAssertion(t *testing.T) {
+	f := newFixture(t)
+	result := f.start(t, testDID)
+	if calls := f.parCalls(); len(calls) != 1 {
+		t.Fatalf("PAR calls = %d, want 1", len(calls))
+	} else {
+		wantNoClientAssertion(t, calls[0].form)
+	}
+
+	if _, err := f.cli.Exchange(context.Background(), CallbackInput{
+		Code:  "code-1",
+		State: result.State,
+		Iss:   f.authServer(),
+	}, result.storedState()); err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	calls := f.tokenCalls()
+	if len(calls) != 1 {
+		t.Fatalf("token calls = %d, want 1", len(calls))
+	}
+	wantNoClientAssertion(t, calls[0].form)
+}
+
+// TestNonceRetryMintsFreshAssertion covers the DPoP nonce retry: the second
+// attempt must carry a new client assertion, because the server rejects a
+// reused jti.
+func TestNonceRetryMintsFreshAssertion(t *testing.T) {
+	f, key := newConfidentialFixture(t)
+	var attempts atomic.Int64
+	f.setTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) == 1 {
+			w.Header().Set("DPoP-Nonce", "fresh-nonce")
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "use_dpop_nonce"})
+			return
+		}
+		defaultTokenHandler(w, r)
+	})
+
+	tokens, err := f.cli.Refresh(context.Background(), testDID, f.authServer(), testClientIDPublic, "refresh-0", key, "")
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if tokens.DPoPNonce != "fresh-nonce" {
+		t.Fatalf("DPoP nonce = %q, want fresh-nonce", tokens.DPoPNonce)
+	}
+
+	calls := f.tokenCalls()
+	if len(calls) != 2 {
+		t.Fatalf("token calls = %d, want 2", len(calls))
+	}
+	for _, recorded := range calls {
+		wantClientAssertion(t, recorded.form, f.authServer(), testClientIDPublic, key)
+	}
+	first := calls[0].form.Get("client_assertion")
+	second := calls[1].form.Get("client_assertion")
+	if first == second {
+		t.Fatal("the nonce retry reused the client assertion, want a fresh jti")
+	}
+	if jtiFirst, jtiSecond := jwtSegment(t, first, 1)["jti"], jwtSegment(t, second, 1)["jti"]; jtiFirst == jtiSecond {
+		t.Fatalf("both attempts carry jti %v", jtiFirst)
 	}
 }

@@ -50,15 +50,15 @@ var nonceChallenge = regexp.MustCompile(`(?i)\berror\s*=\s*"?use_dpop_nonce"?`)
 // recently handed out by each origin. It is safe for concurrent use.
 type Prover struct {
 	key *ecdsa.PrivateKey
-	jwk jwkKey
+	jwk JWK
 
 	mu     sync.Mutex
 	nonces map[string]string
 }
 
-// jwkKey is the public JSON Web Key published in the proof header. It never
+// JWK is the public JSON Web Key published in the proof header. It never
 // carries the private scalar "d".
-type jwkKey struct {
+type JWK struct {
 	Kty string `json:"kty"`
 	Crv string `json:"crv"`
 	X   string `json:"x"`
@@ -68,7 +68,7 @@ type jwkKey struct {
 type proofHeader struct {
 	Typ string `json:"typ"`
 	Alg string `json:"alg"`
-	JWK jwkKey `json:"jwk"`
+	JWK JWK    `json:"jwk"`
 }
 
 type proofPayload struct {
@@ -125,7 +125,7 @@ func NewProver(key *ecdsa.PrivateKey) (*Prover, error) {
 	}
 	return &Prover{
 		key:    key,
-		jwk:    publicJWK(key),
+		jwk:    PublicJWK(key),
 		nonces: make(map[string]string),
 	}, nil
 }
@@ -171,7 +171,7 @@ func (p *Prover) Proof(method, rawURL, nonce, accessToken string) (string, error
 		return "", err
 	}
 
-	signature, err := signRaw(p.key, encodedHeader+"."+encodedPayload)
+	signature, err := SignES256(p.key, encodedHeader+"."+encodedPayload)
 	if err != nil {
 		return "", err
 	}
@@ -263,13 +263,22 @@ func validateKey(key *ecdsa.PrivateKey) error {
 	return nil
 }
 
-// publicJWK renders the public coordinates as fixed-width base64url fields.
-func publicJWK(key *ecdsa.PrivateKey) jwkKey {
+// ValidateKey accepts only complete, self-consistent P-256 private keys.
+func ValidateKey(key *ecdsa.PrivateKey) error {
+	return validateKey(key)
+}
+
+// PublicJWK renders the public coordinates as fixed-width base64url fields.
+// Invalid or non-P-256 keys return the zero JWK rather than panicking.
+func PublicJWK(key *ecdsa.PrivateKey) JWK {
+	if validateKey(key) != nil {
+		return JWK{}
+	}
 	x := make([]byte, 32)
 	y := make([]byte, 32)
 	key.X.FillBytes(x)
 	key.Y.FillBytes(y)
-	return jwkKey{
+	return JWK{
 		Kty: "EC",
 		Crv: "P-256",
 		X:   b64.EncodeToString(x),
@@ -303,12 +312,17 @@ func marshalSegment(value any) (string, error) {
 	return b64.EncodeToString(encoded), nil
 }
 
-// signRaw produces the 64-byte low-S R||S ES256 signature of msg.
-func signRaw(key *ecdsa.PrivateKey, msg string) ([]byte, error) {
-	digest := sha256.Sum256([]byte(msg))
+// SignES256 produces the 64-byte low-S R||S ES256 signature of signingInput.
+// It is exported so other atproto packages can sign JWTs with the same
+// canonical encoding the proofs use.
+func SignES256(key *ecdsa.PrivateKey, signingInput string) ([]byte, error) {
+	if err := validateKey(key); err != nil {
+		return nil, err
+	}
+	digest := sha256.Sum256([]byte(signingInput))
 	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
 	if err != nil {
-		return nil, fmt.Errorf("dpop: sign proof: %w", err)
+		return nil, fmt.Errorf("dpop: sign message: %w", err)
 	}
 
 	// Normalize to low-S so the proof is canonical for verifiers that enforce

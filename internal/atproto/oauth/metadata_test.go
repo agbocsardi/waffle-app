@@ -204,3 +204,92 @@ func TestMetadataDefaultsScope(t *testing.T) {
 		t.Fatalf("scope() = %q, want atproto", got)
 	}
 }
+
+// TestMetadataPublicClientUnchanged pins the exact bytes a public client
+// publishes, so the confidential-client fields never leak into it.
+func TestMetadataPublicClientUnchanged(t *testing.T) {
+	body, err := ClientConfig{PublicURL: "https://waffle.example.com"}.MetadataDocument()
+	if err != nil {
+		t.Fatalf("MetadataDocument: %v", err)
+	}
+	want := `{"client_id":"https://waffle.example.com/oauth/client-metadata.json",` +
+		`"client_name":"Waffle",` +
+		`"client_uri":"https://waffle.example.com",` +
+		`"redirect_uris":["https://waffle.example.com/oauth/callback"],` +
+		`"grant_types":["authorization_code","refresh_token"],` +
+		`"response_types":["code"],` +
+		`"scope":"atproto transition:generic",` +
+		`"token_endpoint_auth_method":"none",` +
+		`"application_type":"web",` +
+		`"dpop_bound_access_tokens":true}`
+	if string(body) != want {
+		t.Fatalf("public metadata = %s\nwant %s", body, want)
+	}
+
+	doc := decodeMetadata(t, ClientConfig{LoopbackAddr: "127.0.0.1:8080"})
+	for _, key := range []string{"jwks_uri", "token_endpoint_auth_signing_alg"} {
+		if _, ok := doc[key]; ok {
+			t.Fatalf("public metadata carries %q: %v", key, doc)
+		}
+	}
+	if doc["token_endpoint_auth_method"] != "none" {
+		t.Fatalf("token_endpoint_auth_method = %v, want none", doc["token_endpoint_auth_method"])
+	}
+}
+
+func TestMetadataConfidential(t *testing.T) {
+	tests := []struct {
+		name    string
+		public  string
+		jwksURI string
+	}{
+		{
+			name:    "origin",
+			public:  "https://waffle.example.com",
+			jwksURI: "https://waffle.example.com/oauth/jwks.json",
+		},
+		{
+			name:    "trailing slash",
+			public:  "https://waffle.example.com/",
+			jwksURI: "https://waffle.example.com/oauth/jwks.json",
+		},
+		{
+			name:    "subpath",
+			public:  "https://example.com/waffle/",
+			jwksURI: "https://example.com/waffle/oauth/jwks.json",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := ClientConfig{PublicURL: test.public, ClientKey: testClientKey(t)}
+			doc := decodeMetadata(t, cfg)
+
+			if doc["token_endpoint_auth_method"] != "private_key_jwt" {
+				t.Fatalf("token_endpoint_auth_method = %v, want private_key_jwt", doc["token_endpoint_auth_method"])
+			}
+			if doc["token_endpoint_auth_signing_alg"] != "ES256" {
+				t.Fatalf("token_endpoint_auth_signing_alg = %v, want ES256", doc["token_endpoint_auth_signing_alg"])
+			}
+			if doc["jwks_uri"] != test.jwksURI {
+				t.Fatalf("jwks_uri = %v, want %q", doc["jwks_uri"], test.jwksURI)
+			}
+			if got := doc["client_id"]; got != test.jwksURI[:len(test.jwksURI)-len(jwksPath)]+clientMetadataPath {
+				t.Fatalf("client_id = %v", got)
+			}
+		})
+	}
+}
+
+func TestConfidentialLoopbackRejected(t *testing.T) {
+	cfg := ClientConfig{LoopbackAddr: "127.0.0.1:8080", ClientKey: testClientKey(t)}
+	if _, err := cfg.MetadataDocument(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("MetadataDocument error = %v, want ErrInvalidInput", err)
+	}
+	if _, _, err := cfg.endpoints(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("endpoints error = %v, want ErrInvalidInput", err)
+	}
+	if _, err := cfg.JWKS(); err != nil {
+		t.Fatalf("JWKS does not depend on the endpoint mode: %v", err)
+	}
+}

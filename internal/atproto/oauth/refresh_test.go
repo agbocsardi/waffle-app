@@ -271,3 +271,31 @@ func TestRefreshRediscoveresIssuer(t *testing.T) {
 		t.Fatalf("token calls = %d, want none", got)
 	}
 }
+
+// TestRefreshInvalidClientDoesNotRequireReauth keeps a rejected client
+// assertion from destroying a refresh grant that is still good.
+func TestRefreshInvalidClientDoesNotRequireReauth(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f := newFixture(t)
+			key, err := dpop.GenerateKey()
+			if err != nil {
+				t.Fatalf("GenerateKey: %v", err)
+			}
+			f.setTokenHandler(func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, status, map[string]string{"error": "invalid_client"})
+			})
+
+			_, err = f.cli.Refresh(context.Background(), testDID, f.authServer(), testClientID, "refresh-0", key, "")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if errors.Is(err, ErrReauthRequired) {
+				t.Fatalf("error = %v, want a plain failure: an invalid_client rejection says nothing about the grant", err)
+			}
+			if !strings.Contains(err.Error(), "invalid_client") {
+				t.Fatalf("error = %v, want the server error name", err)
+			}
+		})
+	}
+}

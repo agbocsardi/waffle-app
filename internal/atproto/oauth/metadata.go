@@ -20,6 +20,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"waffle-app/internal/atproto/dpop"
 )
 
 const (
@@ -79,8 +81,12 @@ type metadataDocument struct {
 	ResponseTypes           []string `json:"response_types"`
 	Scope                   string   `json:"scope"`
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	ApplicationType         string   `json:"application_type"`
-	DPoPBoundAccessTokens   bool     `json:"dpop_bound_access_tokens"`
+	// TokenEndpointAuthSigningAlg and JWKSURI are published only by a
+	// confidential client, so the bytes a public client serves stay unchanged.
+	TokenEndpointAuthSigningAlg string `json:"token_endpoint_auth_signing_alg,omitempty"`
+	JWKSURI                     string `json:"jwks_uri,omitempty"`
+	ApplicationType             string `json:"application_type"`
+	DPoPBoundAccessTokens       bool   `json:"dpop_bound_access_tokens"`
 }
 
 // scope returns the requested scope, defaulting to ScopeDefault.
@@ -93,12 +99,23 @@ func (c ClientConfig) scope() string {
 
 // endpoints returns the client_id and redirect_uri for this configuration.
 func (c ClientConfig) endpoints() (clientID, redirectURI string, err error) {
+	if c.Confidential() {
+		if err := dpop.ValidateKey(c.ClientKey); err != nil {
+			return "", "", fmt.Errorf("oauth: invalid client key (%v): %w", err, ErrInvalidInput)
+		}
+	}
 	if public := strings.TrimSpace(c.PublicURL); public != "" {
 		base, err := publicBase(public)
 		if err != nil {
 			return "", "", err
 		}
 		return base + clientMetadataPath, base + callbackPath, nil
+	}
+
+	// A loopback client_id is a bare http://localhost URL that no key can be
+	// published under, so a confidential client needs a public URL.
+	if c.Confidential() {
+		return "", "", fmt.Errorf("oauth: a confidential client requires a public URL: %w", ErrInvalidInput)
 	}
 
 	origin, err := loopbackOrigin(c.LoopbackAddr)
@@ -129,17 +146,32 @@ func (c ClientConfig) MetadataDocument() ([]byte, error) {
 		name = defaultClientName
 	}
 
+	authMethod := "none"
+	signingAlg := ""
+	jwksURI := ""
+	if c.Confidential() {
+		base, err := publicBase(strings.TrimSpace(c.PublicURL))
+		if err != nil {
+			return nil, err
+		}
+		authMethod = "private_key_jwt"
+		signingAlg = "ES256"
+		jwksURI = base + jwksPath
+	}
+
 	return json.Marshal(metadataDocument{
-		ClientID:                clientID,
-		ClientName:              name,
-		ClientURI:               clientURI,
-		RedirectURIs:            []string{redirectURI},
-		GrantTypes:              []string{"authorization_code", "refresh_token"},
-		ResponseTypes:           []string{"code"},
-		Scope:                   c.scope(),
-		TokenEndpointAuthMethod: "none",
-		ApplicationType:         "web",
-		DPoPBoundAccessTokens:   true,
+		ClientID:                    clientID,
+		ClientName:                  name,
+		ClientURI:                   clientURI,
+		RedirectURIs:                []string{redirectURI},
+		GrantTypes:                  []string{"authorization_code", "refresh_token"},
+		ResponseTypes:               []string{"code"},
+		Scope:                       c.scope(),
+		TokenEndpointAuthMethod:     authMethod,
+		TokenEndpointAuthSigningAlg: signingAlg,
+		JWKSURI:                     jwksURI,
+		ApplicationType:             "web",
+		DPoPBoundAccessTokens:       true,
 	})
 }
 

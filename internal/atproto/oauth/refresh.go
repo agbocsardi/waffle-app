@@ -89,7 +89,9 @@ func (c *Client) Refresh(ctx context.Context, did, issuer, clientID, refreshToke
 
 // refreshStatus maps a refresh response status to an error. A definitively
 // rejected grant becomes ErrReauthRequired; a DPoP nonce complaint does not,
-// because the token itself may still be good.
+// because the token itself may still be good. An invalid_client rejection is
+// also not a grant loss: clock skew or a stale JWKS cache on the server can
+// reject a client assertion while the refresh grant stays valid.
 func refreshStatus(status int, body []byte) error {
 	if status == http.StatusOK {
 		return nil
@@ -98,6 +100,8 @@ func refreshStatus(status int, body []byte) error {
 	switch {
 	case status == http.StatusBadRequest && name == errNameInvalidGrant:
 		return fmt.Errorf("oauth: refresh rejected the grant (%s): %w", name, ErrReauthRequired)
+	case name == errNameInvalidClient:
+		return fmt.Errorf("oauth: refresh was rejected as invalid_client; the client assertion may be stale")
 	case status == http.StatusBadRequest:
 		return fmt.Errorf("oauth: refresh failed with status %d (%s)", status, name)
 	case status == http.StatusUnauthorized && name != errNameDPoPNonce:

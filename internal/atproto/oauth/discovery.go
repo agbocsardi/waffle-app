@@ -160,7 +160,7 @@ func (c *Client) FetchAuthServer(ctx context.Context, issuer string) (AuthServer
 	if err := c.fetchJSON(ctx, origin+authorizationServerPath, "authorization server metadata", &doc); err != nil {
 		return AuthServerMetadata{}, err
 	}
-	if strings.TrimSuffix(doc.Issuer, "/") != origin {
+	if doc.Issuer != origin {
 		return AuthServerMetadata{}, fmt.Errorf("oauth: authorization server issuer %q does not match %s: %w", doc.Issuer, origin, ErrMixUp)
 	}
 
