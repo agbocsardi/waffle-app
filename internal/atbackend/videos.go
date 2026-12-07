@@ -1082,8 +1082,9 @@ func (s *Server) deleteVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 	})
 	switch {
 	case err == nil:
-	case isTypedRecordNotFound(err):
-		// The record is already gone upstream, which is what the caller wanted.
+	case isXRPCName(err, "RecordNotFound"):
+		// Only this typed answer proves the record is gone; a bare 404 or any
+		// other not-found name could be a missing space the caller must see.
 		slog.Debug("atproto delete: record already deleted upstream", "id", id)
 	default:
 		// Never drop the index row while the upstream record may still exist.
@@ -1098,14 +1099,6 @@ func (s *Server) deleteVideo(w http.ResponseWriter, r *http.Request, v Viewer) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// isTypedRecordNotFound reports whether err is specifically a RecordNotFound
-// XRPC answer, the only upstream result that makes a delete idempotent. A bare
-// 404 or any other not-found name is not proof that this record is gone.
-func isTypedRecordNotFound(err error) bool {
-	var xerr *spaces.XRPCError
-	return errors.As(err, &xerr) && xerr.Name == "RecordNotFound"
 }
 
 // removeJobDir deletes one job's private working directory, never anything else.

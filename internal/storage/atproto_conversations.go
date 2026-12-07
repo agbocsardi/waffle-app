@@ -76,7 +76,7 @@ func (db *DB) createConversation(c ATPConversation, ownerHandle string) error {
 
 	var directKey any
 	if c.Kind == KindDirect {
-		directKey = directPairKey(c.OwnerDID, c.PeerDID)
+		directKey = DirectPairKey(c.OwnerDID, c.PeerDID)
 	}
 	if _, err := tx.Exec(
 		`INSERT INTO atp_conversations (id, space_uri, group_did, owner_did, title, kind, peer_did, peer_handle, direct_key)
@@ -105,8 +105,10 @@ func (db *DB) createConversation(c ATPConversation, ownerHandle string) error {
 	return nil
 }
 
-// directPairKey is the order-independent key of a DID pair.
-func directPairKey(a, b string) string {
+// DirectPairKey is the order-independent key of a DID pair, so a 1:1 has one
+// row whichever side started it. It is also the namespace of the lock that
+// serialises provisioning a 1:1.
+func DirectPairKey(a, b string) string {
 	if b < a {
 		a, b = b, a
 	}
@@ -119,7 +121,7 @@ func (db *DB) GetATPDirectConversation(a, b string) (*ATPConversation, error) {
 	conv := &ATPConversation{}
 	err := db.QueryRow(
 		`SELECT `+conversationColumns+` FROM atp_conversations WHERE direct_key = ?`,
-		directPairKey(a, b),
+		DirectPairKey(a, b),
 	).Scan(conv.scanTargets()...)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -141,8 +143,7 @@ func (db *DB) GetATPDirectConversation(a, b string) (*ATPConversation, error) {
 // driver stores a bound time.Time as Go's "2006-01-02 15:04:05 +0000 UTC"
 // string, which julianday() cannot parse, while CURRENT_TIMESTAMP and RFC3339
 // text are parseable. All three agree on their leading 19 characters, which
-// julianday() reads as UTC, so comparisons have one-second resolution — the
-// same resolution the SQLite backend's upload timestamps have.
+// julianday() reads as UTC, so comparisons have one-second resolution.
 func (db *DB) ListATPConversationsForDID(did string) ([]ATPConversationSummary, error) {
 	rows, err := db.Query(`
 		SELECT c.id, c.space_uri, c.owner_did, c.title, c.kind, c.created_at, m.role, m.last_seen_at,
@@ -231,15 +232,30 @@ func (db *DB) AddATPMember(conversationID, did, handle, role string) error {
 	return nil
 }
 
-// RemoveATPMember deletes a membership. It is a no-op when the DID is not a
-// member.
+// RemoveATPMember deletes a membership and any invitation the DID still held,
+// so a removed member is not left with a stale invite. It is a no-op when the
+// DID is not a member.
 func (db *DB) RemoveATPMember(conversationID, did string) error {
-	_, err := db.Exec(
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("begin remove atproto member: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
 		`DELETE FROM atp_members WHERE conversation_id = ? AND did = ?`,
 		conversationID, did,
-	)
-	if err != nil {
+	); err != nil {
 		return fmt.Errorf("remove atproto member: %w", err)
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM atp_invites WHERE conversation_id = ? AND invitee_did = ?`,
+		conversationID, did,
+	); err != nil {
+		return fmt.Errorf("remove atproto member: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit remove atproto member: %w", err)
 	}
 	return nil
 }

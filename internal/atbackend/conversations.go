@@ -77,7 +77,8 @@ type peerResponse struct {
 }
 
 // conversationResponse is the JSON shape of one conversation in a response.
-// List additionally fills in NewCount and CreatedAt.
+// List additionally fills in NewCount and CreatedAt. Pending marks a reopened
+// 1:1 whose invite is waiting for the peer to consent again.
 type conversationResponse struct {
 	ID         string        `json:"id"`
 	Kind       string        `json:"kind"`
@@ -86,6 +87,7 @@ type conversationResponse struct {
 	Role       string        `json:"role"`
 	OwnerDID   string        `json:"owner_did"`
 	Peer       *peerResponse `json:"peer,omitempty"`
+	Pending    bool          `json:"pending,omitempty"`
 	NewCount   int           `json:"new_count"`
 	CreatedAt  string        `json:"created_at,omitempty"`
 	LastSeenAt string        `json:"last_seen_at,omitempty"`
@@ -156,7 +158,8 @@ func toInviteResponses(pending []storage.ATPPendingInvite) []inviteResponse {
 }
 
 // conversationSummaries loads the conversations the viewer belongs to, with
-// their role, unread count and last activity. ListConversations and Me use it.
+// their role, unread count and last activity. Me uses it for the viewer's
+// home screen; the conversation handlers call the store directly.
 func (s *Server) conversationSummaries(ctx context.Context, v Viewer) ([]storage.ATPConversationSummary, error) {
 	return s.DB.ListATPConversationsForDID(v.DID)
 }
@@ -200,50 +203,93 @@ func (s *Server) createConversation(w http.ResponseWriter, r *http.Request, v Vi
 }
 
 // createDirectConversation starts a 1:1 with the account behind handle, or
-// returns the existing 1:1 with them (200) instead of making a second one.
+// answers with the existing 1:1 with them (200) instead of making a second one.
 func (s *Server) createDirectConversation(w http.ResponseWriter, r *http.Request, v Viewer, rawHandle string) {
 	peerDID, peerHandle, ok := s.resolveInvitee(w, r, v, rawHandle)
 	if !ok {
 		return
 	}
-	if existing, ok := s.existingDirect(w, v, peerDID); !ok {
+
+	// One lock per DID pair: two simultaneous starts must not provision two
+	// upstream spaces or a second conversation row for the same 1:1.
+	unlock := s.lockConversation("direct:" + storage.DirectPairKey(v.DID, peerDID))
+	defer unlock()
+
+	conv, err := s.DB.GetATPDirectConversation(v.DID, peerDID)
+	switch {
+	case err == nil:
+		s.answerExistingDirect(w, v, conv)
 		return
-	} else if existing != nil {
-		writeJSON(w, http.StatusOK, *existing)
+	case !errors.Is(err, sql.ErrNoRows):
+		slog.Error("look up direct conversation", "error", err, "did", v.DID)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
+
 	s.createSpaceConversation(w, r, v, storage.ATPConversation{
 		Kind: storage.KindDirect, OwnerDID: v.DID, PeerDID: peerDID, PeerHandle: peerHandle,
 	})
 }
 
-// existingDirect looks up the viewer's 1:1 with peerDID. It returns nil when
-// there is none and writes an error response (ok=false) on failure.
-func (s *Server) existingDirect(w http.ResponseWriter, v Viewer, peerDID string) (*conversationResponse, bool) {
-	conv, err := s.DB.GetATPDirectConversation(v.DID, peerDID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, true
-	}
-	if err != nil {
-		slog.Error("look up direct conversation", "error", err, "did", v.DID)
+// answerExistingDirect answers a start against the pair's existing 1:1. A peer
+// who has joined gets the conversation as it is. Otherwise the peer holds (or
+// gets back) a pending invite, so someone who declined, left or was withdrawn
+// can consent again instead of hitting an opaque conflict.
+func (s *Server) answerExistingDirect(w http.ResponseWriter, v Viewer, conv *storage.ATPConversation) {
+	if _, isMember, err := s.DB.ATPMemberRole(conv.ID, v.DID); err != nil {
+		slog.Error("check atproto membership", "error", err, "conversation_id", conv.ID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
-		return nil, false
+		return
+	} else if !isMember {
+		// The viewer left or declined; only the other person can invite them back.
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "direct_exists"})
+		return
 	}
-	summaries, err := s.conversationSummaries(context.Background(), v)
+
+	peerDID := conv.PeerDID
+	if v.DID != conv.OwnerDID {
+		peerDID = conv.OwnerDID
+	}
+	_, peerJoined, err := s.DB.ATPMemberRole(conv.ID, peerDID)
+	if err != nil {
+		slog.Error("check atproto membership", "error", err, "conversation_id", conv.ID)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+		return
+	}
+
+	pending := !peerJoined
+	if pending && v.DID == conv.OwnerDID {
+		// Under the lock AcceptInvite takes, so the peer can never end up both
+		// joined and invited.
+		unlock := s.lockConversation(conv.ID)
+		err := s.DB.CreateATPInvite(conv.ID, peerDID, conv.PeerHandle, v.DID)
+		unlock()
+		switch {
+		case err == nil:
+		case errors.Is(err, storage.ErrATPInviteeIsMember):
+			pending = false
+		default:
+			slog.Error("create atproto invite", "error", err, "conversation_id", conv.ID)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
+			return
+		}
+	}
+
+	summaries, err := s.DB.ListATPConversationsForDID(v.DID)
 	if err != nil {
 		slog.Error("list atproto conversations", "error", err, "did", v.DID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
-		return nil, false
+		return
 	}
 	for _, c := range toConversationResponses(summaries) {
 		if c.ID == conv.ID {
-			return &c, true
+			c.Pending = pending
+			writeJSON(w, http.StatusOK, c)
+			return
 		}
 	}
-	// The pair's 1:1 exists but the viewer is no longer in it (they left or
-	// declined). Rejoining goes through the other person, so report a conflict.
-	writeJSON(w, http.StatusConflict, map[string]string{"error": "direct_exists"})
-	return nil, false
+	slog.Error("load direct conversation", "conversation_id", conv.ID, "did", v.DID)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 }
 
 // resolveInvitee turns a typed handle into a DID, rejecting the viewer's own
@@ -312,13 +358,18 @@ func (s *Server) createSpaceConversation(w http.ResponseWriter, r *http.Request,
 }
 
 // writeInsertErr reports a failed conversation insert. A UNIQUE violation on a
-// direct conversation means another request created the pair's 1:1 first.
+// direct conversation means another request created the pair's 1:1 first, so it
+// answers with that row; if the row is missing the insert failure is real.
 func (s *Server) writeInsertErr(w http.ResponseWriter, v Viewer, conv storage.ATPConversation, err error) {
 	if conv.Kind == storage.KindDirect && storage.IsUniqueViolation(err) {
-		if existing, ok := s.existingDirect(w, v, conv.PeerDID); ok && existing != nil {
-			writeJSON(w, http.StatusOK, *existing)
+		existing, lookupErr := s.DB.GetATPDirectConversation(v.DID, conv.PeerDID)
+		switch {
+		case lookupErr == nil:
+			s.answerExistingDirect(w, v, existing)
+			return
+		case !errors.Is(lookupErr, sql.ErrNoRows):
+			slog.Error("look up direct conversation", "error", lookupErr, "did", v.DID)
 		}
-		return
 	}
 	slog.Error("create atproto conversation", "error", err, "did", v.DID, "group_did", conv.GroupDID)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
@@ -453,7 +504,7 @@ func (s *Server) ListConversations(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listConversations(w http.ResponseWriter, r *http.Request, v Viewer) {
-	summaries, err := s.conversationSummaries(r.Context(), v)
+	summaries, err := s.DB.ListATPConversationsForDID(v.DID)
 	if err != nil {
 		slog.Error("list atproto conversations", "error", err, "did", v.DID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
@@ -520,6 +571,10 @@ func (s *Server) inviteMember(w http.ResponseWriter, r *http.Request, v Viewer) 
 		return
 	}
 
+	// Serialise with accept, so a DID can never be joined and invited at once.
+	unlock := s.lockConversation(id)
+	defer unlock()
+
 	_, isMember, err := s.DB.ATPMemberRole(id, did)
 	if err != nil {
 		slog.Error("check atproto membership", "error", err, "conversation_id", id)
@@ -531,6 +586,10 @@ func (s *Server) inviteMember(w http.ResponseWriter, r *http.Request, v Viewer) 
 		return
 	}
 	if err := s.DB.CreateATPInvite(id, did, handle, v.DID); err != nil {
+		if errors.Is(err, storage.ErrATPInviteeIsMember) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "already_member"})
+			return
+		}
 		slog.Error("create atproto invite", "error", err, "conversation_id", id)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
@@ -595,6 +654,12 @@ func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request, v Viewer) 
 	}
 
 	if err := s.DB.AcceptATPInvite(conv.ID, v.DID, v.Handle); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// The invite was withdrawn while the grant was in flight.
+			s.revokeMemberBestEffort(r.Context(), conv, v.DID)
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
 		slog.Error("accept atproto invite", "error", err, "conversation_id", conv.ID, "did", v.DID)
 		s.revokeMemberBestEffort(r.Context(), conv, v.DID)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
@@ -606,7 +671,7 @@ func (s *Server) acceptInvite(w http.ResponseWriter, r *http.Request, v Viewer) 
 // writeJoined answers a successful accept with the conversation as the new
 // member now sees it.
 func (s *Server) writeJoined(w http.ResponseWriter, v Viewer, convID string) {
-	summaries, err := s.conversationSummaries(context.Background(), v)
+	summaries, err := s.DB.ListATPConversationsForDID(v.DID)
 	if err == nil {
 		for _, c := range toConversationResponses(summaries) {
 			if c.ID == convID {
@@ -683,8 +748,11 @@ func (s *Server) withdrawInvite(w http.ResponseWriter, r *http.Request, v Viewer
 }
 
 // revokeMemberBestEffort drops a remote membership after the matching local
-// write failed, so the space does not keep a grant the app cannot see.
+// write failed, so the space does not keep a grant the app cannot see. It runs
+// even when the client is gone.
 func (s *Server) revokeMemberBestEffort(ctx context.Context, conv *storage.ATPConversation, did string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), groupCleanupTimeout)
+	defer cancel()
 	err := s.withAccount(ctx, conv.OwnerDID, func(owner spaces.Account) error {
 		return s.Spaces.RemoveMember(ctx, owner, conv.SpaceURI, did)
 	})
@@ -742,6 +810,14 @@ func (s *Server) joinGroupConversation(w http.ResponseWriter, r *http.Request, v
 	}
 
 	if err := s.DB.AcceptATPInvite(conv.ID, v.DID, v.Handle); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// The invite was withdrawn while the join was in flight.
+			if !alreadyUpstreamMember {
+				s.ejectGroupMemberBestEffort(ctx, conv, v.DID)
+			}
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
 		slog.Error("accept atproto invite", "error", err, "conversation_id", conv.ID, "did", v.DID)
 		if !alreadyUpstreamMember {
 			s.ejectGroupMemberBestEffort(ctx, conv, v.DID)
@@ -776,8 +852,8 @@ func isGroupJoinIdempotent(err error) bool {
 	return ok
 }
 
-// isGroupXRPCName reports whether err is the typed group-host error named name.
-func isGroupXRPCName(err error, name string) bool {
+// isXRPCName reports whether err is the typed XRPC error named name.
+func isXRPCName(err error, name string) bool {
 	var xerr *spaces.XRPCError
 	return errors.As(err, &xerr) && xerr.Name == name
 }
@@ -891,9 +967,9 @@ func (s *Server) renameConversation(w http.ResponseWriter, r *http.Request, v Vi
 	writeJSON(w, http.StatusOK, map[string]string{"title": title})
 }
 
-// RemoveMember handles DELETE /api/conversations/{id}/members/{username}. The
-// path value is the target's DID; a member may remove only themselves and the
-// owner can never leave.
+// RemoveMember handles DELETE /api/conversations/{id}/members/{did}. The path
+// value is the target's DID; a member may remove only themselves, the owner can
+// never leave, and a 1:1 has no admin to remove the peer.
 func (s *Server) RemoveMember(w http.ResponseWriter, r *http.Request) {
 	v, ok := s.requireViewer(w, r)
 	if !ok {
@@ -904,7 +980,10 @@ func (s *Server) RemoveMember(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, v Viewer) {
 	id := r.PathValue("id")
-	targetDID := r.PathValue("username")
+	targetDID := r.PathValue("did")
+	if targetDID == "" {
+		targetDID = r.PathValue("username")
+	}
 	if targetDID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "member_required"})
 		return
@@ -951,6 +1030,12 @@ func (s *Server) removeMember(w http.ResponseWriter, r *http.Request, v Viewer) 
 	}
 	if !targetIsMember {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	if conv.Kind == storage.KindDirect && targetDID != v.DID {
+		// A 1:1 has no admin: the owner cannot remove the other person, only
+		// leave themselves.
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cannot_remove_direct_peer"})
 		return
 	}
 
@@ -1004,7 +1089,7 @@ func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, v Vie
 		err := s.withAccount(ctx, v.DID, func(acct spaces.Account) error {
 			return s.Groups.LeaveGroup(ctx, acct, conv.GroupDID)
 		})
-		if err != nil && !isGroupXRPCName(err, groupErrNotAMember) {
+		if err != nil && !isXRPCName(err, groupErrNotAMember) {
 			writeUpstreamErr(w, err)
 			return
 		}
@@ -1014,7 +1099,7 @@ func (s *Server) removeGroupMember(w http.ResponseWriter, r *http.Request, v Vie
 		})
 		// Only a missing member record means the eject already happened. An
 		// unknown group or space is a real failure the caller must see.
-		if err != nil && !isGroupXRPCName(err, groupErrRecordNotFound) {
+		if err != nil && !isXRPCName(err, groupErrRecordNotFound) {
 			if errors.Is(err, ErrReauthRequired) {
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 					"error":   "owner_reauth_required",

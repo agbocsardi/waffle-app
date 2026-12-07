@@ -2,9 +2,14 @@ package storage
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
+
+// ErrATPInviteeIsMember reports that no invite was stored because the invitee
+// already belongs to the conversation.
+var ErrATPInviteeIsMember = errors.New("atproto invitee is already a member")
 
 // ATPInvite is one pending invitation to a conversation. The invitee is named
 // by DID and may not have signed in to Waffle yet.
@@ -28,15 +33,26 @@ type ATPPendingInvite struct {
 }
 
 // CreateATPInvite records a pending invitation. Inviting again only refreshes
-// the stored handle.
+// the stored handle. A member is never given an invite, so a concurrent accept
+// cannot leave a DID both joined and invited; that case reports
+// ErrATPInviteeIsMember.
 func (db *DB) CreateATPInvite(conversationID, inviteeDID, inviteeHandle, inviterDID string) error {
-	_, err := db.Exec(
-		`INSERT INTO atp_invites (conversation_id, invitee_did, invitee_handle, inviter_did) VALUES (?, ?, ?, ?)
+	res, err := db.Exec(
+		`INSERT INTO atp_invites (conversation_id, invitee_did, invitee_handle, inviter_did)
+		 SELECT ?, ?, ?, ?
+		 WHERE NOT EXISTS (SELECT 1 FROM atp_members WHERE conversation_id = ? AND did = ?)
 		 ON CONFLICT (conversation_id, invitee_did) DO UPDATE SET invitee_handle = excluded.invitee_handle`,
-		conversationID, inviteeDID, inviteeHandle, inviterDID,
+		conversationID, inviteeDID, inviteeHandle, inviterDID, conversationID, inviteeDID,
 	)
 	if err != nil {
 		return fmt.Errorf("create atproto invite: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("create atproto invite: %w", err)
+	}
+	if n == 0 {
+		return ErrATPInviteeIsMember
 	}
 	return nil
 }
@@ -119,7 +135,8 @@ func (db *DB) ListATPInvitesForConversation(conversationID string) ([]ATPInvite,
 }
 
 // AcceptATPInvite turns a pending invitation into a membership in one
-// transaction. The remote grant must already have succeeded.
+// transaction. The remote grant must already have succeeded. An invitation that
+// was withdrawn or accepted elsewhere reports sql.ErrNoRows and no membership.
 func (db *DB) AcceptATPInvite(conversationID, did, handle string) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -127,16 +144,23 @@ func (db *DB) AcceptATPInvite(conversationID, did, handle string) error {
 	}
 	defer tx.Rollback()
 
+	res, err := tx.Exec(
+		`DELETE FROM atp_invites WHERE conversation_id = ? AND invitee_did = ?`,
+		conversationID, did,
+	)
+	if err != nil {
+		return fmt.Errorf("accept atproto invite: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("accept atproto invite: %w", err)
+	} else if n == 0 {
+		return sql.ErrNoRows
+	}
+
 	if _, err := tx.Exec(
 		`INSERT INTO atp_members (conversation_id, did, handle, role) VALUES (?, ?, ?, 'member')
 		 ON CONFLICT (conversation_id, did) DO UPDATE SET handle = excluded.handle`,
 		conversationID, did, handle,
-	); err != nil {
-		return fmt.Errorf("accept atproto invite: %w", err)
-	}
-	if _, err := tx.Exec(
-		`DELETE FROM atp_invites WHERE conversation_id = ? AND invitee_did = ?`,
-		conversationID, did,
 	); err != nil {
 		return fmt.Errorf("accept atproto invite: %w", err)
 	}

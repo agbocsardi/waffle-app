@@ -1,7 +1,9 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -37,8 +39,8 @@ type ATPMember struct {
 	LastSeenAt     *time.Time
 }
 
-// migrateATProto creates the AT Protocol backend tables. They live alongside the
-// SQLite backend tables so either backend can open the same database file.
+// migrateATProto creates the AT Protocol tables and brings older databases up
+// to their current shape.
 func migrateATProto(db *sql.DB) error {
 	_, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS atp_accounts (
@@ -154,9 +156,8 @@ func migrateATProto(db *sql.DB) error {
 		return fmt.Errorf("create atproto tables: %w", err)
 	}
 
-	// OAuth support was added after the password-only backend shipped, so these
-	// columns are additive: existing DBs get them here, fresh DBs through the
-	// CREATE TABLE statements above plus these no-op ALTER checks.
+	// These columns are additive: an older database gains them here, a fresh one
+	// through the CREATE TABLE statements above plus these no-op checks.
 	for _, col := range []struct{ table, column, decl string }{
 		{"atp_accounts", "auth_kind", "TEXT NOT NULL DEFAULT 'password'"},
 		{"atp_accounts", "oauth_issuer", "TEXT NOT NULL DEFAULT ''"},
@@ -184,7 +185,7 @@ func migrateATProto(db *sql.DB) error {
 // conversations were joined by invite code. The UNIQUE NOT NULL invite_code
 // column cannot be dropped in place, so the rows move to a fresh table of the
 // current shape. Every existing conversation was a group.
-func dropConversationInviteCodes(db *sql.DB) error {
+func dropConversationInviteCodes(db *sql.DB) (err error) {
 	var hasInvite int
 	if err := db.QueryRow(
 		`SELECT COUNT(*) FROM pragma_table_info('atp_conversations') WHERE name = 'invite_code'`,
@@ -195,16 +196,28 @@ func dropConversationInviteCodes(db *sql.DB) error {
 		return nil
 	}
 
-	// Foreign keys must be off while the referenced table is swapped, or the
-	// DROP would cascade into members and videos. Row IDs are copied verbatim,
-	// so the references into the rebuilt table stay intact. The pragma is a no-op inside
-	// a transaction, so it is toggled around it.
-	if _, err := db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
+	// PRAGMA foreign_keys is per connection and a no-op inside a transaction, so
+	// the pragma and the swap it protects are pinned to one connection.
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire connection: %w", err)
+	}
+	defer conn.Close()
+
+	if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 		return fmt.Errorf("disable foreign keys: %w", err)
 	}
-	defer db.Exec(`PRAGMA foreign_keys = ON`)
+	defer func() {
+		if _, restoreErr := conn.ExecContext(ctx, `PRAGMA foreign_keys = ON`); restoreErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore foreign keys: %w", restoreErr))
+		}
+	}()
 
-	tx, err := db.Begin()
+	// Foreign keys are off while the referenced table is swapped, or the DROP
+	// would cascade into members, videos and jobs. Row IDs are copied verbatim,
+	// and the foreign key check below proves the references still hold.
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin invite-code migration: %w", err)
 	}
@@ -227,9 +240,17 @@ func dropConversationInviteCodes(db *sql.DB) error {
 		`DROP TABLE atp_conversations`,
 		`ALTER TABLE atp_conversations_new RENAME TO atp_conversations`,
 	} {
-		if _, err := tx.Exec(stmt); err != nil {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("drop atp_conversations.invite_code: %w", err)
 		}
+	}
+
+	var violations int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&violations); err != nil {
+		return fmt.Errorf("check foreign keys: %w", err)
+	}
+	if violations > 0 {
+		return fmt.Errorf("invite-code migration left %d foreign key violations", violations)
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit invite-code migration: %w", err)

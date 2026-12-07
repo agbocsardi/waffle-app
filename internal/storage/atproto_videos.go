@@ -70,10 +70,15 @@ type ATPUploadJob struct {
 	UpdatedAt      time.Time
 }
 
-// UpsertATPVideo stores a published video record, replacing any earlier index
-// row for the same (conversation, author, record key).
-func (db *DB) UpsertATPVideo(v ATPVideo) error {
-	_, err := db.Exec(`
+// execer is the subset of *sql.DB and *sql.Tx an upsert needs.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+// upsertATPVideoExec indexes one published video through q, replacing any
+// earlier row for the same (conversation, author, record key).
+func upsertATPVideoExec(q execer, v ATPVideo) error {
+	_, err := q.Exec(`
 		INSERT INTO atp_videos (
 			id, conversation_id, author_did, rkey, record_cid,
 			video_cid, video_size, duration_ms, poster_cid, poster_size, created_at, indexed_at
@@ -92,7 +97,13 @@ func (db *DB) UpsertATPVideo(v ATPVideo) error {
 		v.VideoCID, v.VideoSize, v.DurationMs, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
 		nextIndexWatermark(),
 	)
-	if err != nil {
+	return err
+}
+
+// UpsertATPVideo stores a published video record, replacing any earlier index
+// row for the same (conversation, author, record key).
+func (db *DB) UpsertATPVideo(v ATPVideo) error {
+	if err := upsertATPVideoExec(db, v); err != nil {
 		return fmt.Errorf("upsert atproto video: %w", err)
 	}
 	return nil
@@ -108,25 +119,7 @@ func (db *DB) FinalizeATPUpload(v ATPVideo, jobID string) error {
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.Exec(`
-		INSERT INTO atp_videos (
-			id, conversation_id, author_did, rkey, record_cid,
-			video_cid, video_size, duration_ms, poster_cid, poster_size, created_at, indexed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (conversation_id, author_did, rkey) DO UPDATE SET
-			record_cid  = excluded.record_cid,
-			video_cid   = excluded.video_cid,
-			video_size  = excluded.video_size,
-			duration_ms = excluded.duration_ms,
-			poster_cid  = excluded.poster_cid,
-			poster_size = excluded.poster_size,
-			created_at  = excluded.created_at,
-			indexed_at  = excluded.indexed_at
-	`,
-		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
-		v.VideoCID, v.VideoSize, v.DurationMs, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
-		nextIndexWatermark(),
-	); err != nil {
+	if err := upsertATPVideoExec(tx, v); err != nil {
 		return fmt.Errorf("finalize atproto upload: %w", err)
 	}
 

@@ -2,6 +2,7 @@ package atbackend
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1434,4 +1435,256 @@ func TestRemovePersonalMemberWithGroupsEnabled(t *testing.T) {
 	if len(f.groups.ejected) != 0 || len(f.groups.left) != 0 {
 		t.Fatalf("group calls = %v %v, want none for a personal conversation", f.groups.ejected, f.groups.left)
 	}
+}
+
+// seedDirect stores a 1:1 between alice (owner) and bob with bob's invite.
+func (f *convFixture) seedDirect(t *testing.T, id, spaceURI string) {
+	t.Helper()
+	if err := f.db.CreateATPDirectConversation(id, spaceURI, "", convAliceDID, convAliceHandle, convBobDID, convBobHandle); err != nil {
+		t.Fatalf("seed direct conversation: %v", err)
+	}
+}
+
+// startDirect runs the create handler for a 1:1 with bob as v.
+func (f *convFixture) startDirect(t *testing.T, v Viewer) *httptest.ResponseRecorder {
+	t.Helper()
+	return call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, v,
+		`{"kind":"direct","handle":"`+convBobHandle+`"}`)
+}
+
+func TestRemoveMemberReadsDIDPathValue(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
+	if err := f.db.AddATPMember("c1", convBobDID, convBobHandle, "member"); err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+
+	// The route parameter is {did}; the handler must read it, not {username}.
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/c1/members/"+convBobDID,
+		map[string]string{"id": "c1", "did": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestRemoveDirectPeerRejected(t *testing.T) {
+	f := newConvFixture(t)
+	f.seedDirect(t, "d1", "at://space/d1")
+	if rec := f.accept(t, "d1", convBob); rec.Code != http.StatusOK {
+		t.Fatalf("accept = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// A 1:1 has no admin: the owner cannot remove the other person.
+	rec := call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/d1/members/"+convBobDID,
+		map[string]string{"id": "d1", "did": convBobDID}, convAlice, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if got := decodeBody[map[string]string](t, rec)["error"]; got != "cannot_remove_direct_peer" {
+		t.Fatalf("error = %q, want cannot_remove_direct_peer", got)
+	}
+	if len(f.spaces.removeCalls) != 0 {
+		t.Fatalf("remove calls = %v, want none", f.spaces.removeCalls)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("d1", convBobDID); err != nil || !isMember {
+		t.Fatalf("bob membership = %v, %v; want intact", isMember, err)
+	}
+
+	// Leaving is still the peer's own choice.
+	rec = call(t, f.srv.removeMember, http.MethodDelete, "/api/conversations/d1/members/"+convBobDID,
+		map[string]string{"id": "d1", "did": convBobDID}, convBob, "")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("self leave = %d (%s), want 204", rec.Code, rec.Body.String())
+	}
+	if _, isMember, err := f.db.ATPMemberRole("d1", convBobDID); err != nil || isMember {
+		t.Fatalf("bob membership = %v, %v; want none", isMember, err)
+	}
+}
+
+func TestDirectReopenAfterPeerLeaves(t *testing.T) {
+	f := newConvFixture(t)
+	f.withHandles()
+
+	created := f.startDirect(t, convAlice)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", created.Code, created.Body.String())
+	}
+	id := decodeBody[conversationResponse](t, created).ID
+	if rec := f.accept(t, id, convBob); rec.Code != http.StatusOK {
+		t.Fatalf("accept = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(t, f.srv.removeMember, http.MethodDelete, "/",
+		map[string]string{"id": id, "did": convBobDID}, convBob, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("leave = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Starting the 1:1 again restores bob's invite instead of failing.
+	again := f.startDirect(t, convAlice)
+	if again.Code != http.StatusOK {
+		t.Fatalf("reopen = %d %s", again.Code, again.Body.String())
+	}
+	got := decodeBody[conversationResponse](t, again)
+	if got.ID != id || !got.Pending || got.Peer == nil || got.Peer.Status != "invited" {
+		t.Fatalf("reopened = %+v (peer %+v)", got, got.Peer)
+	}
+	if got := f.inviteCount(t, id); got != 1 {
+		t.Fatalf("invites = %d, want 1", got)
+	}
+	if rec := f.accept(t, id, convBob); rec.Code != http.StatusOK {
+		t.Fatalf("second accept = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestDirectReopenAfterPeerDeclines(t *testing.T) {
+	f := newConvFixture(t)
+	f.withHandles()
+
+	created := f.startDirect(t, convAlice)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", created.Code, created.Body.String())
+	}
+	id := decodeBody[conversationResponse](t, created).ID
+	if rec := call(t, f.srv.declineInvite, http.MethodPost, "/",
+		map[string]string{"id": id}, convBob, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("decline = %d %s", rec.Code, rec.Body.String())
+	}
+
+	again := f.startDirect(t, convAlice)
+	if again.Code != http.StatusOK {
+		t.Fatalf("reopen = %d %s", again.Code, again.Body.String())
+	}
+	got := decodeBody[conversationResponse](t, again)
+	if got.ID != id || !got.Pending || got.Peer == nil || got.Peer.Status != "invited" {
+		t.Fatalf("reopened = %+v (peer %+v)", got, got.Peer)
+	}
+
+	// The peer who declined cannot reopen from their own side.
+	selfStart := call(t, f.srv.createConversation, http.MethodPost, "/api/conversations", nil, convBob,
+		`{"kind":"direct","handle":"`+convAliceHandle+`"}`)
+	if selfStart.Code != http.StatusConflict {
+		t.Fatalf("decliner reopen = %d %s, want 409", selfStart.Code, selfStart.Body.String())
+	}
+}
+
+func TestDirectStartKeepsPendingInvite(t *testing.T) {
+	f := newConvFixture(t)
+	f.withHandles()
+
+	created := f.startDirect(t, convAlice)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", created.Code, created.Body.String())
+	}
+	id := decodeBody[conversationResponse](t, created).ID
+
+	again := f.startDirect(t, convAlice)
+	if again.Code != http.StatusOK {
+		t.Fatalf("repeat create = %d %s", again.Code, again.Body.String())
+	}
+	got := decodeBody[conversationResponse](t, again)
+	if got.ID != id || !got.Pending || got.Peer == nil || got.Peer.Status != "invited" {
+		t.Fatalf("repeat create = %+v (peer %+v)", got, got.Peer)
+	}
+	if got := f.inviteCount(t, id); got != 1 {
+		t.Fatalf("invites = %d, want 1", got)
+	}
+}
+
+func TestSimultaneousDirectStartsProvisionOnce(t *testing.T) {
+	f := newConvFixture(t)
+	f.withHandles()
+
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			codes[i] = f.startDirect(t, convAlice).Code
+		}(i)
+	}
+	wg.Wait()
+
+	created := 0
+	for _, code := range codes {
+		switch code {
+		case http.StatusCreated:
+			created++
+		case http.StatusOK:
+		default:
+			t.Fatalf("codes = %v, want only 201 and 200", codes)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("codes = %v, want exactly one create", codes)
+	}
+	if got := f.conversationCount(t); got != 1 {
+		t.Fatalf("conversations = %d, want 1", got)
+	}
+	if len(f.spaces.createdSpaces) != 1 {
+		t.Fatalf("created spaces = %v, want exactly one", f.spaces.createdSpaces)
+	}
+}
+
+func TestDirectInsertConflictWithoutPairRowIs500(t *testing.T) {
+	f := newConvFixture(t)
+	f.withHandles()
+	f.seedConversation(t, "existing", "at://space/existing", "Existing")
+	// Reuse the existing space URI, so the direct insert fails UNIQUE while no
+	// row for the pair exists to answer with.
+	f.spaces.nextSpaceURI = "at://space/existing"
+
+	rec := f.startDirect(t, convAlice)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d (%s), want 500", rec.Code, rec.Body.String())
+	}
+	if got := f.conversationCount(t); got != 1 {
+		t.Fatalf("conversations = %d, want only the existing one", got)
+	}
+}
+
+func TestConcurrentInviteAndAcceptLeaveNoStaleInvite(t *testing.T) {
+	f := newConvFixture(t)
+	f.withHandles()
+	f.seedConversation(t, "c1", "at://space/1", "Friends")
+	f.invite(t, "c1", convBob)
+
+	var acceptCode, inviteCode int
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		acceptCode = f.accept(t, "c1", convBob).Code
+	}()
+	go func() {
+		defer wg.Done()
+		inviteCode = call(t, f.srv.inviteMember, http.MethodPost, "/api/conversations/c1/invites",
+			map[string]string{"id": "c1"}, convAlice, `{"handle":"bob.test"}`).Code
+	}()
+	wg.Wait()
+
+	if acceptCode != http.StatusOK {
+		t.Fatalf("accept = %d, want 200", acceptCode)
+	}
+	if inviteCode != http.StatusCreated && inviteCode != http.StatusConflict {
+		t.Fatalf("invite = %d, want 201 or 409", inviteCode)
+	}
+	if _, isMember, err := f.db.ATPMemberRole("c1", convBobDID); err != nil || !isMember {
+		t.Fatalf("membership = %v, %v; want member", isMember, err)
+	}
+	if _, err := f.db.GetATPInvite("c1", convBobDID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("invite left behind for a member: %v", err)
+	}
+}
+
+// inviteCount reports how many pending invites the conversation holds.
+func (f *convFixture) inviteCount(t *testing.T, convID string) int {
+	t.Helper()
+	invites, err := f.db.ListATPInvitesForConversation(convID)
+	if err != nil {
+		t.Fatalf("ListATPInvitesForConversation: %v", err)
+	}
+	return len(invites)
 }

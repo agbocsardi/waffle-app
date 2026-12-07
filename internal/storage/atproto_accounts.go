@@ -130,9 +130,6 @@ func unixTimeOrZero(secs int64) time.Time {
 
 // CreateATPSession records a browser session for an AT Protocol account. The
 // token is the SHA-256 hash of the cookie value, never the cookie itself.
-//
-// These rows are intentionally separate from the SQLite backend's sessions
-// table: the two backends never share a sign-in.
 func (db *DB) CreateATPSession(tokenHash, did string, expiresAt time.Time) error {
 	_, err := db.Exec(`
 		INSERT INTO atp_sessions (token_hash, did, expires_at)

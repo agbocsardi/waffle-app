@@ -124,6 +124,74 @@ func TestATPInviteLifecycle(t *testing.T) {
 	}
 }
 
+func TestCreateATPInviteRefusesAMember(t *testing.T) {
+	db := newTestDB(t)
+	seedAccount(t, db, "did:plc:alice", "alice.test")
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := db.AddATPMember("c1", "did:plc:bob", "bob.test", "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+
+	if err := db.CreateATPInvite("c1", "did:plc:bob", "bob.test", "did:plc:alice"); !errors.Is(err, storage.ErrATPInviteeIsMember) {
+		t.Fatalf("invite a member = %v, want ErrATPInviteeIsMember", err)
+	}
+	if _, err := db.GetATPInvite("c1", "did:plc:bob"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("invite stored for a member: %v", err)
+	}
+}
+
+func TestAcceptATPInviteRequiresAPendingInvite(t *testing.T) {
+	db := newTestDB(t)
+	seedAccount(t, db, "did:plc:alice", "alice.test")
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	if err := db.AcceptATPInvite("c1", "did:plc:bob", "bob.test"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("accept without an invite = %v, want sql.ErrNoRows", err)
+	}
+	if _, isMember, err := db.ATPMemberRole("c1", "did:plc:bob"); err != nil || isMember {
+		t.Fatalf("membership = %v, %v; want none", isMember, err)
+	}
+
+	if err := db.CreateATPInvite("c1", "did:plc:bob", "bob.test", "did:plc:alice"); err != nil {
+		t.Fatalf("CreateATPInvite: %v", err)
+	}
+	if err := db.AcceptATPInvite("c1", "did:plc:bob", "bob.test"); err != nil {
+		t.Fatalf("AcceptATPInvite: %v", err)
+	}
+	// A second accept finds no invite and must leave the membership as it is.
+	if err := db.AcceptATPInvite("c1", "did:plc:bob", "bob.test"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("second accept = %v, want sql.ErrNoRows", err)
+	}
+	if role, isMember, err := db.ATPMemberRole("c1", "did:plc:bob"); err != nil || !isMember || role != "member" {
+		t.Fatalf("membership = %q %v %v", role, isMember, err)
+	}
+}
+
+func TestRemoveATPMemberClearsPendingInvite(t *testing.T) {
+	db := newTestDB(t)
+	seedAccount(t, db, "did:plc:alice", "alice.test")
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends"); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := db.CreateATPInvite("c1", "did:plc:bob", "bob.test", "did:plc:alice"); err != nil {
+		t.Fatalf("CreateATPInvite: %v", err)
+	}
+	if err := db.AddATPMember("c1", "did:plc:bob", "bob.test", "member"); err != nil {
+		t.Fatalf("add bob: %v", err)
+	}
+
+	if err := db.RemoveATPMember("c1", "did:plc:bob"); err != nil {
+		t.Fatalf("RemoveATPMember: %v", err)
+	}
+	if _, err := db.GetATPInvite("c1", "did:plc:bob"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("stale invite survived the removal: %v", err)
+	}
+}
+
 func TestListATPConversationsReportsDirectPeer(t *testing.T) {
 	db := newTestDB(t)
 	seedAccount(t, db, "did:plc:alice", "alice.test")
@@ -184,8 +252,9 @@ func TestListATPConversationsReportsDirectPeer(t *testing.T) {
 }
 
 // TestMigrateDropsInviteCodeColumn covers a database created while
-// conversations still carried invite codes: the column is rebuilt away and the
-// rows, memberships and videos survive.
+// conversations still carried invite codes: the column is rebuilt away,
+// the rows and everything referencing them survive, and running the migration
+// again changes nothing.
 func TestMigrateDropsInviteCodeColumn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "waffle_invites.db")
 
@@ -215,12 +284,38 @@ func TestMigrateDropsInviteCodeColumn(t *testing.T) {
 			joined_at DATETIME DEFAULT CURRENT_TIMESTAMP, last_seen_at DATETIME,
 			PRIMARY KEY (conversation_id, did)
 		);
+		CREATE TABLE atp_videos (
+			id              TEXT PRIMARY KEY,
+			conversation_id TEXT NOT NULL REFERENCES atp_conversations(id) ON DELETE CASCADE,
+			author_did      TEXT NOT NULL,
+			rkey            TEXT NOT NULL,
+			record_cid      TEXT NOT NULL,
+			video_cid       TEXT NOT NULL,
+			video_size      INTEGER NOT NULL,
+			poster_cid      TEXT,
+			poster_size     INTEGER,
+			created_at      DATETIME NOT NULL,
+			UNIQUE (conversation_id, author_did, rkey)
+		);
+		CREATE TABLE atp_upload_jobs (
+			id              TEXT PRIMARY KEY,
+			conversation_id TEXT NOT NULL REFERENCES atp_conversations(id) ON DELETE CASCADE,
+			author_did      TEXT NOT NULL,
+			status          TEXT NOT NULL,
+			size_bytes      INTEGER NOT NULL DEFAULT 0,
+			created_at      DATETIME DEFAULT CURRENT_TIMESTAMP,
+			updated_at      DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
 		INSERT INTO atp_accounts (did, handle, pds_url, access_jwt_enc, refresh_jwt_enc)
 		VALUES ('did:plc:alice', 'alice.test', 'https://pds.test', x'00', x'00');
 		INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code, group_did)
 		VALUES ('c-old', 'at://space/old', 'did:plc:alice', 'Old Group', 'code-old', 'did:plc:grp');
 		INSERT INTO atp_members (conversation_id, did, handle, role)
 		VALUES ('c-old', 'did:plc:alice', 'alice.test', 'owner');
+		INSERT INTO atp_videos (id, conversation_id, author_did, rkey, record_cid, video_cid, video_size, created_at)
+		VALUES ('v-old', 'c-old', 'did:plc:alice', 'v-old', 'bafyrec', 'bafyvid', 100, '2026-01-02T03:04:05Z');
+		INSERT INTO atp_upload_jobs (id, conversation_id, author_did, status, size_bytes)
+		VALUES ('j-old', 'c-old', 'did:plc:alice', 'error', 42);
 	`); err != nil {
 		legacy.Close()
 		t.Fatalf("create legacy schema: %v", err)
@@ -231,7 +326,6 @@ func TestMigrateDropsInviteCodeColumn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open migrated db: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
 
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('atp_conversations') WHERE name = 'invite_code'`).Scan(&n); err != nil || n != 0 {
@@ -247,19 +341,57 @@ func TestMigrateDropsInviteCodeColumn(t *testing.T) {
 	if role, ok, err := db.ATPMemberRole("c-old", "did:plc:alice"); err != nil || !ok || role != "owner" {
 		t.Fatalf("membership lost: %q %v %v", role, ok, err)
 	}
+	if _, err := db.GetATPVideo("v-old"); err != nil {
+		t.Fatalf("video lost: %v", err)
+	}
+	if jobs, err := db.ListATPUploadJobs("c-old"); err != nil || len(jobs) != 1 || jobs[0].ID != "j-old" {
+		t.Fatalf("upload jobs = %+v, %v", jobs, err)
+	}
 	// New conversations insert without an invite code.
 	if err := db.CreateATPConversation("c-new", "at://space/new", "did:plc:alice", "alice.test", "New"); err != nil {
 		t.Fatalf("create after migration: %v", err)
 	}
+	if err := db.CreateATPUploadJob(storage.ATPUploadJob{
+		ID: "j-new", ConversationID: "c-old", AuthorDID: "did:plc:alice", Status: "pending", SizeBytes: 1,
+	}); err != nil {
+		t.Fatalf("create upload job after migration: %v", err)
+	}
+	db.Close()
+
+	// Re-opening runs the migration again: it must be a no-op that keeps every
+	// row, including the ones referencing the rebuilt table.
+	reopened, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("reopen migrated db: %v", err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+
+	if conv, err := reopened.GetATPConversation("c-old"); err != nil || conv.Title != "Old Group" {
+		t.Fatalf("conversation after reopen = %+v, %v", conv, err)
+	}
+	if jobs, err := reopened.ListATPUploadJobs("c-old"); err != nil || len(jobs) != 2 {
+		t.Fatalf("upload jobs after reopen = %+v, %v", jobs, err)
+	}
+	if _, err := reopened.GetATPVideo("v-old"); err != nil {
+		t.Fatalf("video after reopen: %v", err)
+	}
 	// Cascades still point at the rebuilt table.
-	if _, err := db.Exec(`DELETE FROM atp_conversations WHERE id = 'c-old'`); err != nil {
+	if _, err := reopened.Exec(`DELETE FROM atp_conversations WHERE id = 'c-old'`); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, ok, _ := db.ATPMemberRole("c-old", "did:plc:alice"); ok {
+	if _, ok, _ := reopened.ATPMemberRole("c-old", "did:plc:alice"); ok {
 		t.Fatal("membership survived conversation delete")
 	}
+	for _, query := range []string{
+		`SELECT COUNT(*) FROM atp_videos WHERE conversation_id = 'c-old'`,
+		`SELECT COUNT(*) FROM atp_upload_jobs WHERE conversation_id = 'c-old'`,
+	} {
+		if err := reopened.QueryRow(query).Scan(&n); err != nil || n != 0 {
+			t.Fatalf("%s = %d, %v; want the cascade to clear it", query, n, err)
+		}
+	}
 	var fkErrors int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&fkErrors); err != nil || fkErrors != 0 {
+	if err := reopened.QueryRow(`SELECT COUNT(*) FROM pragma_foreign_key_check`).Scan(&fkErrors); err != nil || fkErrors != 0 {
 		t.Fatalf("foreign key check = %d, %v", fkErrors, err)
 	}
 }

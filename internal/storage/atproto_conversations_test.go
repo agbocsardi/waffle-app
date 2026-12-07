@@ -342,8 +342,8 @@ func TestATPConversationGroupDIDDefaultsEmpty(t *testing.T) {
 	}
 }
 
-// TestMigrateAddsGroupDIDToExistingDB covers a database created before Phase 6:
-// migrations must add the group_did column while leaving existing rows readable.
+// TestMigrateAddsGroupDIDToExistingDB covers a database whose conversations
+// predate the group columns: the rows stay readable and gain the new shape.
 func TestMigrateAddsGroupDIDToExistingDB(t *testing.T) {
 	f, err := os.CreateTemp("", "waffle_pregroup_*.db")
 	if err != nil {
@@ -357,17 +357,24 @@ func TestMigrateAddsGroupDIDToExistingDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open legacy db: %v", err)
 	}
-	// Pre-Phase-6 shape: no group_did column. atp_accounts is created by the
-	// migration that runs next, so the owner reference is intentionally absent.
+	// Legacy shape: no group_did column, and conversations still carry an
+	// invite code. The owner account already exists, as it always has.
 	if _, err := legacy.Exec(`
+		CREATE TABLE atp_accounts (
+			did TEXT PRIMARY KEY, handle TEXT NOT NULL, pds_url TEXT NOT NULL,
+			access_jwt_enc BLOB NOT NULL, refresh_jwt_enc BLOB NOT NULL,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		);
 		CREATE TABLE atp_conversations (
 			id          TEXT PRIMARY KEY,
 			space_uri   TEXT UNIQUE NOT NULL,
-			owner_did   TEXT NOT NULL,
+			owner_did   TEXT NOT NULL REFERENCES atp_accounts(did),
 			title       TEXT NOT NULL,
 			invite_code TEXT UNIQUE NOT NULL,
 			created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
+		INSERT INTO atp_accounts (did, handle, pds_url, access_jwt_enc, refresh_jwt_enc)
+		VALUES ('did:plc:alice', 'alice.test', 'https://pds.test', x'00', x'00');
 		INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
 		VALUES ('c-legacy', 'at://did:plc:alice/space/app.waffle.conversation/old',
 		        'did:plc:alice', 'Old Group', 'code-legacy');
