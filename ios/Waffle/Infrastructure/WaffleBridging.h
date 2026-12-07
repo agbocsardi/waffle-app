@@ -20,9 +20,9 @@
 /// addresses `MobileSetDNSServers` takes (spec/oauth.md §4).
 ///
 /// An iOS app has no other way to ask. `/etc/resolv.conf` is not guaranteed to
-/// exist, and where it does it is the macOS one, which a stock Mac fills with a
-/// notice and no `nameserver` lines; either way Go's pure Go TXT client, the only
-/// path to a `_atproto` record, ends up on a loopback stub. The stub resolver's
+/// exist, and where it does it is the macOS one, which may carry no usable
+/// `nameserver` lines; then Go's pure Go TXT client, the only path to a
+/// `_atproto` record, ends up on a loopback stub. The stub resolver's
 /// own configuration is the one the system would use, so that is what this reads.
 ///
 /// Returns an empty string when nothing is configured, which clears the core's
@@ -35,7 +35,7 @@ static inline NSString *WaffleDeviceDNSServers(void) {
     }
     union res_sockaddr_union servers[MAXNS];
     int count = res_9_getservers(&state, servers, MAXNS);
-    res_9_nclose(&state);
+    res_9_ndestroy(&state);
     if (count <= 0) {
         return @"";
     }

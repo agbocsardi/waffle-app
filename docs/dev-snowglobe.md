@@ -34,7 +34,7 @@ SetDNSServers(<the device's nameservers>)
 The second call is not dev-only. Go resolves `_atproto` TXT records through its
 pure Go client, which reads `/etc/resolv.conf`, and neither platform guarantees
 that file: an Android app has none, and the iOS simulator sees the Mac's, which
-a stock Mac fills with a notice and no nameservers. Without the call, handle
+may carry no usable nameserver lines. Without the call, handle
 sign-in fails while DID sign-in keeps working.
 
 **Where the CA comes from.** Neither platform commits it. Both read the file
@@ -134,8 +134,8 @@ it does on another Mac, stop instead of working around it.
 ## Build and sign in
 
 ```bash
-WAFFLE_DEV_CA=/tmp/sg.HCU6/ca.crt scripts/test-android      # debug APK
-WAFFLE_DEV_CA=/tmp/sg.HCU6/ca.crt scripts/test-ios          # builds + unit tests
+WAFFLE_DEV_CA=/path/to/snowglobe-ca.crt scripts/test-android      # debug APK
+WAFFLE_DEV_CA=/path/to/snowglobe-ca.crt scripts/test-ios          # builds + unit tests
 ```
 
 Run the app, enter a test handle (a handle on `pds-a` or `pds-b`), and press

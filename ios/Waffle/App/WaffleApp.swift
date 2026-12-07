@@ -6,7 +6,7 @@ struct WaffleApp: App {
         // Both are process-wide settings the core reads when it builds an OAuth
         // client's transport, so they have to land before any view asks for one.
         DevNetwork.install()
-        DeviceDNS.install()
+        DeviceDNS.start()
     }
 
     var body: some Scene {
