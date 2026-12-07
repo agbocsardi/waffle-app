@@ -44,5 +44,5 @@ fun WaffleHome(coreVersion: String) {
 @Preview
 @Composable
 private fun WaffleHomePreview() {
-    MaterialTheme { WaffleHome("0.1.0") }
+    MaterialTheme { WaffleHome("preview") }
 }
