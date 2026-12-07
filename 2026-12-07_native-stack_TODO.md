@@ -11,7 +11,8 @@
 - [x] Native OAuth decisions: app links; dev host on GitHub Pages; real domain later via marque.at
 - [x] Host the static dev client metadata + assetlinks.json (agbocsardi.github.io)
 - [x] Wire Android sign-in: Custom Tabs + verified app link callback (Keystore DPoP key, sealed session, refresh, sign-out)
-- [ ] Core: handle (DNS TXT) resolution on mobile (Go has no resolv.conf on Android)
+- [x] Core: handle (DNS TXT) resolution on mobile: `mobile.SetDNSServers`
+- [ ] Android/iOS apps call `SetDNSServers` with the device DNS before StartLogin and on network change
 - [ ] Native sign-in end-to-end against Snowglobe (emulator + simulator) before any real-account test
 - [ ] Wire iOS sign-in: ASWebAuthenticationSession + `io.github.agbocsardi` scheme
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
@@ -63,3 +64,7 @@ installed; iOS skeleton and WaffleCore.xcframework build. Live Snowglobe test
 (`TestSnowglobePrivateVideo`) passes against uhl via its proxy. Running: H (DNS
 for handles), G (iOS sign-in). User wants native sign-in verified end-to-end on
 Snowglobe before trying a real account.
+H merged: Go resolves TXT only with its pure-Go client on every platform, and
+without /etc/resolv.conf falls back to loopback; `mobile.SetDNSServers` lets the
+app pass device DNS. Review fixes: doc wording; waived the bundled spec §10
+item 6 rewrite (verified accurate). I running: Snowglobe end-to-end Go test.
