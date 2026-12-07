@@ -9,29 +9,40 @@ adb="${ADB:-$ANDROID_HOME/platform-tools/adb}"
 sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
 
-if [ -n "$("$adb" devices | awk 'NR > 1 && $1 ~ /^emulator-/ && $2 == "device"')" ]; then
-  echo "start-android-emulator: an emulator is already running"
-else
-  if ! "$avdmanager" list avd -c | grep -qx "$avd"; then
-    if [ ! -d "$ANDROID_HOME/$image" ]; then
-      yes | "$sdkmanager" "emulator" "$image" >/dev/null
+# running_serial prints the adb serial of a booted-enough emulator running $avd.
+running_serial() {
+  for serial in $("$adb" devices | awk 'NR > 1 && $1 ~ /^emulator-/ && $2 == "device" {print $1}'); do
+    name="$("$adb" -s "$serial" emu avd name 2>/dev/null | head -1 | tr -d '\r')"
+    if [ "$name" = "$avd" ]; then
+      echo "$serial"
+      return
     fi
+  done
+}
+
+if [ -z "$(running_serial)" ]; then
+  if ! "$avdmanager" list avd -c | grep -qx "$avd"; then
+    # sdkmanager is idempotent; it skips packages that are already installed.
+    yes | "$sdkmanager" "emulator" "$image" >/dev/null
     echo no | "$avdmanager" create avd -n "$avd" -k "$image"
   fi
   "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio \
-    -no-snapshot -gpu swiftshader_indirect >/dev/null 2>&1 &
-  "$adb" wait-for-device
+    -no-snapshot -gpu swiftshader_indirect >/tmp/start-android-emulator.log 2>&1 &
 fi
 
-# adb wait-for-device returns once adbd answers, long before the framework
-# finishes booting, so poll sys.boot_completed for the rest.
+# Poll with a deadline instead of `adb wait-for-device`, which hangs forever if
+# the emulator dies at spawn. Other devices (a plugged-in phone) are ignored.
 tries=0
-while [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != 1 ]; do
+while :; do
+  serial="$(running_serial)"
+  if [ -n "$serial" ] && [ "$("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; then
+    break
+  fi
   tries=$((tries + 1))
   if [ "$tries" -gt 150 ]; then
-    echo "start-android-emulator: $avd did not finish booting" >&2
+    echo "start-android-emulator: $avd did not finish booting (see /tmp/start-android-emulator.log)" >&2
     exit 1
   fi
   sleep 2
 done
-echo "start-android-emulator: $avd is ready"
+echo "start-android-emulator: $avd is ready on $serial"
