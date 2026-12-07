@@ -1705,3 +1705,233 @@ func TestBearerModeIgnoresDPoPMachinery(t *testing.T) {
 		}
 	})
 }
+
+// --- Phase 6 Slice A: at:space/ URI forms, XRPC and ErrorFromResponse ---
+
+func TestSpaceOwnerDIDParsesAtSpaceURI(t *testing.T) {
+	tests := []struct {
+		name  string
+		space string
+		want  string
+		ok    bool
+	}{
+		{name: "at:space short form", space: "at:space/did:plc:owner/org.example.family/abc", want: ownerDID, ok: true},
+		{name: "at:space long form", space: "at:space/did:plc:owner/org.example.family/abc/did:plc:owner/app.bsky.feed.post/1", want: ownerDID, ok: true},
+		{name: "legacy at:// form", space: spaceURI, want: ownerDID, ok: true},
+		{name: "at:space without key", space: "at:space/did:plc:owner/org.example.family", ok: false},
+		{name: "at:space without type", space: "at:space/did:plc:owner//abc", ok: false},
+		{name: "at:space owner is not a did", space: "at:space/owner/org.example.family/abc", ok: false},
+		{name: "at:space empty", space: "at:space/", ok: false},
+		{name: "no at prefix", space: "did:plc:owner/space/org.example.family/abc", ok: false},
+		{name: "legacy without space segment", space: "at://did:plc:owner/record/org.example.family/abc", ok: false},
+		{name: "empty", space: "", ok: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := spaceOwnerDID(test.space)
+			if test.ok {
+				if err != nil {
+					t.Fatalf("spaceOwnerDID(%q): %v", test.space, err)
+				}
+				if got != test.want {
+					t.Errorf("owner = %q, want %q", got, test.want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("spaceOwnerDID(%q) accepted an invalid space URI", test.space)
+			}
+			if got != "" {
+				t.Errorf("owner = %q, want the empty string", got)
+			}
+		})
+	}
+}
+
+func TestRecordPathFromURIParsesAtSpaceURI(t *testing.T) {
+	tests := []struct {
+		name       string
+		uri        string
+		collection string
+		rkey       string
+	}{
+		{
+			name:       "at:space record URI with repo",
+			uri:        "at:space/did:plc:owner/org.example.family/abc/did:plc:owner/app.bsky.feed.post/one",
+			collection: "app.bsky.feed.post",
+			rkey:       "one",
+		},
+		{
+			name:       "at:space record URI without repo",
+			uri:        "at:space/did:plc:owner/org.example.family/abc/app.bsky.feed.post/two",
+			collection: "app.bsky.feed.post",
+			rkey:       "two",
+		},
+		{
+			name: "at:space space URI has no record path",
+			uri:  "at:space/did:plc:owner/org.example.family/abc",
+		},
+		{
+			name:       "legacy space record URI",
+			uri:        "at://did:plc:owner/space/org.example.family/abc/app.bsky.feed.post/three",
+			collection: "app.bsky.feed.post",
+			rkey:       "three",
+		},
+		{
+			name:       "legacy repo record URI",
+			uri:        "at://did:plc:repo/app.bsky.feed.post/four",
+			collection: "app.bsky.feed.post",
+			rkey:       "four",
+		},
+		{name: "unrelated scheme", uri: "https://example.com/a/b"},
+		{name: "empty", uri: ""},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			collection, rkey := recordPathFromURI(test.uri)
+			if collection != test.collection || rkey != test.rkey {
+				t.Errorf("recordPathFromURI(%q) = (%q, %q), want (%q, %q)",
+					test.uri, collection, rkey, test.collection, test.rkey)
+			}
+		})
+	}
+}
+
+func TestListRecordsParsesAtSpaceURIs(t *testing.T) {
+	const body = `{
+		"records":[
+			{"uri":"at:space/did:plc:owner/org.example.family/abc/did:plc:owner/app.bsky.feed.post/one","cid":"cid-one","value":{"text":"one"}},
+			{"uri":"at:space/did:plc:owner/org.example.family/abc/app.bsky.feed.post/two","cid":"cid-two","value":{"text":"two"}},
+			{"uri":"at:space/did:plc:owner/org.example.family/abc","cid":"cid-three","collection":"app.bsky.feed.post","rkey":"three","value":{"text":"three"}}
+		],
+		"cursor":"next"
+	}`
+	server, _ := newFakePDS(t, func(capturedRequest) (int, string) {
+		return http.StatusOK, body
+	})
+	client := &Client{HTTP: testHTTPClient(), Resolve: fixedResolver(server.URL, nil)}
+
+	records, cursor, err := client.ListRecords(context.Background(), spaceCredential(t, &recordingSigner{}), repoDID, "app.bsky.feed.post", "")
+	if err != nil {
+		t.Fatalf("ListRecords: %v", err)
+	}
+	if cursor != "next" {
+		t.Errorf("cursor = %q", cursor)
+	}
+	if len(records) != 3 {
+		t.Fatalf("records = %d, want 3", len(records))
+	}
+	for i, want := range []struct{ collection, rkey, cid string }{
+		{"app.bsky.feed.post", "one", "cid-one"},
+		{"app.bsky.feed.post", "two", "cid-two"},
+		{"app.bsky.feed.post", "three", "cid-three"},
+	} {
+		got := records[i]
+		if got.Collection != want.collection || got.RKey != want.rkey || got.CID != want.cid {
+			t.Errorf("record %d = %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestXRPC(t *testing.T) {
+	server, fake := newFakePDS(t, func(request capturedRequest) (int, string) {
+		if want := "/xrpc/com.atproto.space.listRecords"; request.Path != want {
+			t.Errorf("path = %q, want %q", request.Path, want)
+		}
+		return http.StatusOK, `{"records":[],"cursor":"next"}`
+	})
+	client := &Client{HTTP: testHTTPClient()}
+
+	var out struct {
+		Cursor string `json:"cursor"`
+	}
+	body := map[string]any{"space": spaceURI}
+	if err := client.XRPC(context.Background(), bearerAccount(server.URL, ownerToken), http.MethodPost,
+		"com.atproto.space.listRecords", url.Values{"repo": {repoDID}}, body, &out); err != nil {
+		t.Fatalf("XRPC: %v", err)
+	}
+	if out.Cursor != "next" {
+		t.Errorf("cursor = %q", out.Cursor)
+	}
+
+	request := fake.last(t)
+	if request.Method != http.MethodPost {
+		t.Errorf("method = %s, want POST", request.Method)
+	}
+	if got := request.Query.Get("repo"); got != repoDID {
+		t.Errorf("query repo = %q", got)
+	}
+	if got, want := request.Header.Get("Authorization"), "Bearer "+ownerToken; got != want {
+		t.Errorf("Authorization = %q, want %q", got, want)
+	}
+	if got := request.Header.Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if got := decodeBody(t, request.Body)["space"]; got != spaceURI {
+		t.Errorf("body space = %v", got)
+	}
+}
+
+func TestXRPCValidatesArguments(t *testing.T) {
+	server, fake := newFakePDS(t, func(capturedRequest) (int, string) {
+		return http.StatusOK, `{}`
+	})
+	client := &Client{HTTP: testHTTPClient()}
+
+	if err := client.XRPC(context.Background(), bearerAccount(server.URL, ownerToken), http.MethodGet, " ", nil, nil, nil); err == nil {
+		t.Error("expected an empty nsid to be rejected")
+	}
+	if err := client.XRPC(context.Background(), Account{DID: "owner"}, http.MethodGet, "com.atproto.server.describeServer", nil, nil, nil); err == nil {
+		t.Error("expected an invalid account to be rejected")
+	}
+	if fake.count() != 0 {
+		t.Errorf("requests = %d, want 0", fake.count())
+	}
+}
+
+func TestErrorFromResponse(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		want    error
+		wantErr string
+	}{
+		{name: "401", status: http.StatusUnauthorized, body: `{"error":"AuthenticationRequired"}`, want: ErrUnauthorized},
+		{name: "403", status: http.StatusForbidden, body: `{"error":"UserNotAuthorized"}`, want: ErrForbidden},
+		{name: "400 RecordNotFound", status: http.StatusBadRequest, body: `{"error":"RecordNotFound"}`, want: ErrNotFound},
+		{name: "500 with message", status: http.StatusInternalServerError, body: `{"error":"InternalServerError","message":"raw-upstream-secret-token"}`},
+		{name: "non json", status: http.StatusBadGateway, body: `oops`},
+		{name: "empty body", status: http.StatusTeapot, body: ``},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server, _ := newFakePDS(t, func(capturedRequest) (int, string) {
+				return test.status, test.body
+			})
+			resp, err := testHTTPClient().Get(server.URL + "/xrpc/com.atproto.space.listRecords")
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			defer resp.Body.Close()
+
+			err = ErrorFromResponse(resp)
+			var xerr *XRPCError
+			if !errors.As(err, &xerr) {
+				t.Fatalf("error = %v, want *XRPCError", err)
+			}
+			if xerr.Status != test.status {
+				t.Errorf("status = %d, want %d", xerr.Status, test.status)
+			}
+			if test.want != nil && !errors.Is(err, test.want) {
+				t.Errorf("error = %v, want %v", err, test.want)
+			}
+			if test.want == nil && (errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) || errors.Is(err, ErrNotFound)) {
+				t.Errorf("error must not be mapped: %v", err)
+			}
+			if strings.Contains(err.Error(), "raw-upstream-secret-token") {
+				t.Errorf("error leaks the upstream message: %v", err)
+			}
+		})
+	}
+}
