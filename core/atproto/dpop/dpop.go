@@ -3,11 +3,17 @@
 // key whose public coordinates travel in the JWT header, and each origin's
 // DPoP-Nonce is remembered so a proof can be retried after a nonce challenge.
 //
+// A proof is signed through the Signer interface, so the key can live outside
+// the process in a Secure Enclave or Android Keystore and never be exported.
+// PrivateKeySigner wraps an ordinary *ecdsa.PrivateKey for servers, tools and
+// tests.
+//
 // Only the standard library is used, so verifiers can be exercised with
 // crypto/ecdsa alone.
 package dpop
 
 import (
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -49,11 +55,57 @@ var nonceChallenge = regexp.MustCompile(`(?i)\berror\s*=\s*"?use_dpop_nonce"?`)
 // Prover mints DPoP proofs for a single P-256 key and caches the nonce most
 // recently handed out by each origin. It is safe for concurrent use.
 type Prover struct {
-	key *ecdsa.PrivateKey
+	signer Signer
+	// jwk is the signer's public key as published at construction. It is
+	// snapshotted so a signer that rotates keys cannot split one session across
+	// two public keys.
 	jwk JWK
 
 	mu     sync.Mutex
 	nonces map[string]string
+}
+
+// Signer is a P-256 key that can produce ES256 signatures. Implementations may
+// keep the private scalar out of the process: on iOS the key is created in the
+// Secure Enclave, on Android in the Keystore, and neither can be exported. A
+// signer therefore only publishes its public JWK and signs digests.
+type Signer interface {
+	// PublicJWK returns the public key published in every proof header.
+	PublicJWK() JWK
+	// Sign returns the raw 64-byte R||S ECDSA signature of the 32-byte SHA-256
+	// digest of the JWT signing input. Platform signers return whatever form
+	// their API produces; the prover normalizes to the low-S form atproto
+	// requires.
+	Sign(digest []byte) ([]byte, error)
+}
+
+// PrivateKeySigner adapts a software P-256 key to Signer.
+type PrivateKeySigner struct {
+	Key *ecdsa.PrivateKey
+}
+
+// PublicJWK returns the key's public coordinates, or the zero JWK when Key is
+// not a complete P-256 key.
+func (s PrivateKeySigner) PublicJWK() JWK {
+	return PublicJWK(s.Key)
+}
+
+// Sign returns the low-S raw R||S ES256 signature of the SHA-256 digest.
+func (s PrivateKeySigner) Sign(digest []byte) ([]byte, error) {
+	if err := ValidateKey(s.Key); err != nil {
+		return nil, err
+	}
+	if len(digest) != sha256.Size {
+		return nil, fmt.Errorf("dpop: ES256 digest is %d bytes, want %d", len(digest), sha256.Size)
+	}
+	r, sValue, err := ecdsa.Sign(rand.Reader, s.Key, digest)
+	if err != nil {
+		return nil, fmt.Errorf("dpop: sign message: %w", err)
+	}
+	raw := make([]byte, 64)
+	r.FillBytes(raw[:32])
+	sValue.FillBytes(raw[32:])
+	return normalizeSignature(raw)
 }
 
 // JWK is the public JSON Web Key published in the proof header. It never
@@ -117,15 +169,29 @@ func ParseKey(der []byte) (*ecdsa.PrivateKey, error) {
 	return key, nil
 }
 
-// NewProver returns a prover for key. Only complete, matching P-256 keys are
-// accepted.
+// NewProver returns a prover for a software key. Only complete, matching P-256
+// keys are accepted.
 func NewProver(key *ecdsa.PrivateKey) (*Prover, error) {
 	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
+	return NewProverWithSigner(PrivateKeySigner{Key: key})
+}
+
+// NewProverWithSigner returns a prover that signs through signer, which is how
+// a native app uses a key it cannot export. The signer's public JWK must be a
+// complete P-256 key, or the server could never verify a proof.
+func NewProverWithSigner(signer Signer) (*Prover, error) {
+	if signer == nil {
+		return nil, errors.New("dpop: nil signer")
+	}
+	jwk := signer.PublicJWK()
+	if err := validateJWK(jwk); err != nil {
+		return nil, err
+	}
 	return &Prover{
-		key:    key,
-		jwk:    PublicJWK(key),
+		signer: signer,
+		jwk:    jwk,
 		nonces: make(map[string]string),
 	}, nil
 }
@@ -134,7 +200,7 @@ func NewProver(key *ecdsa.PrivateKey) (*Prover, error) {
 // server has demanded one, and accessToken (when set) is bound to the proof
 // through the "ath" claim.
 func (p *Prover) Proof(method, rawURL, nonce, accessToken string) (string, error) {
-	if p == nil || p.key == nil {
+	if p == nil || p.signer == nil {
 		return "", errors.New("dpop: nil prover")
 	}
 	if strings.TrimSpace(method) == "" {
@@ -171,7 +237,12 @@ func (p *Prover) Proof(method, rawURL, nonce, accessToken string) (string, error
 		return "", err
 	}
 
-	signature, err := SignES256(p.key, encodedHeader+"."+encodedPayload)
+	digest := sha256.Sum256([]byte(encodedHeader + "." + encodedPayload))
+	signature, err := p.signer.Sign(digest[:])
+	if err != nil {
+		return "", fmt.Errorf("dpop: sign proof: %w", err)
+	}
+	signature, err = normalizeSignature(signature)
 	if err != nil {
 		return "", err
 	}
@@ -315,23 +386,66 @@ func SignES256(key *ecdsa.PrivateKey, signingInput string) ([]byte, error) {
 		return nil, err
 	}
 	digest := sha256.Sum256([]byte(signingInput))
-	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
-	if err != nil {
-		return nil, fmt.Errorf("dpop: sign message: %w", err)
-	}
+	return PrivateKeySigner{Key: key}.Sign(digest[:])
+}
 
-	// Normalize to low-S so the proof is canonical for verifiers that enforce
-	// it (as atproto deployments do).
+// normalizeSignature rewrites a raw R||S ES256 signature into its low-S form,
+// which verifiers that enforce signature canonicalization (as atproto
+// deployments do) require. Platform signing APIs may return either form.
+func normalizeSignature(raw []byte) ([]byte, error) {
+	if len(raw) != 64 {
+		return nil, fmt.Errorf("dpop: ECDSA signature is %d bytes, want 64", len(raw))
+	}
 	n := elliptic.P256().Params().N
-	halfN := new(big.Int).Rsh(n, 1)
-	if s.Cmp(halfN) > 0 {
+	r := new(big.Int).SetBytes(raw[:32])
+	s := new(big.Int).SetBytes(raw[32:])
+	if r.Sign() <= 0 || s.Sign() <= 0 || r.Cmp(n) >= 0 || s.Cmp(n) >= 0 {
+		return nil, errors.New("dpop: ECDSA signature is out of range")
+	}
+	if halfN := new(big.Int).Rsh(n, 1); s.Cmp(halfN) > 0 {
 		s = new(big.Int).Sub(n, s)
 	}
+	normalized := make([]byte, 64)
+	r.FillBytes(normalized[:32])
+	s.FillBytes(normalized[32:])
+	return normalized, nil
+}
 
-	raw := make([]byte, 64)
-	r.FillBytes(raw[:32])
-	s.FillBytes(raw[32:])
-	return raw, nil
+// validateJWK accepts only a complete P-256 public key on the curve, so a
+// signer whose public half cannot be published fails before any request is
+// made.
+func validateJWK(jwk JWK) error {
+	if jwk.Kty != "EC" || jwk.Crv != "P-256" {
+		return fmt.Errorf("dpop: signer publishes a %q/%q key, want EC/P-256", jwk.Kty, jwk.Crv)
+	}
+	x, err := decodeCoordinate(jwk.X)
+	if err != nil {
+		return err
+	}
+	y, err := decodeCoordinate(jwk.Y)
+	if err != nil {
+		return err
+	}
+	// crypto/ecdh rejects any point that is not on P-256, including the
+	// identity, so an unusable public half fails here instead of at the
+	// authorization server.
+	encoded := make([]byte, 65)
+	encoded[0] = 4 // uncompressed point
+	x.FillBytes(encoded[1:33])
+	y.FillBytes(encoded[33:])
+	if _, err := ecdh.P256().NewPublicKey(encoded); err != nil {
+		return errors.New("dpop: signer's public key is not a point on P-256")
+	}
+	return nil
+}
+
+// decodeCoordinate decodes one fixed-width base64url P-256 coordinate.
+func decodeCoordinate(value string) (*big.Int, error) {
+	raw, err := b64.DecodeString(value)
+	if err != nil || len(raw) != 32 {
+		return nil, errors.New("dpop: JWK coordinate is not a 32-byte base64url value")
+	}
+	return new(big.Int).SetBytes(raw), nil
 }
 
 // originKey normalizes an origin for nonce bookkeeping.

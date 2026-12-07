@@ -1,6 +1,7 @@
 package dpop
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -571,5 +572,326 @@ func TestPublicJWKCoordinates(t *testing.T) {
 	}
 	if got := PublicJWK(p384); got != (JWK{}) {
 		t.Fatalf("PublicJWK(p384) = %+v, want zero JWK", got)
+	}
+}
+
+// enclaveSigner behaves like a Secure Enclave or Android Keystore key: it
+// hands out the public JWK and signs digests, but the private scalar never
+// leaves it. highS makes it return the non-canonical signature form those
+// platform APIs are allowed to produce.
+type enclaveSigner struct {
+	key   *ecdsa.PrivateKey
+	highS bool
+	signs int
+}
+
+func (s *enclaveSigner) PublicJWK() JWK { return PublicJWK(s.key) }
+
+func (s *enclaveSigner) Sign(digest []byte) ([]byte, error) {
+	r, sValue, err := ecdsa.Sign(rand.Reader, s.key, digest)
+	if err != nil {
+		return nil, err
+	}
+	if s.highS {
+		sValue = new(big.Int).Sub(elliptic.P256().Params().N, sValue)
+	}
+	raw := make([]byte, 64)
+	r.FillBytes(raw[:32])
+	sValue.FillBytes(raw[32:])
+	s.signs++
+	return raw, nil
+}
+
+// staticSigner publishes a fixed JWK and returns fixed bytes from Sign, so
+// construction and proof-time validation can be tested separately.
+type staticSigner struct {
+	jwk JWK
+	sig []byte
+	err error
+}
+
+func (s staticSigner) PublicJWK() JWK { return s.jwk }
+
+func (s staticSigner) Sign([]byte) ([]byte, error) { return s.sig, s.err }
+
+// verifyProofWithHeaderJWK verifies a proof with only the public key carried
+// in its header, the way an authorization server does, and returns r and s.
+func verifyProofWithHeaderJWK(t *testing.T, proof string) (*big.Int, *big.Int) {
+	t.Helper()
+	parts := strings.Split(proof, ".")
+	if len(parts) != 3 {
+		t.Fatalf("proof has %d segments, want 3", len(parts))
+	}
+	header := decodeSegment(t, parts[0])
+	published, ok := header["jwk"].(map[string]any)
+	if !ok {
+		t.Fatalf("proof header carries no jwk: %v", header)
+	}
+	x, err := base64.RawURLEncoding.DecodeString(published["x"].(string))
+	if err != nil {
+		t.Fatalf("decode jwk x: %v", err)
+	}
+	y, err := base64.RawURLEncoding.DecodeString(published["y"].(string))
+	if err != nil {
+		t.Fatalf("decode jwk y: %v", err)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	if len(signature) != 64 {
+		t.Fatalf("signature is %d bytes, want 64", len(signature))
+	}
+	pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	r := new(big.Int).SetBytes(signature[:32])
+	s := new(big.Int).SetBytes(signature[32:])
+	if !ecdsa.Verify(pub, digest[:], r, s) {
+		t.Fatal("proof signature does not verify against the header JWK")
+	}
+	return r, s
+}
+
+func wantLowS(t *testing.T, value *big.Int) {
+	t.Helper()
+	if halfN := new(big.Int).Rsh(elliptic.P256().Params().N, 1); value.Cmp(halfN) > 0 {
+		t.Fatalf("signature S is not low-S: %x", value)
+	}
+}
+
+func TestNewProverWithSignerCustomSigner(t *testing.T) {
+	key := mustKey(t)
+	signer := &enclaveSigner{key: key}
+	prover, err := NewProverWithSigner(signer)
+	if err != nil {
+		t.Fatalf("NewProverWithSigner: %v", err)
+	}
+
+	proof, err := prover.Proof(http.MethodPost, "https://pds.example.com/xrpc/x", "nonce-1", "access-token")
+	if err != nil {
+		t.Fatalf("Proof: %v", err)
+	}
+	if signer.signs != 1 {
+		t.Fatalf("signer was called %d times, want 1", signer.signs)
+	}
+
+	// The header must publish exactly the signer's public key.
+	header := decodeSegment(t, strings.Split(proof, ".")[0])
+	published, _ := header["jwk"].(map[string]any)
+	want := diagJWK(t, signer.PublicJWK())
+	for name, value := range want {
+		if published[name] != value {
+			t.Fatalf("header jwk %s = %v, want %v", name, published[name], value)
+		}
+	}
+	if _, leaked := published["d"]; leaked {
+		t.Fatal("the header must never carry the private scalar")
+	}
+
+	_, s := verifyProofWithHeaderJWK(t, proof)
+	wantLowS(t, s)
+}
+
+// diagJWK renders a JWK as the decoded header map carries it, for comparison.
+func diagJWK(t *testing.T, jwk JWK) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(jwk)
+	if err != nil {
+		t.Fatalf("marshal jwk: %v", err)
+	}
+	decoded := map[string]any{}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("decode jwk: %v", err)
+	}
+	return decoded
+}
+
+// TestNewProverWithSignerMatchesNewProver pins the software signer to the
+// existing prover: the signed header (and so the published JWK) is byte
+// identical and both proofs verify.
+func TestNewProverWithSignerMatchesNewProver(t *testing.T) {
+	key := mustKey(t)
+	plain := mustProver(t, key)
+	wrapped, err := NewProverWithSigner(PrivateKeySigner{Key: key})
+	if err != nil {
+		t.Fatalf("NewProverWithSigner: %v", err)
+	}
+	if got, want := wrapped.jwk, plain.jwk; got != want {
+		t.Fatalf("signer jwk = %+v, want %+v", got, want)
+	}
+	wrappedJWK := (PrivateKeySigner{Key: key}).PublicJWK()
+	if wrappedJWK != PublicJWK(key) {
+		t.Fatalf("PrivateKeySigner.PublicJWK() = %+v, want %+v", wrappedJWK, PublicJWK(key))
+	}
+
+	plainProof, err := plain.Proof(http.MethodPost, "https://pds.example.com/xrpc/x", "", "")
+	if err != nil {
+		t.Fatalf("Proof: %v", err)
+	}
+	wrappedProof, err := wrapped.Proof(http.MethodPost, "https://pds.example.com/xrpc/x", "", "")
+	if err != nil {
+		t.Fatalf("Proof: %v", err)
+	}
+	if got, want := strings.Split(wrappedProof, ".")[0], strings.Split(plainProof, ".")[0]; got != want {
+		t.Fatalf("signer proof header = %q, want byte-identical to %q", got, want)
+	}
+	verifyProofWithHeaderJWK(t, plainProof)
+	verifyProofWithHeaderJWK(t, wrappedProof)
+}
+
+func TestProverNormalizesHighSSignature(t *testing.T) {
+	signer := &enclaveSigner{key: mustKey(t), highS: true}
+	prover, err := NewProverWithSigner(signer)
+	if err != nil {
+		t.Fatalf("NewProverWithSigner: %v", err)
+	}
+
+	for i := 0; i < 8; i++ {
+		proof, err := prover.Proof(http.MethodGet, "https://pds.example.com/xrpc/x", "", "")
+		if err != nil {
+			t.Fatalf("Proof: %v", err)
+		}
+		_, s := verifyProofWithHeaderJWK(t, proof)
+		wantLowS(t, s)
+	}
+	if signer.signs != 8 {
+		t.Fatalf("signer was called %d times, want 8", signer.signs)
+	}
+}
+
+// coordinate renders one fixed-width base64url P-256 coordinate.
+func coordinate(value byte) string {
+	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{value}, 32))
+}
+
+func TestNewProverWithSignerRejectsBadSigners(t *testing.T) {
+	key := mustKey(t)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate P-384 key: %v", err)
+	}
+
+	tests := []struct {
+		name   string
+		signer Signer
+	}{
+		{name: "nil", signer: nil},
+		{name: "zero software signer", signer: PrivateKeySigner{}},
+		{name: "non P-256 software key", signer: PrivateKeySigner{Key: p384}},
+		{name: "zero jwk", signer: staticSigner{}},
+		{name: "wrong key type", signer: staticSigner{jwk: JWK{Kty: "RSA", Crv: "P-256", X: PublicJWK(key).X, Y: PublicJWK(key).Y}}},
+		{name: "wrong curve", signer: staticSigner{jwk: JWK{Kty: "EC", Crv: "P-384", X: PublicJWK(key).X, Y: PublicJWK(key).Y}}},
+		{name: "short coordinate", signer: staticSigner{jwk: JWK{Kty: "EC", Crv: "P-256", X: "AQID", Y: PublicJWK(key).Y}}},
+		{name: "not base64url", signer: staticSigner{jwk: JWK{Kty: "EC", Crv: "P-256", X: "not/base64+", Y: PublicJWK(key).Y}}},
+		{name: "point not on the curve", signer: staticSigner{jwk: JWK{
+			Kty: "EC",
+			Crv: "P-256",
+			X:   coordinate(2),
+			Y:   coordinate(3),
+		}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := NewProverWithSigner(test.signer); err == nil {
+				t.Fatal("want an error")
+			}
+		})
+	}
+}
+
+func TestProofRejectsBadSignatureEncoding(t *testing.T) {
+	key := mustKey(t)
+	valid := func() staticSigner {
+		sig := make([]byte, 64)
+		digest := sha256.Sum256(nil)
+		r, sValue, err := ecdsa.Sign(rand.Reader, key, digest[:])
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		r.FillBytes(sig[:32])
+		sValue.FillBytes(sig[32:])
+		return staticSigner{jwk: PublicJWK(key), sig: sig}
+	}
+
+	t.Run("signer failure", func(t *testing.T) {
+		signer := valid()
+		signer.err = errors.New("key unavailable")
+		prover, err := NewProverWithSigner(signer)
+		if err != nil {
+			t.Fatalf("NewProverWithSigner: %v", err)
+		}
+		if _, err := prover.Proof(http.MethodGet, "https://pds.example.com/x", "", ""); err == nil || !strings.Contains(err.Error(), "key unavailable") {
+			t.Fatalf("error = %v, want the signer error", err)
+		}
+	})
+
+	t.Run("wrong signature length", func(t *testing.T) {
+		signer := valid()
+		signer.sig = signer.sig[:63]
+		prover, err := NewProverWithSigner(signer)
+		if err != nil {
+			t.Fatalf("NewProverWithSigner: %v", err)
+		}
+		if _, err := prover.Proof(http.MethodGet, "https://pds.example.com/x", "", ""); err == nil || !strings.Contains(err.Error(), "64") {
+			t.Fatalf("error = %v, want a signature length rejection", err)
+		}
+	})
+
+	t.Run("out of range signature", func(t *testing.T) {
+		signer := valid()
+		for i := range signer.sig {
+			signer.sig[i] = 0xff
+		}
+		prover, err := NewProverWithSigner(signer)
+		if err != nil {
+			t.Fatalf("NewProverWithSigner: %v", err)
+		}
+		if _, err := prover.Proof(http.MethodGet, "https://pds.example.com/x", "", ""); err == nil {
+			t.Fatal("want an out-of-range signature to be rejected")
+		}
+	})
+
+	t.Run("valid signature", func(t *testing.T) {
+		prover, err := NewProverWithSigner(valid())
+		if err != nil {
+			t.Fatalf("NewProverWithSigner: %v", err)
+		}
+		if _, err := prover.Proof(http.MethodGet, "https://pds.example.com/x", "", ""); err != nil {
+			t.Fatalf("Proof: %v", err)
+		}
+	})
+}
+
+func TestPrivateKeySignerSignValidation(t *testing.T) {
+	key := mustKey(t)
+	digest := sha256.Sum256([]byte("input"))
+
+	signature, err := PrivateKeySigner{Key: key}.Sign(digest[:])
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+	verifyRawES256(t, &key.PublicKey, digest[:], signature)
+
+	if _, err := (PrivateKeySigner{Key: key}).Sign(nil); err == nil {
+		t.Fatal("want a nil digest to be rejected")
+	}
+	if _, err := (PrivateKeySigner{Key: key}).Sign(digest[:16]); err == nil {
+		t.Fatal("want a short digest to be rejected")
+	}
+	if _, err := (PrivateKeySigner{}).Sign(digest[:]); err == nil {
+		t.Fatal("want a nil key to be rejected")
+	}
+}
+
+// verifyRawES256 checks a raw R||S signature against a public key.
+func verifyRawES256(t *testing.T, pub *ecdsa.PublicKey, digest, signature []byte) {
+	t.Helper()
+	if len(signature) != 64 {
+		t.Fatalf("signature is %d bytes, want 64", len(signature))
+	}
+	r := new(big.Int).SetBytes(signature[:32])
+	s := new(big.Int).SetBytes(signature[32:])
+	if !ecdsa.Verify(pub, digest, r, s) {
+		t.Fatal("signature does not verify")
 	}
 }
