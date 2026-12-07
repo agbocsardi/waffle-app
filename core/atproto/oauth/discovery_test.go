@@ -595,7 +595,7 @@ func TestHandleDID(t *testing.T) {
 
 	t.Run("well-known only", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return nil, errors.New("no record")
 		}
 		got, err := client.handleDID(context.Background(), host)
@@ -610,7 +610,7 @@ func TestHandleDID(t *testing.T) {
 	t.Run("txt only", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
 		client.handleToDID = nil
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"v=other", "did=" + otherDID}, nil
 		}
 		// The well-known lookup for a reserved TLD fails without network I/O.
@@ -625,7 +625,7 @@ func TestHandleDID(t *testing.T) {
 
 	t.Run("sources agree", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"did=" + did}, nil
 		}
 		got, err := client.handleDID(context.Background(), host)
@@ -639,7 +639,7 @@ func TestHandleDID(t *testing.T) {
 
 	t.Run("sources disagree", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"did=" + otherDID}, nil
 		}
 		_, err := client.handleDID(context.Background(), host)
@@ -650,7 +650,7 @@ func TestHandleDID(t *testing.T) {
 
 	t.Run("ambiguous txt records", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"did=" + did, "did=" + otherDID}, nil
 		}
 		_, err := client.handleDID(context.Background(), "alice.example.invalid")
@@ -663,7 +663,7 @@ func TestHandleDID(t *testing.T) {
 	// handle that publishes two DIDs is ambiguous, not the well-known DID.
 	t.Run("ambiguous txt records are not masked by well-known", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"did=" + did, "did=" + otherDID}, nil
 		}
 		if _, err := client.handleDID(context.Background(), host); !errors.Is(err, ErrMixUp) {
@@ -675,7 +675,7 @@ func TestHandleDID(t *testing.T) {
 	// the .well-known document either.
 	t.Run("malformed txt record is not masked by well-known", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"did=not-a-did"}, nil
 		}
 		if _, err := client.handleDID(context.Background(), host); !errors.Is(err, ErrInvalidInput) {
@@ -685,7 +685,7 @@ func TestHandleDID(t *testing.T) {
 
 	t.Run("txt record without did", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return []string{"v=spf1 -all"}, nil
 		}
 		_, err := client.handleDID(context.Background(), "alice.example.invalid")
@@ -696,7 +696,7 @@ func TestHandleDID(t *testing.T) {
 
 	t.Run("both sources fail", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
-		client.lookupTXT = func(context.Context, string) ([]string, error) {
+		client.LookupTXT = func(context.Context, string) ([]string, error) {
 			return nil, errors.New("nxdomain")
 		}
 		if _, err := client.handleDID(context.Background(), "alice.example.invalid"); err == nil {

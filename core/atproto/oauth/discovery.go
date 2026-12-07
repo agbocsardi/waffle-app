@@ -73,8 +73,11 @@ type Client struct {
 	ResolveDID func(context.Context, string) (string, error)
 	Config     ClientConfig
 
-	// lookupTXT resolves DNS TXT records. Nil means net.DefaultResolver.
-	lookupTXT func(context.Context, string) ([]string, error)
+	// LookupTXT resolves DNS TXT records for handle verification. Nil means
+	// net.DefaultResolver, which reads the system's resolver configuration and
+	// so cannot work in an Android app. TXTLookup builds one from the device's
+	// nameservers.
+	LookupTXT func(context.Context, string) ([]string, error)
 	// handleToDID resolves a handle to a DID. Nil means the built-in
 	// .well-known/atproto-did lookup with a DNS TXT fallback.
 	handleToDID func(context.Context, string) (string, error)
@@ -392,8 +395,8 @@ func (c *Client) txtHandleDIDs(ctx context.Context, handle string) ([]string, er
 
 // lookupTXTs resolves DNS TXT records, preferring the injected resolver.
 func (c *Client) lookupTXTs(ctx context.Context, name string) ([]string, error) {
-	if c.lookupTXT != nil {
-		return c.lookupTXT(ctx, name)
+	if c.LookupTXT != nil {
+		return c.LookupTXT(ctx, name)
 	}
 	return net.DefaultResolver.LookupTXT(ctx, name)
 }
