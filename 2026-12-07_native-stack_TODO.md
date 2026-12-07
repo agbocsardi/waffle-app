@@ -4,13 +4,15 @@
 - [x] Remove the Go web server and PWA (tagged `web-prototype`)
 - [x] gomobile spike (Android): `core/mobile` facade, `scripts/build-core-mobile`, `.aar` called from the Compose app
 - [ ] gomobile spike (iOS): build `.xcframework` and call it from SwiftUI (needs Xcode)
-- [ ] Run the Android app on an emulator/device and confirm the core loads
+- [x] Run the Android app on an emulator and confirm the core loads (instrumented smoke test)
 - [x] DPoP `Signer` seam in `core/atproto/dpop` + `StartWithSigner`/`RefreshWithSigner`
-- [ ] gomobile bridge so Swift/Kotlin can implement the DPoP signer (gomobile can't bind Go interfaces implemented natively as-is)
+- [x] gomobile sign-in API in `core/mobile` with a natively implemented `DPoPSigner`
 - [x] Native OAuth core: `spec/oauth.md`, native public-client metadata validation
 - [x] Native OAuth decisions: app links; dev host on GitHub Pages; real domain later via marque.at
 - [x] Host the static dev client metadata + assetlinks.json (agbocsardi.github.io)
-- [ ] Wire Android sign-in: Custom Tabs + verified app link callback
+- [x] Wire Android sign-in: Custom Tabs + verified app link callback (Keystore DPoP key, sealed session, refresh, sign-out)
+- [ ] Core: handle (DNS TXT) resolution on mobile (Go has no resolv.conf on Android)
+- [ ] Native sign-in end-to-end against Snowglobe (emulator + simulator) before any real-account test
 - [ ] Wire iOS sign-in: ASWebAuthenticationSession + `io.github.agbocsardi` scheme
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
@@ -48,3 +50,16 @@ DeepSeek-V4.1-Flash workers in worktrees, each reviewed by GLM-5.3:
   inconsistency for caller software signers and two citations.
 All review findings were fixed; none waived. Next: native OAuth decisions
 (domain, callback type), signer bridge, emulator run, Xcode for iOS.
+
+### 2026-12-07 (evening)
+
+Second batch (DeepSeek workers, GLM reviewers): D = `core/mobile` OAuth API
+(review: refresh token now only sent after the issuer is verified; callback must
+be the registered redirect); F = emulator + instrumented smoke test (fixed the
+emulator start script: bounded wait, AVD-specific); E = Android sign-in (review
+fixes: device-transfer backup exclusion, orphan key sweep, exact callback
+filter, stray-callback guard, fsync). Xcode 27.2 + iOS 27.2 simulator runtime
+installed; iOS skeleton and WaffleCore.xcframework build. Live Snowglobe test
+(`TestSnowglobePrivateVideo`) passes against uhl via its proxy. Running: H (DNS
+for handles), G (iOS sign-in). User wants native sign-in verified end-to-end on
+Snowglobe before trying a real account.
