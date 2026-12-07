@@ -231,3 +231,39 @@ func TestRefreshWithSignerValidation(t *testing.T) {
 		t.Fatalf("token calls = %d, want none", got)
 	}
 }
+
+// TestCallerSoftwareSignerExposesKeyConsistently keeps StartResult.DPoPKey and
+// TokenSet.DPoPKey in agreement for a caller-supplied software signer, by value
+// or by pointer.
+func TestCallerSoftwareSignerExposesKeyConsistently(t *testing.T) {
+	key, err := dpop.GenerateKey()
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	for name, signer := range map[string]dpop.Signer{
+		"value":   dpop.PrivateKeySigner{Key: key},
+		"pointer": &dpop.PrivateKeySigner{Key: key},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			result, err := f.cli.StartWithSigner(context.Background(), testDID, signer)
+			if err != nil {
+				t.Fatalf("StartWithSigner: %v", err)
+			}
+			if result.DPoPKey != key {
+				t.Fatal("StartResult.DPoPKey is not the caller's software key")
+			}
+			tokens, err := f.cli.Exchange(context.Background(), CallbackInput{
+				Code:  "code-1",
+				State: result.State,
+				Iss:   result.Issuer,
+			}, result.storedState())
+			if err != nil {
+				t.Fatalf("Exchange: %v", err)
+			}
+			if tokens.DPoPKey != key {
+				t.Fatal("TokenSet.DPoPKey is not the caller's software key")
+			}
+		})
+	}
+}
