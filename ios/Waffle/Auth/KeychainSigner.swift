@@ -63,20 +63,21 @@ final class KeychainSigner: NSObject, MobileDPoPSignerProtocol, @unchecked Senda
             kSecAttrIsPermanent as String: true,
             kSecAttrApplicationTag as String: tag(of: keyID),
         ]
-        if kind == .secureEnclave {
-            var accessError: Unmanaged<CFError>?
-            guard let accessControl = SecAccessControlCreateWithFlags(
-                nil,
-                kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                .privateKeyUsage,
-                &accessError
-            ) else {
-                throw SignerError.keyCreationFailed(message: Self.describe(accessError))
-            }
-            privateAttributes[kSecAttrAccessControl as String] = accessControl
-        } else {
-            privateAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        // privateKeyUsage on both kinds: signing needs no user presence. Only the
+        // enclave makes a key truly non-exportable; a software key can still be
+        // read back (measured on the iOS 27.2 simulator, whatever the flags).
+        // Every device that runs iOS 18 has a Secure Enclave, so the software
+        // path is for simulators without one, never for shipped devices.
+        var accessError: Unmanaged<CFError>?
+        guard let accessControl = SecAccessControlCreateWithFlags(
+            nil,
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            .privateKeyUsage,
+            &accessError
+        ) else {
+            throw SignerError.keyCreationFailed(message: Self.describe(accessError))
         }
+        privateAttributes[kSecAttrAccessControl as String] = accessControl
 
         var attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -117,12 +118,15 @@ final class KeychainSigner: NSObject, MobileDPoPSignerProtocol, @unchecked Senda
             throw KeychainError(operation: "read DPoP key", status: status)
         }
 
-        guard let item = item as? [String: Any], let reference = item[kSecValueRef as String] else {
+        guard let item = item as? [String: Any],
+              let reference = item[kSecValueRef as String],
+              CFGetTypeID(reference as CFTypeRef) == SecKeyGetTypeID()
+        else {
             throw SignerError.publicKeyUnavailable
         }
         let tokenID = item[kSecAttrTokenID as String] as? String
         let kind: DPoPKeyKind = tokenID == (kSecAttrTokenIDSecureEnclave as String) ? .secureEnclave : .software
-        return try KeychainSigner(keyID: keyID, kind: kind, key: reference as! SecKey)
+        return try KeychainSigner(keyID: keyID, kind: kind, key: reference as! SecKey) // type checked above
     }
 
     /// Destroys the key: after this the abandoned tokens cannot be signed for

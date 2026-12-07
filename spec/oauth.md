@@ -292,7 +292,7 @@ The private scalar must never exist outside the platform keystore:
 
 | | iOS | Android |
 | --- | --- | --- |
-| Storage | Secure Enclave (`kSecAttrTokenIDSecureEnclave`), P-256, non-exportable | Android Keystore, `EC`/`secp256r1`, `setIsStrongBoxBacked` where the device has it |
+| Storage | Secure Enclave (`kSecAttrTokenIDSecureEnclave`), P-256, non-exportable; a software Keychain key only where no enclave exists (simulators), and that key *is* exportable | Android Keystore, `EC`/`secp256r1`, `setIsStrongBoxBacked` where the device has it |
 | Sign | `SecKeyCreateSignature` with `ecdsaSignatureDigestX962SHA256` (a prehashed digest, which is what `Sign` receives), or CryptoKit `signature(for: SHA256Digest)` | `Signature.getInstance("SHA256withECDSA")` |
 | Encoding | CryptoKit's `rawRepresentation` is already `r‖s`; `SecKeyCreateSignature` returns DER, so convert | DER → raw `r‖s` |
 

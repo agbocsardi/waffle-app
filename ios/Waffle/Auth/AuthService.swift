@@ -40,6 +40,26 @@ enum AuthError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
+/// Runs a blocking core call on a background queue, so a stalled PDS (up to
+/// 60 s) never pins a thread of Swift's cooperative pool.
+private let coreQueue = DispatchQueue(label: "app.waffle.core", qos: .userInitiated, attributes: .concurrent)
+
+/// gomobile's generated classes are not marked Sendable. Each value boxed here
+/// is handed to exactly one background call and back, and the Go objects behind
+/// them are safe to use from any thread.
+private struct CoreHandoff<T>: @unchecked Sendable {
+    let value: T
+}
+
+private func offPool<T>(_ work: CoreHandoff<() throws -> T>) async throws -> T {
+    let result: CoreHandoff<T> = try await withCheckedThrowingContinuation { continuation in
+        coreQueue.async {
+            continuation.resume(with: Result { CoreHandoff(value: try work.value()) })
+        }
+    }
+    return result.value
+}
+
 /// Owns the core OAuth client and every Keychain write.
 ///
 /// Everything here runs off the main actor because every core call blocks on
@@ -48,6 +68,9 @@ enum AuthError: Error, LocalizedError, Sendable, Equatable {
 /// refresh may be in flight per session (spec/oauth.md §7).
 actor AuthService {
     private var client: MobileOAuthClient?
+    /// The refresh in flight. The actor is reentrant across the awaits below,
+    /// so this is what keeps a single-use refresh token from being spent twice.
+    private var refreshing: Task<StoredSession, Error>?
 
     private func oauthClient() throws -> MobileOAuthClient {
         if let client {
@@ -64,8 +87,11 @@ actor AuthService {
     /// Creates the per-login DPoP key, asks the core to prepare the
     /// authorization request, and persists the pending login before the browser
     /// opens. Returns the URL for ASWebAuthenticationSession.
-    func startLogin(input: String) throws -> URL {
+    func startLogin(input: String) async throws -> URL {
         let client = try oauthClient()
+        // A login abandoned by a force-quit left its pending record and key;
+        // drop both before minting this attempt's key.
+        abandonLogin()
         let signer: KeychainSigner
         do {
             signer = try KeychainSigner.create()
@@ -75,7 +101,7 @@ actor AuthService {
 
         let start: MobileLoginStart
         do {
-            start = try client.startLogin(input, signer: signer)
+            start = try await offPool(CoreHandoff { try client.startLogin(input, signer: signer) })
         } catch {
             // A failed start must not leave a key or pending state behind.
             try? KeychainSigner.delete(keyID: signer.keyID)
@@ -98,7 +124,7 @@ actor AuthService {
 
     /// Finishes the sign-in the browser just completed, and stores the session
     /// before returning so the tokens survive a crash right after sign-in.
-    func completeLogin(callbackURL: String) throws -> StoredSession {
+    func completeLogin(callbackURL: String) async throws -> StoredSession {
         let client = try oauthClient()
         let pending: PendingLogin?
         do {
@@ -115,7 +141,8 @@ actor AuthService {
 
         let session: MobileSession
         do {
-            session = try client.completeLogin(callbackURL, storedState: pending.storedState, signer: signer)
+            let storedState = pending.storedState
+            session = try await offPool(CoreHandoff { try client.completeLogin(callbackURL, storedState: storedState, signer: signer) })
         } catch {
             // The pending state is spent, so the key has no session left to
             // belong to.
@@ -127,6 +154,8 @@ actor AuthService {
         do {
             try SessionStore.save(stored)
         } catch {
+            // Without a stored session nothing references the key any more.
+            try? KeychainSigner.delete(keyID: pending.keyID)
             throw AuthError.failed(error.localizedDescription)
         }
         return stored
@@ -134,7 +163,17 @@ actor AuthService {
 
     /// Rotates the session's tokens and persists the rotated record before
     /// returning, so a crash cannot leave the app holding a dead refresh token.
-    func refresh(_ session: StoredSession) throws -> StoredSession {
+    func refresh(_ session: StoredSession) async throws -> StoredSession {
+        if let refreshing {
+            return try await refreshing.value
+        }
+        let task = Task { try await self.performRefresh(session) }
+        refreshing = task
+        defer { refreshing = nil }
+        return try await task.value
+    }
+
+    private func performRefresh(_ session: StoredSession) async throws -> StoredSession {
         let client = try oauthClient()
         guard let signer = try? KeychainSigner.load(keyID: session.dpopKeyID) else {
             throw AuthError.keyUnavailable
@@ -142,7 +181,8 @@ actor AuthService {
 
         let refreshed: MobileSession
         do {
-            refreshed = try client.refresh(session.coreSession(), signer: signer)
+            let core = session.coreSession()
+            refreshed = try await offPool(CoreHandoff { try client.refresh(core, signer: signer) })
         } catch {
             throw AuthError.from(error)
         }
