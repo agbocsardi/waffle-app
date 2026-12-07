@@ -106,6 +106,10 @@ unset to keep the default personal-Space behaviour.
   `org.atgrp.leaveGroup` even when the owner's session is stale.
 - If group creation succeeds but space creation fails afterwards, the orphaned
   group DID is written to the log for manual cleanup.
+- `atgrp` v0.6 mints `at:space/<did>/<type>/<skey>` space URIs; cross-PDS video
+  reading and writing in a group-owned space requires member PDSes that support
+  Spaces v0.6 (older `spaces-alpha` v0.5 PDSes only accept `at://<did>/space/...`
+  URIs).
 
 ## Caddyfile
 

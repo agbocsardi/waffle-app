@@ -79,6 +79,11 @@ When resuming, run `go test ./...` and check Rodney screenshots on `390x844` bef
   - **Watching / playback:** tap-to-play poster cards (`renderVideoMedia`, zero `<video>` until tap, synchronous iOS `play()`), keyed non-destructive DOM reconciliation (fixes polling destroying active playback), `Cache-Control: private, no-cache` + strong `ETag`/`304` on both backends (preserves immediate revocation while caching media locally), CID `?v=` cache-busting on ATProto media URLs, exclusive single-video playback.
   - **Uploading / transcoding:** shared `internal/media` package fixing portrait scaling (`1280x720`/`720x1280` orientation-aware box, even dimensions, High 4.0, CRF 24, `veryfast`, 30fps cap, `-g 60`, 96k AAC, metadata/chapter strip), conservative `-c copy` remux fast-path, short-clip `-ss 0` poster fallback, streaming multipart uploads (`MultipartReader`) with early non-member rejection, `<progress>` upload bar + 495 MiB client guard + 10m timeout.
   - **Storage & sync:** SQLite startup `videos.Recover` (resubmits pending, sweeps orphan/ready/error `original_*` and crashed `upload-*.part`), accurate transcoded `size_bytes` quota + `MarkVideoReady` delete-race cleanup, queue-full rollback, visibility-aware polling backoff (`3→5→10→15s`), SW `v21`.
-- [ ] **Phase 6 (Next):**
-  - Optional `atgrp` (`gh.waffle.local.snowglobe.at`) group-host integration for group-owned Spaces independent of a single creator's PDS.
+- [x] **Phase 6 (`atgrp` Group-Host Integration):**
+  - `internal/atproto/groups`: stdlib-only `atgrp` wire client (`DescribeHost`, `CreateGroup` with `joinPolicy: "approval"`, `CreateSpace` with `org.atgrp.policy`, `DeleteSpace`, `RequestJoin`, `AdmitMember`, `EjectMember`, `LeaveGroup`, `GetGroup`, PDS service-auth + ephemeral DPoP `getGroupAuth` + nonce propagation + `/oauth/revoke`).
+  - `spaces.Client`: dual `at://` and `at:space/` URI parsing, exported `XRPC` & `ErrorFromResponse`.
+  - `storage` + `config` + `atbackend`: additive `atp_conversations.group_did`, `WAFFLE_ATPROTO_GROUP_HOST` (opt-in, SQLite-safe), separate `withAccount` calls for `CreateGroup`/`CreateSpace`, retryable `JoinConversation` (request + admit + bounded compensation), self-leave via `org.atgrp.leaveGroup`, `503 group_host_unavailable` when host unset on existing group rows, `TestSnowglobeGroupConversation` E2E, full Gemini 4 Neon audit & fixes.
+  - Note: live `atgrp` v0.6 group/space/membership/leave calls all verified `200 OK` against `uhl`; cross-PDS `getDelegationToken` awaits Snowglobe PDS upgrade from `spaces-alpha` v0.5.32 to Spaces v0.6.
+- [ ] **Next:**
   - Real-device iPhone standalone PWA OAuth redirect + cookie test.
+  - Re-run `TestSnowglobeGroupConversation` end-to-end once Snowglobe ships a Spaces v0.6 PDS image.

@@ -255,7 +255,7 @@ func TestSnowglobeGroupConversation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("storage.New: %v", err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 
 	ts, srv, sp := buildE2EServer(t, db, e2eServerOptions{
 		proxyURL:  proxyURL,
@@ -266,7 +266,8 @@ func TestSnowglobeGroupConversation(t *testing.T) {
 		tmpDir:    tmpDir,
 		groupHost: groupHost,
 	})
-	defer ts.Close()
+	t.Cleanup(srv.Queue.Stop)
+	t.Cleanup(ts.Close)
 
 	aliceClient := newCookieClient(t)
 	bobClient := newCookieClient(t)

@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -115,6 +116,7 @@ func (c *Client) DescribeHost(ctx context.Context) (Description, error) {
 	cached := c.desc
 	c.mu.Unlock()
 	if cached.DID != "" {
+		cached.Domains = slices.Clone(cached.Domains)
 		return cached, nil
 	}
 
@@ -144,16 +146,17 @@ func (c *Client) DescribeHost(ctx context.Context) (Description, error) {
 	// A host we cannot address by DID cannot issue service auth, and a host
 	// without a group handle domain cannot create groups. Only a complete,
 	// validated description is cached.
-	if !strings.HasPrefix(out.DID, "did:") {
-		return Description{}, fmt.Errorf("groups: group host reported an invalid did %q", out.DID)
+	if err := validateDID("group host DID", out.DID); err != nil {
+		return Description{}, err
 	}
-	if len(out.AvailableUserDomains) == 0 || !strings.HasPrefix(out.AvailableUserDomains[0], ".") {
+	if len(out.AvailableUserDomains) == 0 || len(out.AvailableUserDomains[0]) < 2 || !strings.HasPrefix(out.AvailableUserDomains[0], ".") {
 		return Description{}, errors.New("groups: group host reported no usable user domains")
 	}
-	desc := Description{DID: out.DID, Domains: out.AvailableUserDomains}
+	desc := Description{DID: out.DID, Domains: slices.Clone(out.AvailableUserDomains)}
 	c.mu.Lock()
 	c.desc = desc
 	c.mu.Unlock()
+	desc.Domains = slices.Clone(desc.Domains)
 	return desc, nil
 }
 
@@ -180,8 +183,8 @@ func (c *Client) CreateGroup(ctx context.Context, user spaces.Account, handle, d
 	if err := c.Spaces.XRPC(ctx, acct, http.MethodPost, nsidCreateGroup, nil, body, &out); err != nil {
 		return Group{}, err
 	}
-	if out.DID == "" {
-		return Group{}, errors.New("groups: createGroup response is missing a did")
+	if err := validateDID("created group DID", out.DID); err != nil {
+		return Group{}, err
 	}
 	return Group{DID: out.DID, MembersSpace: out.Members, MetaSpace: out.Meta}, nil
 }
@@ -192,8 +195,8 @@ func (c *Client) CreateSpace(ctx context.Context, user spaces.Account, groupDID,
 	if err := validateDID("group DID", groupDID); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(spaceType) == "" {
-		return "", errors.New("groups: a space type is required")
+	if err := validateSegment("space type", spaceType); err != nil {
+		return "", err
 	}
 	expected := spaceURI(groupDID, spaceType, spaceKeySelf)
 	acct, revoke, err := c.groupAuth(ctx, user, groupDID, expected)
@@ -562,7 +565,7 @@ func hostOrigin(raw string) (string, error) {
 	switch {
 	case u.Scheme != "https":
 		return "", errors.New("groups: group host must use https")
-	case u.Host == "":
+	case u.Hostname() == "":
 		return "", errors.New("groups: group host must include a hostname")
 	case u.User != nil || u.RawQuery != "" || u.Fragment != "":
 		return "", errors.New("groups: group host must be a bare origin")
@@ -579,12 +582,25 @@ func spaceURI(ownerDID, spaceType, key string) string {
 
 // validateDID rejects anything that must not be interpolated into a DID slot.
 func validateDID(label, did string) error {
-	if !strings.HasPrefix(did, "did:") {
+	if !strings.HasPrefix(did, "did:") || len(did) <= len("did:") {
 		return fmt.Errorf("groups: invalid %s %q", label, did)
 	}
 	for _, r := range did {
 		if unicode.IsSpace(r) || r == '/' {
 			return fmt.Errorf("groups: invalid %s %q", label, did)
+		}
+	}
+	return nil
+}
+
+// validateSegment rejects empty, whitespace, or slash-containing URI segments.
+func validateSegment(label, val string) error {
+	if val == "" {
+		return fmt.Errorf("groups: a %s is required", label)
+	}
+	for _, r := range val {
+		if unicode.IsSpace(r) || r == '/' {
+			return fmt.Errorf("groups: invalid %s %q", label, val)
 		}
 	}
 	return nil
