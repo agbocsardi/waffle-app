@@ -15,14 +15,6 @@ import (
 	"waffle-app/internal/atproto/dpop"
 )
 
-const (
-	// BackendSQLite stores everything in the local SQLite database (default).
-	BackendSQLite = "sqlite"
-	// BackendATProto stores conversations and videos in AT Protocol spaces. It
-	// signs in with OAuth, or with a password behind the developer-only login.
-	BackendATProto = "atproto"
-)
-
 type Config struct {
 	Addr             string
 	DBPath           string
@@ -34,11 +26,9 @@ type Config struct {
 	TranscodeQueue   int
 	UploadRateLimit  int
 	UploadRateWindow int
-	UploadQuotaBytes int64
 	BackupDir        string
 	BackupRetention  int
 
-	Backend        string
 	PLCURL         string
 	SnowglobeProxy string
 	SnowglobeCA    string
@@ -108,12 +98,10 @@ func Load() Config {
 		TranscodeWorkers: envInt("WAFFLE_TRANSCODE_WORKERS", 2),
 		TranscodeQueue:   envInt("WAFFLE_TRANSCODE_QUEUE", 10),
 		UploadRateLimit:  envInt("WAFFLE_UPLOAD_RATE_LIMIT", 10),
-		UploadRateWindow: envInt("WAFFLE_UPLOAD_RATE_WINDOW", 3600),    // 1 hour
-		UploadQuotaBytes: envInt64("WAFFLE_UPLOAD_QUOTA_BYTES", 1<<30), // 1 GB
+		UploadRateWindow: envInt("WAFFLE_UPLOAD_RATE_WINDOW", 3600), // 1 hour
 		BackupDir:        envString("WAFFLE_BACKUP_DIR", ""),
 		BackupRetention:  envInt("WAFFLE_BACKUP_RETENTION", 7),
 
-		Backend:           envString("WAFFLE_BACKEND", BackendSQLite),
 		PLCURL:            envString("WAFFLE_PLC_URL", "https://plc.directory"),
 		SnowglobeProxy:    envString("WAFFLE_SNOWGLOBE_PROXY", ""),
 		SnowglobeCA:       envString("WAFFLE_SNOWGLOBE_CA", ""),
@@ -139,12 +127,6 @@ func (c Config) Validate() error {
 		return fmt.Errorf("config: %w", c.parseErr)
 	}
 
-	switch c.Backend {
-	case BackendSQLite, BackendATProto:
-	default:
-		return fmt.Errorf("config: unknown backend %q (want %q or %q)", c.Backend, BackendSQLite, BackendATProto)
-	}
-
 	if err := validateURL(c.PLCURL, "https"); err != nil {
 		return fmt.Errorf("config: invalid WAFFLE_PLC_URL: %w", err)
 	}
@@ -165,16 +147,15 @@ func (c Config) Validate() error {
 		}
 	}
 
-	if c.Backend == BackendATProto && c.ATProtoGroupHost != "" {
+	if c.ATProtoGroupHost != "" {
 		if err := validateOrigin(c.ATProtoGroupHost, "https"); err != nil {
 			return fmt.Errorf("config: invalid WAFFLE_ATPROTO_GROUP_HOST: %w", err)
 		}
 	}
 
 	// AT Protocol OAuth derives its client_id from this origin, which must be a
-	// bare host: no port, path, query or fragment. The SQLite backend keeps its
-	// laxer invite-link use of the same setting.
-	if c.Backend == BackendATProto && c.PublicURL != "" {
+	// bare host: no port, path, query or fragment.
+	if c.PublicURL != "" {
 		if err := validatePortFreeOrigin(c.PublicURL, "https"); err != nil {
 			return fmt.Errorf("config: invalid WAFFLE_PUBLIC_URL: %w", err)
 		}
@@ -191,11 +172,11 @@ func (c Config) Validate() error {
 		}
 	}
 
-	// The AT Protocol backend signs in either with a password (dev only) or with
-	// OAuth. OAuth needs a client_id the authorization server can fetch back, so
-	// it requires a port-free HTTPS public origin over secure cookies, or a
-	// loopback listen address for local development.
-	if c.Backend == BackendATProto {
+	// Sign-in is either a password (dev only) or OAuth. OAuth needs a client_id
+	// the authorization server can fetch back, so it requires a port-free HTTPS
+	// public origin over secure cookies, or a loopback listen address for local
+	// development.
+	{
 		// A confidential client is authenticated by its published metadata
 		// document, which only exists for a published HTTPS origin. Loopback
 		// clients are public clients by specification.
@@ -203,10 +184,10 @@ func (c Config) Validate() error {
 			return errors.New("config: WAFFLE_OAUTH_CLIENT_KEY requires WAFFLE_PUBLIC_URL (loopback clients cannot be confidential)")
 		}
 		if len(c.SecretKey) != 32 {
-			return errors.New("config: WAFFLE_BACKEND=atproto requires WAFFLE_SECRET_KEY decoding to exactly 32 bytes")
+			return errors.New("config: WAFFLE_SECRET_KEY must be set and decode to exactly 32 bytes")
 		}
 		if c.PublicURL != "" && !c.SecureCookies {
-			return fmt.Errorf("config: WAFFLE_BACKEND=atproto OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
+			return fmt.Errorf("config: OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
 		}
 		switch {
 		case c.ATProtoDevLogin:
@@ -214,7 +195,7 @@ func (c Config) Validate() error {
 		case c.PublicURL != "":
 		case isLoopbackAddr(c.Addr):
 		default:
-			return fmt.Errorf("config: WAFFLE_BACKEND=atproto requires WAFFLE_ATPROTO_DEV_LOGIN=true, or OAuth served from a port-free HTTPS WAFFLE_PUBLIC_URL with WAFFLE_SECURE_COOKIES=true, or a loopback WAFFLE_ADDR (got %q)", c.Addr)
+			return fmt.Errorf("config: sign-in requires WAFFLE_ATPROTO_DEV_LOGIN=true, or OAuth served from a port-free HTTPS WAFFLE_PUBLIC_URL with WAFFLE_SECURE_COOKIES=true, or a loopback WAFFLE_ADDR (got %q)", c.Addr)
 		}
 	}
 

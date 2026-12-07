@@ -41,9 +41,6 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.UploadRateWindow != 3600 {
 		t.Fatalf("expected default upload rate window 3600, got %d", cfg.UploadRateWindow)
 	}
-	if cfg.UploadQuotaBytes != 1<<30 {
-		t.Fatalf("expected default upload quota 1GB, got %d", cfg.UploadQuotaBytes)
-	}
 }
 
 func TestLoadFromEnv(t *testing.T) {
@@ -57,7 +54,6 @@ func TestLoadFromEnv(t *testing.T) {
 	t.Setenv("WAFFLE_TRANSCODE_QUEUE", "20")
 	t.Setenv("WAFFLE_UPLOAD_RATE_LIMIT", "5")
 	t.Setenv("WAFFLE_UPLOAD_RATE_WINDOW", "600")
-	t.Setenv("WAFFLE_UPLOAD_QUOTA_BYTES", "5368709120")
 
 	cfg := config.Load()
 
@@ -85,15 +81,17 @@ func TestLoadFromEnv(t *testing.T) {
 	if cfg.UploadRateWindow != 600 {
 		t.Fatalf("expected upload rate window 600, got %d", cfg.UploadRateWindow)
 	}
-	if cfg.UploadQuotaBytes != 5368709120 {
-		t.Fatalf("expected upload quota 5368709120, got %d", cfg.UploadQuotaBytes)
-	}
 }
 
+// clearBackendEnv resets the AT Protocol settings to a minimal valid baseline:
+// a secret key and a loopback listen address. Tests override what they probe.
 func clearBackendEnv(t *testing.T) {
 	t.Helper()
+	defer func() {
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+	}()
 	for _, name := range []string{
-		"WAFFLE_BACKEND",
 		"WAFFLE_PLC_URL",
 		"WAFFLE_PUBLIC_URL",
 		"WAFFLE_SNOWGLOBE_PROXY",
@@ -120,9 +118,6 @@ func TestLoadBackendDefaults(t *testing.T) {
 
 	cfg := config.Load()
 
-	if cfg.Backend != "sqlite" {
-		t.Fatalf("expected default backend sqlite, got %q", cfg.Backend)
-	}
 	if cfg.PLCURL != "https://plc.directory" {
 		t.Fatalf("expected default PLC URL, got %q", cfg.PLCURL)
 	}
@@ -145,7 +140,6 @@ func TestLoadBackendDefaults(t *testing.T) {
 
 func TestLoadBackendFromEnv(t *testing.T) {
 	clearBackendEnv(t)
-	t.Setenv("WAFFLE_BACKEND", "atproto")
 	t.Setenv("WAFFLE_PLC_URL", "https://plc.internal.example")
 	t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "http://127.0.0.1:9000")
 	t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
@@ -159,9 +153,6 @@ func TestLoadBackendFromEnv(t *testing.T) {
 
 	cfg := config.Load()
 
-	if cfg.Backend != "atproto" {
-		t.Fatalf("expected backend atproto, got %q", cfg.Backend)
-	}
 	if cfg.PLCURL != "https://plc.internal.example" {
 		t.Fatalf("unexpected PLC URL %q", cfg.PLCURL)
 	}
@@ -191,15 +182,6 @@ func TestLoadBackendFromEnv(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("env config should validate, got %v", err)
-	}
-}
-
-func TestValidateRejectsUnknownBackend(t *testing.T) {
-	clearBackendEnv(t)
-	t.Setenv("WAFFLE_BACKEND", "postgres")
-
-	if err := config.Load().Validate(); err == nil {
-		t.Fatal("expected unknown backend to be rejected")
 	}
 }
 
@@ -263,7 +245,6 @@ func TestValidateRejectsBadSnowglobeProxyURL(t *testing.T) {
 
 func TestValidateAcceptsSnowglobePair(t *testing.T) {
 	clearBackendEnv(t)
-	t.Setenv("WAFFLE_BACKEND", "atproto")
 	t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
 	t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
 	t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
@@ -282,9 +263,6 @@ func TestLoadATProtoDefaults(t *testing.T) {
 
 	if cfg.ATProtoDevLogin {
 		t.Fatal("dev login should default off")
-	}
-	if cfg.SecretKey != nil {
-		t.Fatalf("secret key should default empty, got %d bytes", len(cfg.SecretKey))
 	}
 	if cfg.DefaultPDS != "" {
 		t.Fatalf("default PDS should default empty, got %q", cfg.DefaultPDS)
@@ -417,7 +395,6 @@ func TestValidateDefaultPDS(t *testing.T) {
 func TestValidateGroupHost(t *testing.T) {
 	base := func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
 		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
 		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
 		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
@@ -463,27 +440,18 @@ func TestValidateGroupHost(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("ignored on the sqlite backend", func(t *testing.T) {
-		clearBackendEnv(t)
-		t.Setenv("WAFFLE_ATPROTO_GROUP_HOST", "http://not-an-origin/path?x=1")
-
-		if err := config.Load().Validate(); err != nil {
-			t.Fatalf("group host should be ignored on the sqlite backend, got %v", err)
-		}
-	})
 }
 
 func TestValidateATProtoBackendRequirements(t *testing.T) {
 	base := func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
 		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
 		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
 	}
 
 	t.Run("missing secret key", func(t *testing.T) {
 		base(t)
+		t.Setenv("WAFFLE_SECRET_KEY", "")
 		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
 
 		if err := config.Load().Validate(); err == nil {
@@ -493,7 +461,7 @@ func TestValidateATProtoBackendRequirements(t *testing.T) {
 
 	t.Run("missing dev login", func(t *testing.T) {
 		base(t)
-		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+		t.Setenv("WAFFLE_ADDR", ":8080")
 
 		if err := config.Load().Validate(); err == nil {
 			t.Fatal("expected atproto backend without dev login to be rejected")
@@ -502,7 +470,6 @@ func TestValidateATProtoBackendRequirements(t *testing.T) {
 
 	t.Run("missing snowglobe pair", func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
 		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
 		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
 
@@ -529,7 +496,6 @@ func TestValidateATProtoBackendRequirements(t *testing.T) {
 func TestValidateATProtoOAuthOnlyStartup(t *testing.T) {
 	base := func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
 		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
 	}
 
@@ -577,7 +543,7 @@ func TestValidateATProtoOAuthOnlyStartup(t *testing.T) {
 
 	t.Run("missing secret key", func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_SECRET_KEY", "")
 		t.Setenv("WAFFLE_PUBLIC_URL", "https://waffle.example.com")
 		t.Setenv("WAFFLE_SECURE_COOKIES", "true")
 
@@ -598,14 +564,6 @@ func TestValidateATProtoOAuthOnlyStartup(t *testing.T) {
 			t.Fatalf("dev login plus OAuth should validate, got %v", err)
 		}
 	})
-}
-
-func TestValidateSQLiteDefaultPassesWithNoATProtoEnv(t *testing.T) {
-	clearBackendEnv(t)
-
-	if err := config.Load().Validate(); err != nil {
-		t.Fatalf("default sqlite config should validate, got %v", err)
-	}
 }
 
 func TestValidateRejectsBadBlobBudgets(t *testing.T) {
@@ -682,29 +640,9 @@ func TestLoadATProtoOAuthScope(t *testing.T) {
 	})
 }
 
-// TestValidatePublicURLIsLaxForSQLite guards the invite links the SQLite backend
-// builds from WAFFLE_PUBLIC_URL: they legitimately carry a port or a path.
-func TestValidatePublicURLIsLaxForSQLite(t *testing.T) {
-	for _, raw := range []string{
-		"https://waffle.example.com",
-		"http://localhost:8080",
-		"http://192.168.1.20:8080/waffle",
-	} {
-		t.Run(raw, func(t *testing.T) {
-			clearBackendEnv(t)
-			t.Setenv("WAFFLE_PUBLIC_URL", raw)
-
-			if err := config.Load().Validate(); err != nil {
-				t.Fatalf("sqlite config with public url %q should validate, got %v", raw, err)
-			}
-		})
-	}
-}
-
 func TestValidateATProtoPublicURL(t *testing.T) {
 	base := func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
 		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
 		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
 		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
@@ -850,10 +788,6 @@ func TestLoadOAuthClientKey(t *testing.T) {
 	if cfg.OAuthClientKey.Curve != elliptic.P256() {
 		t.Fatalf("OAuthClientKey curve = %v, want P-256", cfg.OAuthClientKey.Curve)
 	}
-	// The SQLite backend never uses a confidential OAuth client.
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("sqlite config with a client key should validate, got %v", err)
-	}
 }
 
 func TestValidateRejectsMalformedOAuthClientKey(t *testing.T) {
@@ -887,7 +821,6 @@ func TestValidateRejectsMalformedOAuthClientKey(t *testing.T) {
 func TestValidateOAuthClientKeyRequiresPublicURL(t *testing.T) {
 	base := func(t *testing.T) {
 		clearBackendEnv(t)
-		t.Setenv("WAFFLE_BACKEND", "atproto")
 		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
 		t.Setenv("WAFFLE_OAUTH_CLIENT_KEY", testOAuthClientKey(t, elliptic.P256()))
 	}
@@ -913,15 +846,6 @@ func TestValidateOAuthClientKeyRequiresPublicURL(t *testing.T) {
 
 		if err := config.Load().Validate(); err != nil {
 			t.Fatalf("confidential OAuth client config should validate, got %v", err)
-		}
-	})
-
-	t.Run("sqlite is unaffected", func(t *testing.T) {
-		clearBackendEnv(t)
-		t.Setenv("WAFFLE_OAUTH_CLIENT_KEY", testOAuthClientKey(t, elliptic.P256()))
-
-		if err := config.Load().Validate(); err != nil {
-			t.Fatalf("sqlite config with a client key should validate, got %v", err)
 		}
 	})
 }

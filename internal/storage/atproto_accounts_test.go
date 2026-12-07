@@ -204,47 +204,6 @@ func TestDeleteATPSessionsForDID(t *testing.T) {
 	}
 }
 
-func TestATPSessionsAreSeparateFromSQLiteSessions(t *testing.T) {
-	db := newTestDB(t)
-	seedATPAccount(t, db, "did:plc:alice")
-	now := time.Now()
-
-	if err := db.CreateATPSession("atp-hash", "did:plc:alice", now.Add(time.Hour)); err != nil {
-		t.Fatalf("CreateATPSession: %v", err)
-	}
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&count); err != nil {
-		t.Fatalf("count sqlite sessions: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("sqlite sessions table has %d rows after an AT Protocol sign-in", count)
-	}
-
-	if _, err := db.Exec(
-		`INSERT INTO sessions (token, username, expires_at) VALUES (?, ?, ?)`,
-		"sqlite-token", "alice", now.Add(time.Hour),
-	); err != nil {
-		t.Fatalf("insert sqlite session: %v", err)
-	}
-	if _, ok, _ := db.GetATPSession("sqlite-token", now); ok {
-		t.Fatal("an AT Protocol session resolved from the sqlite sessions table")
-	}
-	if _, ok, _ := db.GetATPSession("atp-hash", now); !ok {
-		t.Fatal("sqlite session activity disturbed the AT Protocol session")
-	}
-
-	// Deleting every AT Protocol session must leave the SQLite backend alone.
-	if err := db.DeleteATPSessionsForDID("did:plc:alice"); err != nil {
-		t.Fatalf("DeleteATPSessionsForDID: %v", err)
-	}
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&count); err != nil {
-		t.Fatalf("count sqlite sessions: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("sqlite sessions = %d, want 1", count)
-	}
-}
-
 func TestATPSessionsCascadeWithAccount(t *testing.T) {
 	db := newTestDB(t)
 	seedATPAccount(t, db, "did:plc:alice")

@@ -17,7 +17,6 @@ import (
 
 	"waffle-app/internal/atproto/session"
 	"waffle-app/internal/atproto/spaces"
-	"waffle-app/internal/auth"
 	"waffle-app/internal/clientip"
 	"waffle-app/internal/config"
 	"waffle-app/internal/storage"
@@ -96,7 +95,7 @@ type authFixture struct {
 	db     *storage.DB
 	login  *authLogin
 	creds  *authCreds
-	cookie auth.CookieConfig
+	cookie CookieConfig
 }
 
 func newAuthFixture(t *testing.T) *authFixture {
@@ -119,7 +118,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 		db:     db,
 		login:  &authLogin{did: authAliceDID, handle: authAliceHandle},
 		creds:  &authCreds{},
-		cookie: auth.CookieConfig{Secure: true, MaxAge: 3600},
+		cookie: CookieConfig{Secure: true, MaxAge: 3600},
 	}
 	// The real password login stores the account before a session can reference
 	// it; the fake does just enough to satisfy that foreign key.
@@ -275,15 +274,6 @@ func TestLoginIssuesAnATProtoSessionCookie(t *testing.T) {
 	if want := authNow.Add(3600 * time.Second); !stored.expiresAt.Equal(want) {
 		t.Fatalf("session expiry = %v, want %v", stored.expiresAt, want)
 	}
-
-	// The SQLite backend's session table must stay untouched.
-	var sqliteSessions int
-	if err := f.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sqliteSessions); err != nil {
-		t.Fatalf("count sqlite sessions: %v", err)
-	}
-	if sqliteSessions != 0 {
-		t.Fatalf("sqlite sessions = %d, want 0", sqliteSessions)
-	}
 }
 
 func TestLoginDefaultsToTheConfiguredPDS(t *testing.T) {
@@ -301,7 +291,7 @@ func TestLoginDefaultsToTheConfiguredPDS(t *testing.T) {
 
 func TestLoginUsesDefaultSessionMaxAge(t *testing.T) {
 	f := newAuthFixture(t)
-	f.srv.Cookie = auth.CookieConfig{Secure: true}
+	f.srv.Cookie = CookieConfig{Secure: true}
 
 	rec := httptest.NewRecorder()
 	f.srv.Login(rec, authPOST(`{"identifier":"alice.test","password":"hunter2"}`))
@@ -620,34 +610,6 @@ func TestLogoutWithoutCookieIsIdempotent(t *testing.T) {
 	}
 	if dropped := f.creds.dropped(); len(dropped) != 0 {
 		t.Fatalf("DropSession calls = %v, want none", dropped)
-	}
-}
-
-func TestATProtoCookieIsIsolatedFromSQLiteSessions(t *testing.T) {
-	f := newAuthFixture(t)
-	f.seedAccount(t, authAliceDID, authAliceHandle)
-
-	// A SQLite backend session exists, but its cookie is a different cookie name
-	// and a different token space.
-	if _, err := f.db.Exec(
-		`INSERT INTO sessions (token, username, expires_at) VALUES (?, ?, ?)`,
-		"sqlite-token", "alice", authNow.Add(time.Hour),
-	); err != nil {
-		t.Fatalf("insert sqlite session: %v", err)
-	}
-
-	rec := httptest.NewRecorder()
-	f.srv.Me(rec, withCookie(httptest.NewRequest(http.MethodGet, "/api/me", nil), "waffle_session", "sqlite-token"))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("sqlite cookie authenticated the AT Protocol backend: %d", rec.Code)
-	}
-
-	// An AT Protocol cookie whose value happens to match a SQLite token is still
-	// looked up in atp_sessions, where it does not exist.
-	rec = httptest.NewRecorder()
-	f.srv.Me(rec, withCookie(httptest.NewRequest(http.MethodGet, "/api/me", nil), ATPSessionCookieName, "sqlite-token"))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("AT Protocol cookie resolved from the sqlite sessions table: %d", rec.Code)
 	}
 }
 

@@ -18,7 +18,6 @@ import (
 	"waffle-app/internal/atproto/dpop"
 	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/session"
-	"waffle-app/internal/auth"
 	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
 )
@@ -160,7 +159,7 @@ func newOAuthFixture(t *testing.T) *oauthFixture {
 	}
 	fixture.srv = &Server{
 		DB:         db,
-		Cookie:     auth.CookieConfig{Secure: true, MaxAge: 3600},
+		Cookie:     CookieConfig{Secure: true, MaxAge: 3600},
 		OAuth:      fixture.flow,
 		OAuthStore: fixture.store,
 		Sealer:     sealer,

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
-	"waffle-app/internal/storage"
 )
 
 var ErrQueueFull = errors.New("transcode queue is full")
@@ -18,7 +17,6 @@ type TranscodeJob struct {
 
 // Queue limits concurrent FFmpeg transcoding and buffers excess jobs.
 type Queue struct {
-	db      *storage.DB
 	jobs    chan TranscodeJob
 	workers int
 	wg      sync.WaitGroup
@@ -26,13 +24,12 @@ type Queue struct {
 	started bool
 	mu      sync.Mutex
 
-	// RunJob executes a transcode job. It defaults to the FFmpeg-backed worker
-	// and is exposed so tests can inject a fake worker.
+	// RunJob executes a job. It must be set before Start.
 	RunJob func(TranscodeJob)
 }
 
 // NewQueue creates a transcoding queue with the given worker and buffer sizes.
-func NewQueue(workers, buffer int, db *storage.DB) *Queue {
+func NewQueue(workers, buffer int) *Queue {
 	if workers < 1 {
 		workers = 1
 	}
@@ -40,7 +37,6 @@ func NewQueue(workers, buffer int, db *storage.DB) *Queue {
 		buffer = 0
 	}
 	return &Queue{
-		db:      db,
 		jobs:    make(chan TranscodeJob, buffer),
 		workers: workers,
 		stop:    make(chan struct{}),
@@ -58,7 +54,7 @@ func (q *Queue) Start() {
 
 	worker := q.RunJob
 	if worker == nil {
-		worker = q.runFFmpegJob
+		worker = func(TranscodeJob) {}
 	}
 
 	for i := 0; i < q.workers; i++ {
@@ -104,8 +100,4 @@ func (q *Queue) loop(worker func(TranscodeJob)) {
 			worker(job)
 		}
 	}
-}
-
-func (q *Queue) runFFmpegJob(job TranscodeJob) {
-	transcode(q.db, job.VideoID, job.InputPath, job.OutputPath)
 }

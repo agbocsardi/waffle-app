@@ -4,23 +4,14 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"waffle-app/internal/storage"
 	"waffle-app/internal/videos"
 )
 
-func setupQueueTest(t *testing.T) *storage.DB {
-	t.Helper()
-	db, _, _, _, _, _ := setupTest(t)
-	return db
-}
-
 func TestQueue_ProcessesSubmittedJobs(t *testing.T) {
-	db := setupQueueTest(t)
-
 	var mu sync.Mutex
 	var processed []string
 
-	q := videos.NewQueue(1, 1, db)
+	q := videos.NewQueue(1, 1)
 	q.RunJob = func(job videos.TranscodeJob) {
 		mu.Lock()
 		processed = append(processed, job.VideoID)
@@ -44,10 +35,8 @@ func TestQueue_ProcessesSubmittedJobs(t *testing.T) {
 }
 
 func TestQueue_RejectsWhenFull(t *testing.T) {
-	db := setupQueueTest(t)
-
 	block := make(chan struct{})
-	q := videos.NewQueue(1, 1, db)
+	q := videos.NewQueue(1, 1)
 	q.RunJob = func(job videos.TranscodeJob) {
 		<-block
 	}
@@ -75,13 +64,11 @@ func TestQueue_RejectsWhenFull(t *testing.T) {
 }
 
 func TestQueue_BoundsConcurrency(t *testing.T) {
-	db := setupQueueTest(t)
-
 	block := make(chan struct{})
 	var running sync.WaitGroup
 	running.Add(2)
 
-	q := videos.NewQueue(2, 0, db)
+	q := videos.NewQueue(2, 0)
 	q.RunJob = func(job videos.TranscodeJob) {
 		running.Done()
 		<-block

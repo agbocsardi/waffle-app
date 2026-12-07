@@ -790,7 +790,7 @@ func TestUploadPipelineStopsWhenAuthorLeft(t *testing.T) {
 func TestUploadRejectsNonMembersAndCleansUpWhenQueueIsFull(t *testing.T) {
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
-	env.srv.Queue = videos.NewQueue(1, 0, env.db) // never started: Submit always rejects
+	env.srv.Queue = videos.NewQueue(1, 0) // never started: Submit always rejects
 
 	rec := httptest.NewRecorder()
 	env.srv.uploadVideo(rec, uploadRequest(t, videoTestConvID, "clip.mp4", []byte("clip")), videoTestAlice)
@@ -821,7 +821,7 @@ func TestUploadAcceptsOnTheQueue(t *testing.T) {
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
-	queue := videos.NewQueue(1, 1, env.db)
+	queue := videos.NewQueue(1, 1)
 	submitted := make(chan videos.TranscodeJob, 1)
 	queue.RunJob = func(job videos.TranscodeJob) { submitted <- job }
 	queue.Start()
@@ -2103,7 +2103,7 @@ func TestUploadRejectsNonMemberBeforeReadingFile(t *testing.T) {
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
-	queue := videos.NewQueue(1, 1, env.db)
+	queue := videos.NewQueue(1, 1)
 	queue.RunJob = func(videos.TranscodeJob) {}
 	queue.Start()
 	t.Cleanup(queue.Stop)
@@ -2128,7 +2128,7 @@ func TestUploadFileBeforeConversationIDWorks(t *testing.T) {
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
-	queue := videos.NewQueue(1, 1, env.db)
+	queue := videos.NewQueue(1, 1)
 	submitted := make(chan videos.TranscodeJob, 1)
 	queue.RunJob = func(job videos.TranscodeJob) { submitted <- job }
 	queue.Start()

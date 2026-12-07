@@ -20,7 +20,6 @@ import (
 	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/session"
 	"waffle-app/internal/atproto/spaces"
-	"waffle-app/internal/auth"
 	"waffle-app/internal/blobcache"
 	"waffle-app/internal/clientip"
 	"waffle-app/internal/storage"
@@ -96,16 +95,23 @@ type Viewer struct {
 	SessionKey string
 }
 
+// CookieConfig sets the browser session cookie's Secure flag and lifetime in
+// seconds; a zero MaxAge uses the default session lifetime.
+type CookieConfig struct {
+	Secure bool
+	MaxAge int
+}
+
 // Server holds the AT Protocol backend's dependencies.
 type Server struct {
 	DB     *storage.DB
-	Cookie auth.CookieConfig
+	Cookie CookieConfig
 
 	Accounts AccountSource
 	LoginSvc PasswordLogin
-	Creds  CredentialSource
-	Spaces SpacesAPI
-	Groups GroupsAPI // nil => creator-owned personal spaces
+	Creds    CredentialSource
+	Spaces   SpacesAPI
+	Groups   GroupsAPI // nil => creator-owned personal spaces
 
 	Blobs *blobcache.Cache
 	Queue *videos.Queue

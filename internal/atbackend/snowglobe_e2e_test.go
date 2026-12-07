@@ -28,7 +28,6 @@ import (
 	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/spaces"
 	"waffle-app/internal/atproto/transport"
-	"waffle-app/internal/auth"
 	"waffle-app/internal/blobcache"
 	"waffle-app/internal/config"
 	"waffle-app/internal/storage"
@@ -119,7 +118,6 @@ func buildE2EServer(t *testing.T, d *storage.DB, opts e2eServerOptions) (*httpte
 		t.Fatalf("blobcache.New: %v", err)
 	}
 	cfg := config.Config{
-		Backend:           config.BackendATProto,
 		ATProtoDevLogin:   true,
 		SecretKey:         opts.secretKey,
 		DefaultPDS:        e2ePDSA,
@@ -143,10 +141,10 @@ func buildE2EServer(t *testing.T, d *storage.DB, opts e2eServerOptions) (*httpte
 	if clientID, err := OAuthClientID(oauthCfg); err == nil {
 		wiring.Accounts.SetOAuth(oauthClient, clientID)
 	}
-	q := videos.NewQueue(1, 8, d)
+	q := videos.NewQueue(1, 8)
 	srv := &Server{
 		DB:           d,
-		Cookie:       auth.CookieConfig{Secure: false, MaxAge: 3600},
+		Cookie:       CookieConfig{Secure: false, MaxAge: 3600},
 		Accounts:     wiring.Accounts,
 		LoginSvc:     wiring.Accounts,
 		OAuthStore:   wiring.Accounts,
