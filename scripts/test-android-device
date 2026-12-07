@@ -1,0 +1,17 @@
+#!/bin/sh
+# Bundle the Go core, then run the instrumented tests on whatever device or
+# emulator adb sees. Booting one is scripts/start-android-emulator's job.
+set -e
+dir="$(dirname "$0")"
+export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+adb="${ADB:-$ANDROID_HOME/platform-tools/adb}"
+
+if [ -z "$("$adb" devices | awk 'NR > 1 && $2 == "device"')" ]; then
+  echo "test-android-device: no device or emulator connected" >&2
+  echo "test-android-device: run scripts/start-android-emulator first" >&2
+  exit 1
+fi
+
+"$dir/build-core-mobile"
+cd "$dir/../android"
+./gradlew :app:connectedDebugAndroidTest

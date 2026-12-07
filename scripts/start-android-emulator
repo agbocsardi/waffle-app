@@ -1,0 +1,37 @@
+#!/bin/sh
+# Boot the waffle-api36 AVD headless and wait until Android is up, so
+# scripts/test-android-device has a device to run on.
+set -e
+export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
+avd=waffle-api36
+image="system-images;android-36;google_apis;arm64-v8a"
+adb="${ADB:-$ANDROID_HOME/platform-tools/adb}"
+sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+avdmanager="$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager"
+
+if [ -n "$("$adb" devices | awk 'NR > 1 && $1 ~ /^emulator-/ && $2 == "device"')" ]; then
+  echo "start-android-emulator: an emulator is already running"
+else
+  if ! "$avdmanager" list avd -c | grep -qx "$avd"; then
+    if [ ! -d "$ANDROID_HOME/$image" ]; then
+      yes | "$sdkmanager" "emulator" "$image" >/dev/null
+    fi
+    echo no | "$avdmanager" create avd -n "$avd" -k "$image"
+  fi
+  "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio \
+    -no-snapshot -gpu swiftshader_indirect >/dev/null 2>&1 &
+  "$adb" wait-for-device
+fi
+
+# adb wait-for-device returns once adbd answers, long before the framework
+# finishes booting, so poll sys.boot_completed for the rest.
+tries=0
+while [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != 1 ]; do
+  tries=$((tries + 1))
+  if [ "$tries" -gt 150 ]; then
+    echo "start-android-emulator: $avd did not finish booting" >&2
+    exit 1
+  fi
+  sleep 2
+done
+echo "start-android-emulator: $avd is ready"
