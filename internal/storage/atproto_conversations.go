@@ -22,9 +22,15 @@ type ATPConversationSummary struct {
 	LastSeenAt    *time.Time
 }
 
-// CreateATPConversation inserts a conversation and its owner membership in one
-// transaction, so a conversation never exists without an owner row.
+// CreateATPConversation inserts a personal-space conversation and its owner
+// membership in one transaction.
 func (db *DB) CreateATPConversation(id, spaceURI, ownerDID, ownerHandle, title, inviteCode string) error {
+	return db.CreateATPConversationInGroup(id, spaceURI, "", ownerDID, ownerHandle, title, inviteCode)
+}
+
+// CreateATPConversationInGroup inserts a conversation (optionally owned by an
+// atgrp group DID) and its owner membership in one transaction.
+func (db *DB) CreateATPConversationInGroup(id, spaceURI, groupDID, ownerDID, ownerHandle, title, inviteCode string) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin create atproto conversation: %w", err)
@@ -32,9 +38,9 @@ func (db *DB) CreateATPConversation(id, spaceURI, ownerDID, ownerHandle, title, 
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(
-		`INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
-		 VALUES (?, ?, ?, ?, ?)`,
-		id, spaceURI, ownerDID, title, inviteCode,
+		`INSERT INTO atp_conversations (id, space_uri, group_did, owner_did, title, invite_code)
+		 VALUES (?, ?, ?, ?, ?, ?)`,
+		id, spaceURI, groupDID, ownerDID, title, inviteCode,
 	); err != nil {
 		return fmt.Errorf("create atproto conversation: %w", err)
 	}
@@ -55,10 +61,10 @@ func (db *DB) CreateATPConversation(id, spaceURI, ownerDID, ownerHandle, title, 
 func (db *DB) GetATPConversationByInvite(inviteCode string) (*ATPConversation, error) {
 	conv := &ATPConversation{}
 	err := db.QueryRow(
-		`SELECT id, space_uri, owner_did, title, invite_code, created_at
+		`SELECT id, space_uri, group_did, owner_did, title, invite_code, created_at
 		 FROM atp_conversations WHERE invite_code = ?`,
 		inviteCode,
-	).Scan(&conv.ID, &conv.SpaceURI, &conv.OwnerDID, &conv.Title, &conv.InviteCode, &conv.CreatedAt)
+	).Scan(&conv.ID, &conv.SpaceURI, &conv.GroupDID, &conv.OwnerDID, &conv.Title, &conv.InviteCode, &conv.CreatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows

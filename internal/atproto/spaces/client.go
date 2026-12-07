@@ -692,8 +692,37 @@ func httpsOrigin(raw, label string) (string, error) {
 	return "https://" + u.Host, nil
 }
 
-// spaceOwnerDID extracts the owner DID from at://<did>/space/<type>/<key>.
+// XRPC sends one account-authenticated XRPC call to acct.PDS (using Bearer or
+// DPoP with nonce retry, matching the account's credentials).
+func (c *Client) XRPC(ctx context.Context, acct Account, method, nsid string, query url.Values, body, out any) error {
+	if strings.TrimSpace(nsid) == "" {
+		return errors.New("spaces: xrpc nsid is required")
+	}
+	origin, err := accountOrigin(acct)
+	if err != nil {
+		return err
+	}
+	return c.doAccountJSON(ctx, acct, method, xrpcURL(origin, nsid, query), body, out)
+}
+
+// ErrorFromResponse parses a non-2xx XRPC HTTP response into an *XRPCError.
+func ErrorFromResponse(resp *http.Response) error {
+	return readXRPCError(resp)
+}
+
+// spaceOwnerDID extracts the owner DID from either at://<did>/space/<type>/<key>
+// or at:space/<did>/<type>/<key>.
 func spaceOwnerDID(space string) (string, error) {
+	if strings.HasPrefix(space, "at:space/") {
+		parts := strings.Split(strings.TrimPrefix(space, "at:space/"), "/")
+		if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+			return "", fmt.Errorf("spaces: invalid space URI %q", space)
+		}
+		if !strings.HasPrefix(parts[0], "did:") {
+			return "", fmt.Errorf("spaces: invalid space owner DID %q", parts[0])
+		}
+		return parts[0], nil
+	}
 	if !strings.HasPrefix(space, spaceURIPrefix) {
 		return "", fmt.Errorf("spaces: invalid space URI %q", space)
 	}
@@ -707,8 +736,22 @@ func spaceOwnerDID(space string) (string, error) {
 	return parts[0], nil
 }
 
-// recordPathFromURI recovers collection and record key from a record URI.
+// recordPathFromURI recovers collection and record key from a record URI in
+// either at:// or at:space/ form.
 func recordPathFromURI(uri string) (string, string) {
+	if strings.HasPrefix(uri, "at:space/") {
+		parts := strings.Split(strings.TrimPrefix(uri, "at:space/"), "/")
+		// at:space/<authority>/<type>/<skey>/<repo>/<collection>/<rkey> (6)
+		// or at:space/<authority>/<type>/<skey>/<collection>/<rkey> (5)
+		if len(parts) < 5 {
+			return "", ""
+		}
+		col, rkey := parts[len(parts)-2], parts[len(parts)-1]
+		if col == "" || rkey == "" {
+			return "", ""
+		}
+		return col, rkey
+	}
 	if !strings.HasPrefix(uri, spaceURIPrefix) {
 		return "", ""
 	}

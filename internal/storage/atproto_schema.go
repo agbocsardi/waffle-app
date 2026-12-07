@@ -10,6 +10,7 @@ import (
 type ATPConversation struct {
 	ID         string
 	SpaceURI   string
+	GroupDID   string
 	OwnerDID   string
 	Title      string
 	InviteCode string
@@ -135,6 +136,7 @@ func migrateATProto(db *sql.DB) error {
 		{"atp_accounts", "access_expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"atp_videos", "indexed_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"atp_videos", "duration_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"atp_conversations", "group_did", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := addColumnIfMissing(db, col.table, col.column, col.decl); err != nil {
 			return fmt.Errorf("add %s.%s: %w", col.table, col.column, err)
@@ -167,10 +169,10 @@ func seedIndexWatermark(db *sql.DB) error {
 func (db *DB) GetATPConversation(id string) (*ATPConversation, error) {
 	conv := &ATPConversation{}
 	err := db.QueryRow(
-		`SELECT id, space_uri, owner_did, title, invite_code, created_at
+		`SELECT id, space_uri, group_did, owner_did, title, invite_code, created_at
 		 FROM atp_conversations WHERE id = ?`,
 		id,
-	).Scan(&conv.ID, &conv.SpaceURI, &conv.OwnerDID, &conv.Title, &conv.InviteCode, &conv.CreatedAt)
+	).Scan(&conv.ID, &conv.SpaceURI, &conv.GroupDID, &conv.OwnerDID, &conv.Title, &conv.InviteCode, &conv.CreatedAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows

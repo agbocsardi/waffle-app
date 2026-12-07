@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"waffle-app/internal/atproto/groups"
 	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/session"
 	"waffle-app/internal/atproto/spaces"
@@ -76,6 +77,18 @@ type SpacesAPI interface {
 	GetBlob(ctx context.Context, cred spaces.Credential, repoDID, cid string) (io.ReadCloser, int64, error)
 }
 
+// GroupsAPI is the optional atgrp group-host client used for group-owned Spaces.
+type GroupsAPI interface {
+	DescribeHost(ctx context.Context) (groups.Description, error)
+	CreateGroup(ctx context.Context, user spaces.Account, handle, displayName string) (groups.Group, error)
+	CreateSpace(ctx context.Context, user spaces.Account, groupDID, spaceType string) (string, error)
+	DeleteSpace(ctx context.Context, user spaces.Account, groupDID, space string) error
+	RequestJoin(ctx context.Context, user spaces.Account, groupDID string) error
+	AdmitMember(ctx context.Context, user spaces.Account, groupDID, memberDID string) error
+	EjectMember(ctx context.Context, user spaces.Account, groupDID, memberDID string) error
+	LeaveGroup(ctx context.Context, user spaces.Account, groupDID string) error
+}
+
 // Viewer is one signed-in account as seen by a request.
 type Viewer struct {
 	DID        string
@@ -90,8 +103,9 @@ type Server struct {
 
 	Accounts AccountSource
 	LoginSvc PasswordLogin
-	Creds    CredentialSource
-	Spaces   SpacesAPI
+	Creds  CredentialSource
+	Spaces SpacesAPI
+	Groups GroupsAPI // nil => creator-owned personal spaces
 
 	Blobs *blobcache.Cache
 	Queue *videos.Queue
