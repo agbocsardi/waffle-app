@@ -71,7 +71,15 @@ When resuming, run `go test ./...` and check Rodney screenshots on `390x844` bef
 - [x] **Phase 1 (Core ATProto Spaces packages, stdlib-only):** `internal/atproto/{transport,httpsig,identity,spaces}` + `internal/blobcache` (verified disk cache, singleflight, Range `206` serving) + live Snowglobe cross-PDS test against `uhl`.
 - [x] **Phase 2 (Live server wiring & UI):** `internal/atproto/session` (AES-256-GCM sealed tokens), `internal/atbackend` (separate `waffle_atp_session` cookie, conversations/invites, ffmpeg→PDS upload pipeline, auth-before-cache scoped Range proxy), `web/` ATProto UI + boot config, live Snowglobe E2E (`TestSnowglobeE2E`).
 - [x] **Phase 3 (OAuth 2.0 + DPoP & Published Video Deletion):** `internal/atproto/dpop` (RFC 9449 ES256), `internal/atproto/oauth` (PAR, PKCE S256, anti-mix-up checks, loopback & public client metadata, refresh), `com.atproto.space.deleteRecord` + watermarked chunked upstream pruning, `web/` OAuth login UI + SW `/oauth/` bypass (`v18`), full Gemini 4 Neon audits & fixes.
-- [ ] **Phase 4 (Next):**
+- [ ] **Phase 4 (In progress):**
   - Confidential OAuth client (`private_key_jwt` + JWKS) for longer owner refresh lifetimes.
-  - Real-device iPhone standalone PWA OAuth redirect + cookie test.
+  - Ops hardening (`GET /api/health`, `WAFFLE_TRUSTED_PROXIES`, expired `atp_sessions` purge + index).
+  - Video duration extraction (`ffprobe` -> `VideoRecord.DurationMs` + UI).
+- [ ] **Phase 5:**
   - Optional `atgrp` (`gh.waffle.local.snowglobe.at`) group-host integration for group-owned Spaces independent of a single creator's PDS.
+  - Real-device iPhone standalone PWA OAuth redirect + cookie test & deployment docs.
+- [ ] **Performance & Storage Efficiency Pass (Playback, Uploading & Storage):**
+  - **Watching / playback:** poster thumbnails (generated during transcode, stored alongside video or as small blob) + lazy-load / tap-to-play so feeds don't eagerly fetch every MP4; `preload="metadata"` vs `none`; immutable `Cache-Control` + `ETag`/`304` on CID-addressed video & poster streams; prefetching next/first unwatched video in `blobcache` on conversation open; instant seek via `-movflags +faststart` + tuned GOP/keyframe interval.
+  - **Uploading / transcoding:** faststart + optimal H.264/AAC CRF/preset/maxrate & resolution/FPS cap (e.g. 720p30) for smallest Safari-compatible files with fast encode; hardware/thread tuning where available; skip redundant re-encode when input already meets profile (remux fast path); real upload progress bar (`XMLHttpRequest` upload progress) + optimistic local preview while transcoding/publishing.
+  - **Storage efficiency:** `blobcache` size budget + LRU eviction tuning, cleanup of orphaned upload temp files, bounded SQLite WAL checkpointing, evaluating HEVC (`hvc1`) vs H.264 tradeoffs for iPhone/browser support.
+  - **Network / sync:** conditional/incremental `ListRecords` sync (avoid redundant full rescans when unchanged), debounced/visibility-aware polling, gzip/brotli on JSON API responses.
