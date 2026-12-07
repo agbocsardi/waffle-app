@@ -8,5 +8,6 @@ these. Change a spec before changing behaviour on any platform.
 | [records.md](records.md) | Implemented in `core/waffle` |
 | [conversations.md](conversations.md) | Implemented in `core/waffle` |
 | [oauth.md](oauth.md) | Client rules implemented in `core/atproto/oauth` + `core/atproto/dpop`; native sign-in API implemented in `core/mobile`; metadata hosting and app wiring pending |
+| [lexicon.md](lexicon.md) | Draft `app.waffle.temp.*` schemas in `lexicons/`; design notes and open questions |
 | group-keys.md | To write: group key management |
 | encrypted-media.md | To write: chunked encrypted video format with seeking |

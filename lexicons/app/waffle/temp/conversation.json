@@ -1,0 +1,17 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.conversation",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "space",
+      "key": "tid",
+      "title": "Waffle conversation",
+      "description": "A group or 1:1 where members post weekly video check-ins. The space authority is the owner's account (1:1) or an atgrp group (group).",
+      "collections": [
+        "app.waffle.temp.video",
+        "app.waffle.temp.reaction"
+      ]
+    }
+  }
+}

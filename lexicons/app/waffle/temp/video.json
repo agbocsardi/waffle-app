@@ -1,0 +1,44 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.video",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "description": "One waffle: a short video posted by its author into a conversation space.",
+      "record": {
+        "type": "object",
+        "required": ["media", "createdAt"],
+        "properties": {
+          "media": {
+            "type": "union",
+            "description": "The video, either plain or end-to-end encrypted. Open so new schemes can be added.",
+            "refs": ["app.waffle.temp.defs#plainMedia", "app.waffle.temp.defs#encryptedMedia"]
+          },
+          "durationMs": {
+            "type": "integer",
+            "description": "Clip length in milliseconds. Cosmetic: readers ignore an implausible value rather than rejecting the record.",
+            "minimum": 1,
+            "maximum": 86400000
+          },
+          "aspectRatio": {
+            "type": "ref",
+            "ref": "app.waffle.temp.defs#aspectRatio"
+          },
+          "alt": {
+            "type": "string",
+            "description": "Accessibility description of the video. Inside encrypted media only if the scheme says so; plain here.",
+            "maxGraphemes": 1000,
+            "maxLength": 10000
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Client-declared time the waffle was recorded. Week bucketing is derived from this in the core, not stored."
+          }
+        }
+      }
+    }
+  }
+}

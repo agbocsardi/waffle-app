@@ -1,5 +1,8 @@
 # Waffle records
 
+> Superseded by the draft lexicons in `lexicons/` and [lexicon.md](lexicon.md). This
+> file describes the shape the current core still reads (`app.waffle.video`).
+
 A Waffle conversation is an AT Protocol space of type `app.waffle.conversation`.
 It is either owned by one account (1:1) or by an atgrp group (named group).
 Conversation kinds, roles, titles, permissions, feed and unread rules are fixed

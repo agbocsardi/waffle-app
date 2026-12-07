@@ -1,0 +1,35 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.authBasic",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "permission-set",
+      "title": "Waffle",
+      "detail": "Read and post video check-ins in your Waffle conversations.",
+      "permissions": [
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "app.waffle.temp.conversation",
+          "authority": "*",
+          "collection": [
+            "app.waffle.temp.video",
+            "app.waffle.temp.reaction"
+          ],
+          "action": [
+            "read",
+            "create",
+            "update",
+            "delete"
+          ],
+          "manage": [
+            "create",
+            "update",
+            "delete"
+          ]
+        }
+      ]
+    }
+  }
+}

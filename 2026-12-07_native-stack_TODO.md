@@ -16,6 +16,9 @@
 - [x] Native sign-in end-to-end against Snowglobe in Go (`TestSnowglobeNativeSignIn`: login, DPoP request, refresh rotation, replay = reauth, cross-PDS)
 - [x] Native sign-in tap-through on Snowglobe: Android (Alice, Bob) + iOS (Alice), restart persistence, sign-out (`docs/dev-snowglobe.md`)
 - [ ] Real-account sign-in on a physical phone (user)
+- [x] Draft lexicons under `app.waffle.temp.*` (`lexicons/`, `spec/lexicon.md`), lint-clean
+- [ ] Lexicon open questions Q1–Q8 (`spec/lexicon.md` §5): group keys, plaintext metadata, device keys, kind, sizes
+- [ ] Port `core/waffle` to the `temp` video shape (media union) and switch apps to the permission-set scope
 - [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
@@ -87,3 +90,9 @@ emulator (Alice, Bob) and iOS simulator (Alice), incl. restart persistence and
 sign-out. Review fixes: iOS re-reports DNS on network change (NWPathMonitor),
 res_9_ndestroy, doc wording. Mac Wi-Fi auto-proxy was enabled for the iOS run
 and turned off again (a disabled PAC URL string remains).
+
+Lexicon research + draft: `lexicons/app/waffle/temp/` (conversation space,
+video with plain|encrypted media union, reaction sketch, defs, permission set),
+lint-clean with `goat lex lint` (it caught blob perms in a permission set).
+`spec/lexicon.md` records decisions (temp namespace, E2EE from day one, waffle =
+video), the rules, Germ DM options for replies, and open questions Q1–Q8.
