@@ -584,6 +584,7 @@ func TestListVideosShowsPendingJobsAndPrefersPublishedRecords(t *testing.T) {
 }
 
 func TestUploadPipelineOrderingAndCleanup(t *testing.T) {
+	stubProbeDuration(t, func(string) int64 { return 0 })
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
@@ -660,6 +661,7 @@ func TestUploadPipelineOrderingAndCleanup(t *testing.T) {
 }
 
 func TestUploadPipelineRefreshesTokenAndReopensFiles(t *testing.T) {
+	stubProbeDuration(t, func(string) int64 { return 0 })
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
@@ -704,6 +706,7 @@ func TestUploadPipelineRefreshesTokenAndReopensFiles(t *testing.T) {
 }
 
 func TestUploadPipelineFailsWhenTranscodeFails(t *testing.T) {
+	stubProbeDuration(t, func(string) int64 { return 0 })
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
@@ -742,6 +745,7 @@ func TestUploadPipelineFailsWhenTranscodeFails(t *testing.T) {
 }
 
 func TestUploadPipelineStopsWhenAuthorLeft(t *testing.T) {
+	stubProbeDuration(t, func(string) int64 { return 0 })
 	env := newVideoEnv(t)
 	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
 
@@ -1113,6 +1117,7 @@ type fakeVideoSpaces struct {
 	fetches    int
 	calls      []string
 	created    []string
+	payloads   []json.RawMessage
 	deleted    []string
 	uploads    []uploadedBlob
 	hookUpload func()
@@ -1237,6 +1242,13 @@ func (f *fakeVideoSpaces) createdRKey() string {
 	return f.created[len(f.created)-1]
 }
 
+// createdRecords returns the marshalled payload of every CreateRecord call.
+func (f *fakeVideoSpaces) createdRecords() []json.RawMessage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]json.RawMessage(nil), f.payloads...)
+}
+
 func (f *fakeVideoSpaces) uploadedBodies(mimeType string) [][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1297,9 +1309,15 @@ func (f *fakeVideoSpaces) UploadBlob(ctx context.Context, author spaces.Account,
 }
 
 func (f *fakeVideoSpaces) CreateRecord(ctx context.Context, author spaces.Account, space, collection, rkey string, record any) (spaces.RecordRef, error) {
+	payload, err := json.Marshal(record)
+	if err != nil {
+		return spaces.RecordRef{}, err
+	}
+
 	f.mu.Lock()
 	f.calls = append(f.calls, "create-record")
 	f.created = append(f.created, rkey)
+	f.payloads = append(f.payloads, payload)
 	f.mu.Unlock()
 
 	return spaces.RecordRef{
@@ -1760,5 +1778,235 @@ func TestRefreshPruneKeepsConcurrentFinalize(t *testing.T) {
 	}
 	if _, err := env.db.GetATPUploadJob(job.ID); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("finalize left the upload job behind: %v", err)
+	}
+}
+
+func TestParseFFprobeDuration(t *testing.T) {
+	cases := []struct {
+		name string
+		out  string
+		want int64
+	}{
+		{"fractional seconds", "42.317\n", 42317},
+		{"not available", "N/A", 0},
+		{"empty", "", 0},
+		{"negative", "-1", 0},
+		{"infinity", "inf", 0},
+		{"not a number", "nan", 0},
+		{"signed infinity", "+Inf", 0},
+		{"over the cap", "86401", 0},
+		{"sub-millisecond", "0.0004", 0},
+		{"zero", "0", 0},
+		{"whitespace", "  12.5  \n", 12500},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := parseFFprobeDuration([]byte(tc.out)); got != tc.want {
+				t.Fatalf("parseFFprobeDuration(%q) = %d, want %d", tc.out, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestVideoRecordUnmarshalMalformedDuration(t *testing.T) {
+	cases := map[string]string{
+		"string":       `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":"abc"}`,
+		"float":        `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":12.5}`,
+		"negative":     `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":-5}`,
+		"huge":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":999999999999}`,
+		"object":       `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":{}}`,
+		"array":        `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":[]}`,
+		"scientific":   `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":1e5}`,
+		"int64_overflow": `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":99999999999999999999}`,
+		"null":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","video":{"size":1},"durationMs":null}`,
+	}
+
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			value := VideoRecord{}
+			if err := json.Unmarshal([]byte(raw), &value); err != nil {
+				t.Fatalf("unmarshal %s: %v", name, err)
+			}
+			if value.DurationMs != 0 {
+				t.Fatalf("DurationMs = %d, want 0", value.DurationMs)
+			}
+			if value.Type != CollectionVideo || value.Video.Size != 1 {
+				t.Fatalf("record fields lost: %+v", value)
+			}
+		})
+	}
+
+	// A well-formed duration survives decoding.
+	value := VideoRecord{}
+	if err := json.Unmarshal([]byte(`{"durationMs":42000,"video":{"size":1}}`), &value); err != nil {
+		t.Fatalf("unmarshal valid duration: %v", err)
+	}
+	if value.DurationMs != 42000 {
+		t.Fatalf("DurationMs = %d, want 42000", value.DurationMs)
+	}
+}
+
+// stubProbeDuration swaps the package-level duration probe for one test.
+func stubProbeDuration(t *testing.T, fn func(string) int64) {
+	t.Helper()
+	previous := ProbeDurationFn
+	ProbeDurationFn = fn
+	t.Cleanup(func() { ProbeDurationFn = previous })
+}
+
+func TestRunUploadJobDuration(t *testing.T) {
+	cases := []struct {
+		name       string
+		durationMs int64
+		wantJSON   bool
+	}{
+		{"probed duration", 42000, true},
+		{"no duration", 0, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newVideoEnv(t)
+			env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+			jobID := "3job"
+			if err := env.db.CreateATPUploadJob(storage.ATPUploadJob{
+				ID: jobID, ConversationID: videoTestConvID, AuthorDID: "did:plc:alice", Status: "pending",
+			}); err != nil {
+				t.Fatalf("create job: %v", err)
+			}
+
+			inputPath, outputPath, posterPath := env.writeJobFiles(t, jobID)
+			restoreTranscode(t, func(in, out, poster string) error {
+				if err := os.WriteFile(outputPath, []byte("transcoded video"), 0o600); err != nil {
+					return err
+				}
+				return os.WriteFile(posterPath, []byte("poster frame"), 0o600)
+			})
+
+			var probedPath string
+			stubProbeDuration(t, func(path string) int64 {
+				probedPath = path
+				return tc.durationMs
+			})
+
+			if err := env.srv.RunUploadJob(jobID, inputPath, outputPath, posterPath); err != nil {
+				t.Fatalf("RunUploadJob: %v", err)
+			}
+			if probedPath != outputPath {
+				t.Fatalf("probed path = %q, want %q", probedPath, outputPath)
+			}
+
+			payloads := env.spaces.createdRecords()
+			if len(payloads) != 1 {
+				t.Fatalf("created records = %d, want 1", len(payloads))
+			}
+			if tc.wantJSON {
+				var payload struct {
+					DurationMs *int64 `json:"durationMs"`
+				}
+				if err := json.Unmarshal(payloads[0], &payload); err != nil {
+					t.Fatalf("decode record payload: %v", err)
+				}
+				if payload.DurationMs == nil || *payload.DurationMs != tc.durationMs {
+					t.Fatalf("record payload durationMs = %v, want %d (%s)", payload.DurationMs, tc.durationMs, payloads[0])
+				}
+			} else if strings.Contains(string(payloads[0]), "durationMs") {
+				t.Fatalf("record payload kept durationMs: %s", payloads[0])
+			}
+
+			published, err := env.db.GetATPVideo(videoID(videoTestSpaceURI, "did:plc:alice", jobID))
+			if err != nil {
+				t.Fatalf("load published video: %v", err)
+			}
+			if published.DurationMs != tc.durationMs {
+				t.Fatalf("indexed DurationMs = %d, want %d", published.DurationMs, tc.durationMs)
+			}
+		})
+	}
+}
+
+func TestIndexVideoRecordDuration(t *testing.T) {
+	cases := []struct {
+		name  string
+		field string
+		want  int64
+	}{
+		{"valid", `,"durationMs":5000`, 5000},
+		{"negative", `,"durationMs":-5`, 0},
+		{"over the cap", `,"durationMs":86400001`, 0},
+		{"malformed", `,"durationMs":"abc"`, 0},
+		{"zero", `,"durationMs":0`, 0},
+		{"missing", ``, 0},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newVideoEnv(t)
+			env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+			conv, err := env.db.GetATPConversation(videoTestConvID)
+			if err != nil {
+				t.Fatalf("load conversation: %v", err)
+			}
+			member := storage.ATPMember{ConversationID: videoTestConvID, DID: "did:plc:alice", Handle: "alice.test"}
+
+			content := []byte("alice bytes")
+			cid := cidFor(t, content)
+			raw := `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z",` +
+				`"video":{"$type":"blob","ref":{"$link":"` + cid + `"},"mimeType":"video/mp4","size":` +
+				strconv.Itoa(len(content)) + `}` + tc.field + `}`
+
+			env.srv.indexVideoRecord(conv, member, spaces.Record{
+				Collection: CollectionVideo,
+				RKey:       "3a",
+				CID:        "bafyrecord-3a",
+				Value:      json.RawMessage(raw),
+			})
+
+			indexed, err := env.db.GetATPVideo(videoID(videoTestSpaceURI, "did:plc:alice", "3a"))
+			if err != nil {
+				t.Fatalf("load indexed video: %v", err)
+			}
+			if indexed.DurationMs != tc.want {
+				t.Fatalf("indexed DurationMs = %d, want %d", indexed.DurationMs, tc.want)
+			}
+		})
+	}
+}
+
+func TestListVideosIncludesDurationMs(t *testing.T) {
+	env := newVideoEnv(t)
+	env.seedConversation(t, videoTestConvID, videoTestSpaceURI, "did:plc:alice")
+
+	content := []byte("alice bytes")
+	cid := cidFor(t, content)
+	env.spaces.setPages("did:plc:alice", listPage{records: []spaces.Record{{
+		Collection: CollectionVideo,
+		RKey:       "3a",
+		CID:        "bafyrecord-3a",
+		Value: json.RawMessage(`{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z",` +
+			`"video":{"$type":"blob","ref":{"$link":"` + cid + `"},"mimeType":"video/mp4","size":` +
+			strconv.Itoa(len(content)) + `},"durationMs":42000}`),
+	}}})
+
+	rec := env.listFeed(t, videoTestAlice)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list videos = %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	var items []struct {
+		Status     string `json:"status"`
+		DurationMs int64  `json:"duration_ms"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &items); err != nil {
+		t.Fatalf("decode feed: %v", err)
+	}
+	if len(items) != 1 || items[0].Status != "ready" {
+		t.Fatalf("feed = %+v, want one ready video", items)
+	}
+	if items[0].DurationMs != 42000 {
+		t.Fatalf("feed duration_ms = %d, want 42000", items[0].DurationMs)
 	}
 }

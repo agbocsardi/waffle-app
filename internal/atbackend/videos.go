@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +38,11 @@ const (
 	posterTimeout = 2 * time.Minute
 	// posterSeek is how far into the clip the poster frame is taken.
 	posterSeek = "00:00:01"
+	// maxDurationMs is the longest clip duration this backend accepts, in
+	// milliseconds. Anything longer is treated as unknown.
+	maxDurationMs = 24 * 60 * 60 * 1000
+	// probeTimeout bounds one FFprobe duration probe.
+	probeTimeout = 10 * time.Second
 )
 
 // VideoRecord is the app.waffle.video record stored in a space.
@@ -44,6 +51,95 @@ type VideoRecord struct {
 	CreatedAt string          `json:"createdAt"`
 	Video     spaces.BlobRef  `json:"video"`
 	Poster    *spaces.BlobRef `json:"poster,omitempty"`
+	// DurationMs is the clip's duration in milliseconds. It is optional and
+	// purely cosmetic, so a malformed value never fails the whole record.
+	DurationMs int64 `json:"durationMs,omitempty"`
+}
+
+// UnmarshalJSON decodes a video record while forgiving a malformed optional
+// duration. Records come from untrusted repositories: a broken duration in an
+// otherwise valid record must not make its video unplayable, so anything that is
+// not a plausible integer duration is stored as 0.
+func (v *VideoRecord) UnmarshalJSON(data []byte) error {
+	type plain VideoRecord
+	aux := struct {
+		*plain
+		DurationMs json.RawMessage `json:"durationMs"`
+	}{plain: (*plain)(v)}
+
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	v.DurationMs = decodeDurationMs(aux.DurationMs)
+	return nil
+}
+
+// decodeDurationMs turns a raw untrusted duration into a usable value or 0.
+func decodeDurationMs(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var ms int64
+	if err := json.Unmarshal(raw, &ms); err != nil {
+		return 0
+	}
+	return clampDurationMs(ms)
+}
+
+// clampDurationMs keeps only a plausible duration, dropping everything outside
+// (0, maxDurationMs].
+func clampDurationMs(ms int64) int64 {
+	if ms <= 0 || ms > maxDurationMs {
+		return 0
+	}
+	return ms
+}
+
+// ProbeDurationFn measures the published clip's duration in milliseconds. It is
+// a variable so tests can replace the FFprobe-backed default.
+var ProbeDurationFn func(path string) int64 = ffprobeDurationMs
+
+// ffprobeDurationMs reads a clip's duration in milliseconds. A failure only
+// costs the feed its duration label, so it never fails an upload job.
+func ffprobeDurationMs(path string) int64 {
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "ffprobe", atpProbeArgs(path)...)
+	out, err := cmd.Output()
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			slog.Debug("atproto upload: ffprobe is not installed", "error", err)
+		} else {
+			slog.Warn("atproto upload: duration probe failed", "error", err)
+		}
+		return 0
+	}
+	return parseFFprobeDuration(out)
+}
+
+// parseFFprobeDuration parses ffprobe's seconds output into milliseconds,
+// rejecting anything that is not a plausible duration.
+func parseFFprobeDuration(out []byte) int64 {
+	sec, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil || math.IsNaN(sec) || math.IsInf(sec, 0) || sec <= 0 {
+		return 0
+	}
+	ms := math.Round(sec * 1000)
+	if ms > maxDurationMs {
+		return 0
+	}
+	return int64(ms)
+}
+
+// atpProbeArgs builds the single-number duration read invocation.
+func atpProbeArgs(path string) []string {
+	return []string{
+		"-v", "error",
+		"-show_entries", "format=duration",
+		"-of", "default=noprint_wrappers=1:nokey=1",
+		path,
+	}
 }
 
 // errAuthorRemoved aborts publishing when the author left the conversation while
@@ -72,6 +168,7 @@ type videoFeedItem struct {
 	PosterURL      string `json:"poster_url,omitempty"`
 	HasPoster      bool   `json:"has_poster"`
 	SizeBytes      int64  `json:"size_bytes"`
+	DurationMs     int64  `json:"duration_ms"`
 }
 
 // UploadVideo accepts a video upload and queues it for publishing.
@@ -286,6 +383,7 @@ func (s *Server) indexVideoRecord(conv *storage.ATPConversation, member storage.
 		RecordCID:      record.CID,
 		VideoCID:       value.Video.Ref.Link,
 		VideoSize:      value.Video.Size,
+		DurationMs:     clampDurationMs(value.DurationMs),
 		CreatedAt:      createdAt,
 	}
 	if value.Poster != nil && s.blobWithinLimit(*value.Poster) {
@@ -334,6 +432,7 @@ func (s *Server) feedItems(convID string) ([]videoFeedItem, error) {
 			UploadedAt:     created,
 			HasPoster:      video.PosterCID != "",
 			SizeBytes:      video.VideoSize,
+			DurationMs:     video.DurationMs,
 		}
 		item.StreamURL = "/api/videos/" + video.ID + "/stream"
 		if item.HasPoster {
@@ -707,6 +806,13 @@ func (s *Server) RunUploadJob(jobID, inputPath, outputPath, posterPath string) e
 		return fmt.Errorf("atproto upload %s: transcode: %w", jobID, err)
 	}
 
+	// The duration is cosmetic: a failed probe never fails the job.
+	probe := ProbeDurationFn
+	if probe == nil {
+		probe = ffprobeDurationMs
+	}
+	durationMs := clampDurationMs(probe(outputPath))
+
 	conv, err := s.DB.GetATPConversation(job.ConversationID)
 	if err != nil {
 		s.failJob(jobID)
@@ -720,7 +826,7 @@ func (s *Server) RunUploadJob(jobID, inputPath, outputPath, posterPath string) e
 
 	pubCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
-	published, err := s.publishUpload(pubCtx, job, conv, outputPath, posterPath)
+	published, err := s.publishUpload(pubCtx, job, conv, outputPath, posterPath, durationMs)
 	if err != nil {
 		s.failJob(jobID)
 		return fmt.Errorf("atproto upload %s: publish: %w", jobID, err)
@@ -735,7 +841,7 @@ func (s *Server) RunUploadJob(jobID, inputPath, outputPath, posterPath string) e
 
 // publishUpload uploads the blobs and creates the video record, retrying once
 // with refreshed credentials if the PDS rejects the access token.
-func (s *Server) publishUpload(ctx context.Context, job *storage.ATPUploadJob, conv *storage.ATPConversation, outputPath, posterPath string) (storage.ATPVideo, error) {
+func (s *Server) publishUpload(ctx context.Context, job *storage.ATPUploadJob, conv *storage.ATPConversation, outputPath, posterPath string, durationMs int64) (storage.ATPVideo, error) {
 	var (
 		videoRef  spaces.BlobRef
 		posterRef *spaces.BlobRef
@@ -781,10 +887,11 @@ func (s *Server) publishUpload(ctx context.Context, job *storage.ATPUploadJob, c
 		}
 
 		record := VideoRecord{
-			Type:      CollectionVideo,
-			CreatedAt: createdAt.Format(time.RFC3339Nano),
-			Video:     videoRef,
-			Poster:    posterRef,
+			Type:       CollectionVideo,
+			CreatedAt:  createdAt.Format(time.RFC3339Nano),
+			Video:      videoRef,
+			Poster:     posterRef,
+			DurationMs: durationMs,
 		}
 		created, err := s.Spaces.CreateRecord(ctx, acct, conv.SpaceURI, CollectionVideo, job.ID, record)
 		if err != nil {
@@ -805,6 +912,7 @@ func (s *Server) publishUpload(ctx context.Context, job *storage.ATPUploadJob, c
 		RecordCID:      recordRef.CID,
 		VideoCID:       videoRef.Ref.Link,
 		VideoSize:      videoRef.Size,
+		DurationMs:     durationMs,
 		CreatedAt:      createdAt,
 	}
 	if posterRef != nil {

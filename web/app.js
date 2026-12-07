@@ -857,6 +857,21 @@ function timeAgo(date) {
     return 'just now';
 }
 
+// formatDuration renders a clip length as m:ss, or h:mm:ss past an hour.
+function formatDuration(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) {
+        return '';
+    }
+    const seconds = Math.max(Math.round(ms / 1000), 1);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const rest = String(seconds % 60).padStart(2, '0');
+    if (hours > 0) {
+        return `${hours}:${String(minutes).padStart(2, '0')}:${rest}`;
+    }
+    return `${minutes}:${rest}`;
+}
+
 function showHome() {
     clearVideoPollTimer();
     selectedConversation = null;
@@ -1291,6 +1306,13 @@ async function loadVideos(conversationId) {
             const uploaderLabel = video.uploader || video.uploader_id || 'Unknown';
             labelText.textContent = `${uploaderLabel} · ${when}`;
             meta.appendChild(labelText);
+            const formattedDuration = formatDuration(video.duration_ms);
+            if (formattedDuration) {
+                const duration = document.createElement('span');
+                duration.className = 'duration-pill';
+                duration.textContent = formattedDuration;
+                meta.appendChild(duration);
+            }
             header.appendChild(meta);
 
             // A published AT Protocol video is a record in the author's own space,

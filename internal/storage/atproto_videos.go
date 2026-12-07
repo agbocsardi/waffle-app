@@ -50,9 +50,12 @@ type ATPVideo struct {
 	RecordCID    string
 	VideoCID     string
 	VideoSize    int64
-	PosterCID    string
-	PosterSize   int64
-	CreatedAt    time.Time
+	// DurationMs is the published clip's duration in milliseconds, or 0 when
+	// it was never measured.
+	DurationMs int64
+	PosterCID  string
+	PosterSize int64
+	CreatedAt  time.Time
 }
 
 // ATPUploadJob tracks one upload from acceptance to publication. Its ID is also
@@ -73,19 +76,20 @@ func (db *DB) UpsertATPVideo(v ATPVideo) error {
 	_, err := db.Exec(`
 		INSERT INTO atp_videos (
 			id, conversation_id, author_did, rkey, record_cid,
-			video_cid, video_size, poster_cid, poster_size, created_at, indexed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			video_cid, video_size, duration_ms, poster_cid, poster_size, created_at, indexed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (conversation_id, author_did, rkey) DO UPDATE SET
 			record_cid  = excluded.record_cid,
 			video_cid   = excluded.video_cid,
 			video_size  = excluded.video_size,
+			duration_ms = excluded.duration_ms,
 			poster_cid  = excluded.poster_cid,
 			poster_size = excluded.poster_size,
 			created_at  = excluded.created_at,
 			indexed_at  = excluded.indexed_at
 	`,
 		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
-		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
+		v.VideoCID, v.VideoSize, v.DurationMs, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
 		nextIndexWatermark(),
 	)
 	if err != nil {
@@ -107,19 +111,20 @@ func (db *DB) FinalizeATPUpload(v ATPVideo, jobID string) error {
 	if _, err := tx.Exec(`
 		INSERT INTO atp_videos (
 			id, conversation_id, author_did, rkey, record_cid,
-			video_cid, video_size, poster_cid, poster_size, created_at, indexed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			video_cid, video_size, duration_ms, poster_cid, poster_size, created_at, indexed_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (conversation_id, author_did, rkey) DO UPDATE SET
 			record_cid  = excluded.record_cid,
 			video_cid   = excluded.video_cid,
 			video_size  = excluded.video_size,
+			duration_ms = excluded.duration_ms,
 			poster_cid  = excluded.poster_cid,
 			poster_size = excluded.poster_size,
 			created_at  = excluded.created_at,
 			indexed_at  = excluded.indexed_at
 	`,
 		v.ID, v.ConversationID, v.AuthorDID, v.RKey, v.RecordCID,
-		v.VideoCID, v.VideoSize, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
+		v.VideoCID, v.VideoSize, v.DurationMs, nullableString(v.PosterCID), nullableInt64(v.PosterSize), atpTimestamp(v.CreatedAt),
 		nextIndexWatermark(),
 	); err != nil {
 		return fmt.Errorf("finalize atproto upload: %w", err)
@@ -141,7 +146,7 @@ func (db *DB) FinalizeATPUpload(v ATPVideo, jobID string) error {
 func (db *DB) GetATPVideo(id string) (*ATPVideo, error) {
 	row := db.QueryRow(`
 		SELECT v.id, v.conversation_id, v.author_did, COALESCE(m.handle, ''), v.rkey,
-		       v.record_cid, v.video_cid, v.video_size, v.poster_cid, v.poster_size, v.created_at
+		       v.record_cid, v.video_cid, v.video_size, v.duration_ms, v.poster_cid, v.poster_size, v.created_at
 		FROM atp_videos v
 		LEFT JOIN atp_members m
 			ON m.conversation_id = v.conversation_id AND m.did = v.author_did
@@ -164,7 +169,7 @@ func scanATPVideo(scan func(...any) error, v *ATPVideo) error {
 	var posterSize sql.NullInt64
 	if err := scan(
 		&v.ID, &v.ConversationID, &v.AuthorDID, &v.AuthorHandle, &v.RKey,
-		&v.RecordCID, &v.VideoCID, &v.VideoSize, &posterCID, &posterSize, &v.CreatedAt,
+		&v.RecordCID, &v.VideoCID, &v.VideoSize, &v.DurationMs, &posterCID, &posterSize, &v.CreatedAt,
 	); err != nil {
 		return err
 	}
@@ -258,7 +263,7 @@ func (db *DB) PruneATPVideos(conversationID, authorDID string, keepRKeys []strin
 func (db *DB) ListATPVideos(conversationID string) ([]ATPVideo, error) {
 	rows, err := db.Query(`
 		SELECT v.id, v.conversation_id, v.author_did, m.handle, v.rkey,
-		       v.record_cid, v.video_cid, v.video_size, v.poster_cid, v.poster_size, v.created_at
+		       v.record_cid, v.video_cid, v.video_size, v.duration_ms, v.poster_cid, v.poster_size, v.created_at
 		FROM atp_videos v
 		JOIN atp_members m
 			ON m.conversation_id = v.conversation_id AND m.did = v.author_did

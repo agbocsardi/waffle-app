@@ -618,3 +618,155 @@ func TestVideoIndexWatermarkSurvivesReopen(t *testing.T) {
 		t.Fatalf("watermark after reopen = %d, want > stored %d", watermark, stored)
 	}
 }
+
+func TestATPVideoDurationRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	convID := seedATPConversation(t, db, "did:plc:alice", "did:plc:bob")
+
+	video := storage.ATPVideo{
+		ID:             "video-alice",
+		ConversationID: convID,
+		AuthorDID:      "did:plc:alice",
+		RKey:           "3abc",
+		RecordCID:      "bafyrecord1",
+		VideoCID:       "bafyvideo1",
+		VideoSize:      1024,
+		DurationMs:     5000,
+		CreatedAt:      time.Now().UTC().Truncate(time.Second),
+	}
+	if err := db.UpsertATPVideo(video); err != nil {
+		t.Fatalf("UpsertATPVideo: %v", err)
+	}
+
+	got, err := db.GetATPVideo(video.ID)
+	if err != nil {
+		t.Fatalf("GetATPVideo: %v", err)
+	}
+	if got.DurationMs != 5000 {
+		t.Fatalf("Get DurationMs = %d, want 5000", got.DurationMs)
+	}
+
+	listed, err := db.ListATPVideos(convID)
+	if err != nil {
+		t.Fatalf("ListATPVideos: %v", err)
+	}
+	if len(listed) != 1 || listed[0].DurationMs != 5000 {
+		t.Fatalf("ListATPVideos durations = %+v, want 5000", listed)
+	}
+
+	// A conflict on the same record key must replace the duration along with the
+	// blob refs, so a re-published video never keeps an older duration.
+	republished := video
+	republished.VideoCID = "bafyvideo1b"
+	republished.VideoSize = 2048
+	republished.DurationMs = 7000
+	if err := db.UpsertATPVideo(republished); err != nil {
+		t.Fatalf("UpsertATPVideo (conflict): %v", err)
+	}
+	got, err = db.GetATPVideo(video.ID)
+	if err != nil {
+		t.Fatalf("GetATPVideo after conflict: %v", err)
+	}
+	if got.VideoCID != "bafyvideo1b" || got.DurationMs != 7000 {
+		t.Fatalf("conflict kept stale row: %+v", got)
+	}
+
+	// Finalize overwrites the same way and clears the job.
+	job := storage.ATPUploadJob{
+		ID: "3job", ConversationID: convID, AuthorDID: "did:plc:alice",
+		Status: "publishing", SizeBytes: 2048,
+	}
+	if err := db.CreateATPUploadJob(job); err != nil {
+		t.Fatalf("CreateATPUploadJob: %v", err)
+	}
+	finalized := storage.ATPVideo{
+		ID:             "video-job",
+		ConversationID: convID,
+		AuthorDID:      "did:plc:alice",
+		RKey:           job.ID,
+		RecordCID:      "bafyrecord-job",
+		VideoCID:       "bafyvideo-job",
+		VideoSize:      4096,
+		DurationMs:     42000,
+		CreatedAt:      time.Now().UTC().Truncate(time.Second),
+	}
+	if err := db.FinalizeATPUpload(finalized, job.ID); err != nil {
+		t.Fatalf("FinalizeATPUpload: %v", err)
+	}
+	got, err = db.GetATPVideo(finalized.ID)
+	if err != nil {
+		t.Fatalf("GetATPVideo after finalize: %v", err)
+	}
+	if got.DurationMs != 42000 {
+		t.Fatalf("finalize DurationMs = %d, want 42000", got.DurationMs)
+	}
+
+	finalized.VideoCID = "bafyvideo-job-b"
+	finalized.DurationMs = 1234
+	if err := db.FinalizeATPUpload(finalized, job.ID); err != nil {
+		t.Fatalf("FinalizeATPUpload (conflict): %v", err)
+	}
+	got, err = db.GetATPVideo(finalized.ID)
+	if err != nil {
+		t.Fatalf("GetATPVideo after conflicting finalize: %v", err)
+	}
+	if got.VideoCID != "bafyvideo-job-b" || got.DurationMs != 1234 {
+		t.Fatalf("conflicting finalize kept stale row: %+v", got)
+	}
+}
+
+func TestATPVideoDurationMigrationDefaultsToZero(t *testing.T) {
+	f, err := os.CreateTemp("", "waffle_legacy_videos_*.db")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	path := f.Name()
+	f.Close()
+	t.Cleanup(func() { os.Remove(path) })
+
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	if _, err := legacy.Exec(`
+		CREATE TABLE atp_videos (
+			id              TEXT PRIMARY KEY,
+			conversation_id TEXT NOT NULL,
+			author_did      TEXT NOT NULL,
+			rkey            TEXT NOT NULL,
+			record_cid      TEXT NOT NULL,
+			video_cid       TEXT NOT NULL,
+			video_size      INTEGER NOT NULL,
+			poster_cid      TEXT,
+			poster_size     INTEGER,
+			created_at      DATETIME NOT NULL,
+			UNIQUE (conversation_id, author_did, rkey)
+		);
+		INSERT INTO atp_videos (
+			id, conversation_id, author_did, rkey, record_cid, video_cid, video_size, created_at
+		) VALUES ('video-old', 'conv-old', 'did:plc:alice', '3old', 'rec-old', 'cid-old', 16, '2026-01-01 00:00:00');
+	`); err != nil {
+		legacy.Close()
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	db, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("open migrated db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	got, err := db.GetATPVideo("video-old")
+	if err != nil {
+		t.Fatalf("GetATPVideo on migrated db: %v", err)
+	}
+	if got.DurationMs != 0 {
+		t.Fatalf("migrated DurationMs = %d, want 0", got.DurationMs)
+	}
+	if got.VideoCID != "cid-old" {
+		t.Fatalf("migration touched the existing row: %+v", got)
+	}
+}
