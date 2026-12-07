@@ -47,10 +47,11 @@ with `Content-Type: application/json` and must not redirect. Nothing on that
 host is dynamic, and no authorization server ever calls back into it with
 session state.
 
-`client_id` rules [OAuth §Clients]:
+`client_id` rules [OAuth §Clients; the extra exclusions follow
+draft-ietf-oauth-client-id-metadata-document and are Waffle's own tightening]:
 
-- absolute `https://` URL, no port number, no credentials, no query, no
-  fragment;
+- absolute `https://` URL, no port number [OAuth §Clients]; no credentials, no
+  query, no fragment;
 - the path may be anything, but the URL must be the document's own location;
 - the document's `client_id` field must repeat the URL byte for byte.
 
@@ -134,8 +135,7 @@ Platform mechanics:
 - iOS: `ASWebAuthenticationSession` with `callbackURLScheme`, one session per
   sign-in attempt, `prefersEphemeralWebBrowserSession` left off so the PDS
   login session can be reused. The app must use the system browser, not a
-  `WKWebView` [RFC 8252 §8.12, required by OAuth §Introduction: BCP for
-  browser-based apps].
+  `WKWebView` [RFC 8252 §8.12, which applies via OAuth 2.1 / BCP 212].
 - Android: Custom Tabs via `androidx.browser`, an `intent-filter` on the
   callback scheme (or an `autoVerify` app link for form 2), launched with
   `FLAG_ACTIVITY_NEW_TASK` and no embedded `WebView` [OAuth §Introduction, RFC
