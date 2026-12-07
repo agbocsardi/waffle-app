@@ -3,7 +3,7 @@
 - [x] Restructure repo: Go core in `core/`, SwiftUI app in `ios/`, Compose app in `android/`, `spec/`, `scripts/`
 - [x] Remove the Go web server and PWA (tagged `web-prototype`)
 - [x] gomobile spike (Android): `core/mobile` facade, `scripts/build-core-mobile`, `.aar` called from the Compose app
-- [ ] gomobile spike (iOS): build `.xcframework` and call it from SwiftUI (needs Xcode)
+- [x] gomobile (iOS): static `WaffleCore.xcframework` linked into the SwiftUI app
 - [x] Run the Android app on an emulator and confirm the core loads (instrumented smoke test)
 - [x] DPoP `Signer` seam in `core/atproto/dpop` + `StartWithSigner`/`RefreshWithSigner`
 - [x] gomobile sign-in API in `core/mobile` with a natively implemented `DPoPSigner`
@@ -15,7 +15,7 @@
 - [ ] Android/iOS apps call `SetDNSServers` with the device DNS before StartLogin and on network change
 - [x] Native sign-in end-to-end against Snowglobe in Go (`TestSnowglobeNativeSignIn`: login, DPoP request, refresh rotation, replay = reauth, cross-PDS)
 - [ ] Native sign-in tap-through on Snowglobe: emulator + simulator via `SetDevNetwork` + proxy/CA in the in-app browser (before any real-account test)
-- [ ] Wire iOS sign-in: ASWebAuthenticationSession + `io.github.agbocsardi` scheme
+- [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
 - [ ] Encrypted media spike: format + AVPlayer resource loader + Media3 DataSource seeking on real devices, `spec/encrypted-media.md`
@@ -74,3 +74,8 @@ Snowglobe passes (Alice pds-a, Bob pds-b). Review fix: documented that a dev
 proxy is a DID-resolution trust root (dev builds only). Waived nits: no
 concurrent-set test for the mutex (locking verified by reading), brittle page
 regex in the live test helper.
+G merged (iOS sign-in). Review fixes: blocking core calls moved off Swift's
+cooperative pool (refresh serialised explicitly), stale DPoP keys cleaned up,
+build-core-mobile takes android|ios. Review claimed access control makes the
+software key non-exportable; a simulator probe showed it does not, so the spec
+now documents the software fallback as exportable and simulator-only.
