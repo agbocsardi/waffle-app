@@ -1,0 +1,123 @@
+package waffle
+
+import "strings"
+
+// Kind is a conversation kind.
+type Kind string
+
+const (
+	// KindGroup is a named group conversation, owned by an atgrp group.
+	KindGroup Kind = "group"
+	// KindDirect is a 1:1 between two accounts.
+	KindDirect Kind = "direct"
+)
+
+// Role is a person's standing in a conversation.
+type Role string
+
+const (
+	// RoleOwner runs the conversation.
+	RoleOwner Role = "owner"
+	// RoleMember has joined the conversation.
+	RoleMember Role = "member"
+	// RoleInvited holds a pending invitation and is not a member yet.
+	RoleInvited Role = "invited"
+)
+
+const (
+	// DefaultTitle is the title a group gets when its creator gives none.
+	DefaultTitle = "New Conversation"
+	// MaxTitleLength bounds a conversation title, in runes.
+	MaxTitleLength = 100
+	// UntitledGroupName stands in for a group whose title is empty.
+	UntitledGroupName = "Untitled group"
+)
+
+// DirectPairKey is the order-independent key of a DID pair, so a 1:1 has one
+// identity whichever side started it. The web prototype stored this exact
+// format ("<lower DID> <higher DID>"), so existing keys stay valid.
+func DirectPairKey(a, b string) string {
+	if b < a {
+		a, b = b, a
+	}
+	return a + " " + b
+}
+
+// CreateTitle applies the title rules for a new conversation: trim the request,
+// fall back to DefaultTitle, and cap the length so one long paste cannot bloat
+// every conversation list.
+func CreateTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return DefaultTitle
+	}
+	return truncateTitle(title)
+}
+
+// RenameTitle trims a requested new title and reports whether it may be used.
+// Unlike CreateTitle it never substitutes a default: a blank or over-long
+// rename is rejected so the caller can keep the old title.
+func RenameTitle(title string) (string, bool) {
+	title = strings.TrimSpace(title)
+	if title == "" || len([]rune(title)) > MaxTitleLength {
+		return "", false
+	}
+	return title, true
+}
+
+// ConversationName is what a conversation is called on screen: the other
+// person's handle in a 1:1, otherwise the group's title.
+func ConversationName(kind Kind, title, peerHandle string) string {
+	if kind == KindDirect {
+		return peerHandle
+	}
+	if title == "" {
+		return UntitledGroupName
+	}
+	return title
+}
+
+// The permission rules below are the ones the web prototype's handlers
+// enforced. Each takes the caller's role, and an unknown kind or an empty role
+// (a non-member) grants nothing.
+
+// CanRename reports whether role may change the title. A 1:1 has no title, so
+// only the owner of a group may rename it.
+func CanRename(kind Kind, role Role) bool {
+	return kind == KindGroup && role == RoleOwner
+}
+
+// CanInvite reports whether role may invite an account. A 1:1 has no admin, so
+// only the owner of a group may invite.
+func CanInvite(kind Kind, role Role) bool {
+	return kind == KindGroup && role == RoleOwner
+}
+
+// CanWithdrawInvite reports whether role may cancel a pending invitation. The
+// old handler checked the owner role only, so a 1:1 owner may withdraw the
+// peer's invite too; the peer gets it back when they start the 1:1 again.
+func CanWithdrawInvite(role Role) bool {
+	return role == RoleOwner
+}
+
+// CanRemoveOthers reports whether role may remove another member. A 1:1 has no
+// admin: its owner can only leave, never drop the peer.
+func CanRemoveOthers(kind Kind, role Role) bool {
+	return kind == KindGroup && role == RoleOwner
+}
+
+// CanLeave reports whether role may remove themselves. The owner cannot leave,
+// because the conversation would be left without one; this holds for a 1:1 and
+// a group alike.
+func CanLeave(role Role) bool {
+	return role == RoleMember
+}
+
+// truncateTitle shortens title to MaxTitleLength runes.
+func truncateTitle(title string) string {
+	runes := []rune(title)
+	if len(runes) > MaxTitleLength {
+		return string(runes[:MaxTitleLength])
+	}
+	return title
+}

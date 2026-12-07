@@ -2,6 +2,8 @@
 
 A Waffle conversation is an AT Protocol space of type `app.waffle.conversation`.
 It is either owned by one account (1:1) or by an atgrp group (named group).
+Conversation kinds, roles, titles, permissions, feed and unread rules are fixed
+in [conversations.md](conversations.md).
 
 ## `app.waffle.video`
 

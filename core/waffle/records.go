@@ -1,6 +1,7 @@
 // Package waffle holds the Waffle data model shared by the iOS and Android
 // apps: the space type and record schemas Waffle writes into AT Protocol
-// spaces.
+// spaces, and the conversation rules (kinds, roles, titles, permissions, feed
+// and unread counts) both apps must apply the same way.
 package waffle
 
 import (
