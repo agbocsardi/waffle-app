@@ -107,11 +107,14 @@ func NewOAuthClient(clientID, redirectURI string) (*OAuthClient, error) {
 		return nil, err
 	}
 
-	httpClient, err := transport.NewClient(transport.Options{})
+	// SetDevNetwork may point both of these at a local test network; unset, they
+	// are production defaults.
+	opts, plcURL := devNetworkConfig()
+	httpClient, err := transport.NewClient(opts)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build oauth transport: %w", err)
 	}
-	resolver, err := identity.NewResolver(httpClient, plcDirectory)
+	resolver, err := identity.NewResolver(httpClient, plcURL)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build identity resolver: %w", err)
 	}
