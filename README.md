@@ -25,7 +25,7 @@ version is tagged `web-prototype` in git.
 
 ## Prerequisites
 
-- Go 1.25+ for `core/`
+- Go 1.26+ for `core/` (x/mobile, used by `scripts/build-core-mobile`)
 - JDK 17+ and the Android SDK (platform 37.2) for `android/`
 - Xcode 26+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for `ios/`
 - FFmpeg for `fixtures/videos/generate.sh`
@@ -33,6 +33,7 @@ version is tagged `web-prototype` in git.
 ## Testing
 
 ```bash
+scripts/build-core-mobile  # gomobile bind: Android .aar, iOS .xcframework
 scripts/test-core      # go vet + go test in core/
 scripts/test-android   # unit tests + debug APK
 scripts/test-ios       # xcodegen + xcodebuild test
