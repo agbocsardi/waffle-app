@@ -28,23 +28,33 @@ func TestCIDForRaw(t *testing.T) {
 	}
 }
 
+func cidOf(t *testing.T, s string) string {
+	t.Helper()
+	cid, err := blob.CIDForRaw(bytes.NewReader([]byte(s)))
+	if err != nil {
+		t.Fatalf("blob.CIDForRaw: %v", err)
+	}
+	return cid
+}
+
+func videoJSON(videoCID, poster string) []byte {
+	return []byte(`{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z",` +
+		`"video":{"$type":"blob","ref":{"$link":"` + videoCID + `"},"mimeType":"video/mp4","size":1234}` +
+		poster + `,"durationMs":42000}`)
+}
+
 func TestParseVideoRecord(t *testing.T) {
-	raw := []byte(`{
-		"$type": "app.waffle.video",
-		"createdAt": "2026-01-01T00:00:00Z",
-		"video": {"$type": "blob", "ref": {"$link": "bafkrei-video"}, "mimeType": "video/mp4", "size": 1234},
-		"poster": {"$type": "blob", "ref": {"$link": "bafkrei-poster"}, "mimeType": "image/jpeg", "size": 56},
-		"durationMs": 42000
-	}`)
+	videoCID, posterCID := cidOf(t, "video"), cidOf(t, "poster")
+	raw := videoJSON(videoCID, `,"poster":{"$type":"blob","ref":{"$link":"`+posterCID+`"},"mimeType":"image/jpeg","size":56}`)
 	info, err := ParseVideoRecord(raw)
 	if err != nil {
 		t.Fatalf("ParseVideoRecord: %v", err)
 	}
 	want := VideoInfo{
 		CreatedAt:  "2026-01-01T00:00:00Z",
-		VideoCID:   "bafkrei-video",
+		VideoCID:   videoCID,
 		VideoSize:  1234,
-		PosterCID:  "bafkrei-poster",
+		PosterCID:  posterCID,
 		DurationMs: 42000,
 	}
 	if *info != want {
@@ -53,15 +63,32 @@ func TestParseVideoRecord(t *testing.T) {
 }
 
 func TestParseVideoRecordWithoutPoster(t *testing.T) {
-	info, err := ParseVideoRecord([]byte(`{"$type":"app.waffle.video","video":{"size":7}}`))
+	info, err := ParseVideoRecord(videoJSON(cidOf(t, "video"), ""))
 	if err != nil {
 		t.Fatalf("ParseVideoRecord: %v", err)
 	}
 	if info.PosterCID != "" {
 		t.Fatalf("PosterCID = %q, want empty", info.PosterCID)
 	}
-	if info.VideoSize != 7 || info.DurationMs != 0 {
-		t.Fatalf("ParseVideoRecord = %+v", *info)
+}
+
+func TestParseVideoRecordRejectsInvalidVideoCID(t *testing.T) {
+	for name, link := range map[string]string{"missing": "", "malformed": "bafkrei-video", "traversal": "../etc/passwd"} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseVideoRecord(videoJSON(link, "")); err == nil {
+				t.Fatal("ParseVideoRecord accepted an invalid video CID")
+			}
+		})
+	}
+}
+
+func TestParseVideoRecordDropsInvalidPoster(t *testing.T) {
+	info, err := ParseVideoRecord(videoJSON(cidOf(t, "video"), `,"poster":{"ref":{"$link":"not-a-cid"},"size":5}`))
+	if err != nil {
+		t.Fatalf("ParseVideoRecord: %v", err)
+	}
+	if info.PosterCID != "" {
+		t.Fatalf("PosterCID = %q, want empty for an invalid poster", info.PosterCID)
 	}
 }
 

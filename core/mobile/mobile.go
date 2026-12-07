@@ -46,13 +46,18 @@ func ParseVideoRecord(raw []byte) (*VideoInfo, error) {
 	if record.Type != waffle.CollectionVideo {
 		return nil, fmt.Errorf("mobile: record type %q is not %s", record.Type, waffle.CollectionVideo)
 	}
+	if err := blob.ValidateCID(record.Video.Ref.Link); err != nil {
+		return nil, fmt.Errorf("mobile: video blob: %w", err)
+	}
 	info := &VideoInfo{
 		CreatedAt:  record.CreatedAt,
 		VideoCID:   record.Video.Ref.Link,
 		VideoSize:  record.Video.Size,
 		DurationMs: record.DurationMs,
 	}
-	if record.Poster != nil {
+	// The poster is optional, so a broken one is dropped rather than failing
+	// the whole record.
+	if record.Poster != nil && blob.ValidateCID(record.Poster.Ref.Link) == nil {
 		info.PosterCID = record.Poster.Ref.Link
 	}
 	return info, nil

@@ -50,8 +50,8 @@ func TestCIDForRawSpikeMP4(t *testing.T) {
 	if len(cid) != rawCIDChars {
 		t.Fatalf("CID length = %d, want %d", len(cid), rawCIDChars)
 	}
-	if err := validateCID(cid); err != nil {
-		t.Fatalf("validateCID(%q) = %v, want nil", cid, err)
+	if err := ValidateCID(cid); err != nil {
+		t.Fatalf("ValidateCID(%q) = %v, want nil", cid, err)
 	}
 }
 
@@ -83,8 +83,8 @@ func (errReader) Read([]byte) (int, error) { return 0, errBoom }
 
 func TestValidateCIDAcceptsCanonical(t *testing.T) {
 	for _, cid := range []string{emptyCID, spikeCID} {
-		if err := validateCID(cid); err != nil {
-			t.Errorf("validateCID(%q) = %v, want nil", cid, err)
+		if err := ValidateCID(cid); err != nil {
+			t.Errorf("ValidateCID(%q) = %v, want nil", cid, err)
 		}
 	}
 }
@@ -125,8 +125,8 @@ func TestValidateCIDRejectsNonCanonical(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateCID(tc.cid); !errors.Is(err, ErrInvalidCID) {
-				t.Fatalf("validateCID(%q) = %v, want ErrInvalidCID", tc.cid, err)
+			if err := ValidateCID(tc.cid); !errors.Is(err, ErrInvalidCID) {
+				t.Fatalf("ValidateCID(%q) = %v, want ErrInvalidCID", tc.cid, err)
 			}
 		})
 	}
@@ -141,8 +141,8 @@ func TestEncodeRawCIDRoundTrip(t *testing.T) {
 		if len(cid) != rawCIDChars {
 			t.Fatalf("len = %d, want %d", len(cid), rawCIDChars)
 		}
-		if err := validateCID(cid); err != nil {
-			t.Fatalf("validateCID(%q) = %v, want nil", cid, err)
+		if err := ValidateCID(cid); err != nil {
+			t.Fatalf("ValidateCID(%q) = %v, want nil", cid, err)
 		}
 		decoded, err := base32Lower.DecodeString(cid[1:])
 		if err != nil {

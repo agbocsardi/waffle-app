@@ -46,11 +46,11 @@ func encodeRawCID(digest []byte) string {
 	return "b" + base32Lower.EncodeToString(buf)
 }
 
-// validateCID accepts only canonical raw CIDv1 strings: exactly 59 lowercase
+// ValidateCID accepts only canonical raw CIDv1 strings: exactly 59 lowercase
 // base32 characters prefixed with 'b', with the raw+sha2-256 multihash prefix,
 // and whose 36 decoded bytes re-encode to the input (rejecting non-canonical
 // trailing bits, padding, uppercase, traversal characters and wrong codecs).
-func validateCID(cid string) error {
+func ValidateCID(cid string) error {
 	if len(cid) != rawCIDChars || cid[0] != 'b' {
 		return ErrInvalidCID
 	}
