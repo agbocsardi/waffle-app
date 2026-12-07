@@ -216,12 +216,6 @@
             justify-content: space-between;
             gap: 12px;
         }
-        .video-meta {
-            min-width: 0;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
-        }
         .panel > button,
         #upload-button,
         #leave-button {
@@ -295,11 +289,9 @@
             padding: 4px 10px;
             min-height: 32px;
             color: #9a3b3b;
-            border-color: rgba(154, 59, 59, 0.25);
         }
         #leave-button {
             color: #9a3b3b;
-            border-color: rgba(154, 59, 59, 0.25);
         }
         .video-item {
             padding: 14px;
@@ -393,9 +385,13 @@
         }
         .video-meta {
             margin: 0;
+            min-width: 0;
+            overflow: hidden;
             color: var(--muted);
             font-size: 0.9rem;
             font-weight: 600;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
         .delete-video-button {
             padding: 4px 10px;
@@ -483,17 +479,6 @@
             text-transform: uppercase;
             letter-spacing: 0.04em;
             vertical-align: middle;
-        }
-        .file-picker {
-            display: block;
-            margin-bottom: 12px;
-        }
-        .file-picker input {
-            position: absolute;
-            width: 1px;
-            height: 1px;
-            opacity: 0;
-            pointer-events: none;
         }
         .file-picker-label {
             display: flex;

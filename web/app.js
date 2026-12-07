@@ -1,9 +1,15 @@
 let bootConfig = null;
-// Display name for the signed-in account (their handle).
-let currentUser = null;
 // Stable identity for ownership checks: the DID, which survives handle changes.
 let currentUserId = null;
 let selectedConversation = null;
+// Monotonic session counter, bumped on every sign-in and sign-out. A callback
+// that resumes after an await compares it and drops itself when the session it
+// belongs to is gone, instead of painting over the new session's UI.
+let sessionGen = 0;
+// Per-view load counters. A response whose counter is no longer current lost
+// the race to a newer load of the same view, so it is dropped.
+let homeLoadSeq = 0;
+let membersLoadSeq = 0;
 // Snapshot of the selected conversation's last_seen_at, captured when the user
 // opens it. Used to badge feed videos as "New". Captured (not refetched) so the
 // 3s auto-refresh during transcoding doesn't wipe the dots mid-session.
@@ -403,20 +409,23 @@ function setLoading(buttonId, loading, originalText) {
     }
 }
 
-// applyIdentity records the signed-in account: a stable ID for ownership checks
-// and a readable name for display. Covers both backends' /api/me shapes.
+// applyIdentity records the signed-in account's stable ID for ownership checks.
+// A different account starts a new session generation, which invalidates every
+// request still in flight from the previous one.
 function applyIdentity(data) {
     const id = (data && data.did) || '';
+    if (id !== (currentUserId || '')) {
+        sessionGen += 1;
+    }
     currentUserId = id || null;
-    currentUser = (data && data.handle) || id || null;
 }
 
 // resetSession clears all signed-in state and view data without touching the
 // server. Used by logout and by session-expiry handling.
 function resetSession() {
+    sessionGen += 1;
     resetVideoPolling();
     resetVideoCards();
-    currentUser = null;
     currentUserId = null;
     selectedConversation = null;
     currentFeedSeenAt = null;
@@ -523,8 +532,7 @@ function oauthStartErrorMessage(status, code) {
 }
 
 // startOAuthLogin hands a handle or PDS URL to the server, which answers with the
-// PDS authorization URL to visit. The invite code travels in the request so the
-// callback can redeem it after the account is signed in.
+// PDS authorization URL to visit.
 async function startOAuthLogin() {
     const handleInput = document.getElementById('atproto-handle');
     const identity = normalize(handleInput.value);
@@ -727,19 +735,29 @@ async function sendNudge() {
 }
 
 async function loadConversations() {
+    const gen = sessionGen;
+    const seq = ++homeLoadSeq;
     try {
         const [convResponse, inviteResponse] = await Promise.all([
             fetch('/api/conversations'),
             fetch('/api/invites'),
         ]);
+        if (gen !== sessionGen || seq !== homeLoadSeq) {
+            return;
+        }
         if (handleUnauthorizedResponse(convResponse) || handleUnauthorizedResponse(inviteResponse)) {
             return;
         }
-        if (convResponse.ok) {
-            renderConversations(await convResponse.json());
+        const conversations = convResponse.ok ? await convResponse.json() : null;
+        const invites = inviteResponse.ok ? await inviteResponse.json() : null;
+        if (gen !== sessionGen || seq !== homeLoadSeq) {
+            return;
         }
-        if (inviteResponse.ok) {
-            renderInvites(await inviteResponse.json());
+        if (conversations) {
+            renderConversations(conversations);
+        }
+        if (invites) {
+            renderInvites(invites);
         }
     } catch (error) {
         console.error('Error loading conversations:', error);
@@ -797,12 +815,17 @@ async function answerInvite(invite, accept, button) {
         if (handleUnauthorizedResponse(response)) {
             return;
         }
-        if (response.status === 503) {
-            setMessage('app-message', `@${invite.inviter_handle} needs to sign in to Waffle again before you can join.`);
-            return;
-        }
         if (!response.ok) {
-            setMessage('app-message', await readErrorMessage(response, 'That invite is no longer available.'));
+            // Only the owner's expired session is something the joiner can act
+            // on by waiting; a missing group host is an outage, not their fault.
+            const data = await response.clone().json().catch(() => null);
+            if (data && data.error === 'owner_reauth_required') {
+                setMessage('app-message', `@${invite.inviter_handle} needs to sign in to Waffle again before you can join.`);
+            } else if (response.status === 503) {
+                setMessage('app-message', 'Joining is unavailable right now. Try again in a moment.');
+            } else {
+                setMessage('app-message', await readErrorMessage(response, 'That invite is no longer available.'));
+            }
             await loadConversations();
             return;
         }
@@ -932,6 +955,7 @@ function selectConversation(conversation) {
     document.getElementById('rename-input').value = '';
     document.getElementById('manage-status').textContent = '';
     if (!isDirect) {
+        document.getElementById('members-list').innerHTML = '';
         loadMembers(conversation.id);
     }
     markConversationSeen(conversation.id);
@@ -965,10 +989,13 @@ function normalizeMember(member) {
 }
 
 async function loadMembers(conversationId) {
-    const list = document.getElementById('members-list');
-    list.innerHTML = '';
+    const gen = sessionGen;
+    const seq = ++membersLoadSeq;
     try {
         const response = await fetch(`/api/conversations/${conversationId}/members`);
+        if (gen !== sessionGen || seq !== membersLoadSeq) {
+            return;
+        }
         if (handleUnauthorizedResponse(response)) {
             return;
         }
@@ -976,9 +1003,16 @@ async function loadMembers(conversationId) {
             return;
         }
         const rawMembers = await response.json();
+        if (gen !== sessionGen || seq !== membersLoadSeq) {
+            return;
+        }
         if (!selectedConversation || selectedConversation.id !== conversationId) {
             return;
         }
+        // Replace the list only after this response has won the race, so two
+        // overlapping loads can never append each other's rows.
+        const list = document.getElementById('members-list');
+        list.innerHTML = '';
         const members = ((rawMembers && rawMembers.members) || []).map(normalizeMember);
         const conversation = selectedConversation || {};
         const ownerId = conversation.owner_did || '';
@@ -1072,54 +1106,64 @@ async function renameConversation() {
     if (!selectedConversation) return;
     const input = document.getElementById('rename-input');
     const name = (input.value || '').trim();
-    const status = document.getElementById('manage-status');
-    if (!name) { status.textContent = 'Enter a new name.'; return; }
+    if (!name) {
+        setMessage('manage-status', 'Enter a new name.');
+        return;
+    }
+    const conversationId = selectedConversation.id;
+    const gen = sessionGen;
+    const stale = () => gen !== sessionGen
+        || !selectedConversation
+        || selectedConversation.id !== conversationId;
     try {
-        const renamePayload = { title: name };
-        const response = await fetch(`/api/conversations/${selectedConversation.id}/rename`, {
+        const response = await fetch(`/api/conversations/${conversationId}/rename`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(renamePayload),
+            body: JSON.stringify({ title: name }),
         });
+        if (stale()) {
+            return;
+        }
         if (handleUnauthorizedResponse(response)) {
             return;
         }
         if (!response.ok) {
-            status.textContent = response.status === 403 ? 'Only the owner can rename.' : 'Could not rename.';
+            setMessage('manage-status', response.status === 403 ? 'Only the owner can rename.' : 'Could not rename.');
             return;
         }
         const data = await response.json();
-        const updatedName = data.name || data.title || name;
-        selectedConversation.name = updatedName;
+        if (stale()) {
+            return;
+        }
+        const updatedName = data.title || name;
         selectedConversation.title = updatedName;
         document.getElementById('selected-conversation-title').textContent = updatedName;
         input.value = '';
-        status.textContent = 'Group renamed.';
+        setMessage('manage-status', 'Group renamed.');
         loadConversations();
     } catch (error) {
         console.error('Error renaming:', error);
-        status.textContent = 'Error renaming.';
+        setMessage('manage-status', 'Error renaming.');
     }
 }
 
 async function removeMember(member) {
     if (!selectedConversation) return;
     if (!confirm(`Remove ${member.name} from the group?`)) return;
-    const status = document.getElementById('manage-status');
     try {
         const response = await fetch(`/api/conversations/${selectedConversation.id}/members/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
         if (handleUnauthorizedResponse(response)) {
             return;
         }
         if (!response.ok) {
-            status.textContent = response.status === 403 ? 'Only the owner can remove members.' : 'Could not remove member.';
+            setMessage('manage-status', response.status === 403 ? 'Only the owner can remove members.' : 'Could not remove member.');
             return;
         }
-        status.textContent = `${member.name} removed.`;
+        setMessage('manage-status', `${member.name} removed.`);
         loadMembers(selectedConversation.id);
     } catch (error) {
         console.error('Error removing member:', error);
-        status.textContent = 'Error removing member.';
+        setMessage('manage-status', 'Error removing member.');
     }
 }
 
@@ -1138,14 +1182,14 @@ async function leaveConversation() {
             return;
         }
         if (!response.ok) {
-            setMessage('upload-status', 'Could not leave the group.');
+            setMessage('upload-status', `Could not leave the ${what}.`);
             return;
         }
         showHome();
         await loadConversations();
     } catch (error) {
-        console.error('Error leaving group:', error);
-        setMessage('upload-status', 'Error leaving group.');
+        console.error(`Error leaving ${what}:`, error);
+        setMessage('upload-status', `Error leaving the ${what}.`);
     }
 }
 
@@ -1215,6 +1259,13 @@ function uploadVideo() {
     const request = new XMLHttpRequest();
     request.timeout = UPLOAD_TIMEOUT_MS;
 
+    // An upload that finishes after sign-out or after the user opened another
+    // conversation must not write its status into that view.
+    const gen = sessionGen;
+    const stale = () => gen !== sessionGen
+        || !selectedConversation
+        || selectedConversation.id !== conversationId;
+
     // hideProgress is the shared terminal path: every outcome (success, error,
     // timeout, abort) clears the bar so it can't linger as a stale 100%.
     const hideProgress = () => {
@@ -1233,6 +1284,9 @@ function uploadVideo() {
     }
 
     request.upload.addEventListener('progress', event => {
+        if (stale()) {
+            return;
+        }
         if (!event.lengthComputable) {
             uploadStatus.textContent = 'Uploading…';
             return;
@@ -1248,6 +1302,9 @@ function uploadVideo() {
     // Bytes are all sent; the server is now transcoding. Swap the bar to
     // indeterminate so it keeps moving while we wait for the response.
     request.upload.addEventListener('load', () => {
+        if (stale()) {
+            return;
+        }
         if (progress) {
             progress.hidden = false;
             progress.removeAttribute('value');
@@ -1256,13 +1313,15 @@ function uploadVideo() {
     });
 
     request.addEventListener('load', () => {
-        setLoading('upload-button', false);
         hideProgress();
+        if (stale()) {
+            return;
+        }
+        setLoading('upload-button', false);
         if (request.status === 401) {
             handleSessionExpired();
             return;
         }
-        const stillInConversation = selectedConversation && selectedConversation.id === conversationId;
         if (request.status >= 200 && request.status < 300) {
             fileInput.value = '';
             const uploadBtn = document.getElementById('upload-button');
@@ -1270,16 +1329,10 @@ function uploadVideo() {
                 uploadBtn.disabled = true;
             }
             document.getElementById('file-picker-label').textContent = 'No video selected';
-            if (!stillInConversation) {
-                return;
-            }
             uploadStatus.textContent = 'Uploaded! Your waffle is in the feed below.';
             // A fresh upload means something new is worth watching closely.
             resetVideoPollBackoff();
             loadVideos(conversationId);
-            return;
-        }
-        if (!stillInConversation) {
             return;
         }
         let errMsg = 'Upload failed';
@@ -1295,21 +1348,30 @@ function uploadVideo() {
     });
 
     request.addEventListener('error', () => {
-        setLoading('upload-button', false);
         hideProgress();
+        if (stale()) {
+            return;
+        }
+        setLoading('upload-button', false);
         // iOS backgrounding the PWA is the usual cause of a dropped upload.
         uploadStatus.textContent = 'Upload interrupted — keep Waffle open while uploading.';
     });
 
     request.addEventListener('timeout', () => {
-        setLoading('upload-button', false);
         hideProgress();
+        if (stale()) {
+            return;
+        }
+        setLoading('upload-button', false);
         uploadStatus.textContent = 'Upload timed out. Check your connection and try again.';
     });
 
     request.addEventListener('abort', () => {
-        setLoading('upload-button', false);
         hideProgress();
+        if (stale()) {
+            return;
+        }
+        setLoading('upload-button', false);
         uploadStatus.textContent = 'Upload cancelled.';
     });
 
@@ -1408,8 +1470,9 @@ function playVideoPoster(poster) {
     }
 }
 
-// buildVideoHeader renders the metadata row: New dot, uploader/time, duration,
-// and the Delete button when the viewer may remove this video.
+// buildVideoHeader renders the metadata row: New dot, uploader/time, and the
+// Delete button when the viewer may remove this video. The clip's duration is
+// not here: it sits on the poster, over the still.
 function buildVideoHeader(video) {
     const header = document.createElement('div');
     header.className = 'video-header';
@@ -1436,10 +1499,10 @@ function buildVideoHeader(video) {
     meta.appendChild(labelText);
     header.appendChild(meta);
 
-    // A published AT Protocol video is a record in the author's own space,
-    // so their ready videos are deletable too. Videos still being
-    // published (pending/processing) are not, because the backend would
-    // reject the delete with 409 while the upload job is live.
+    // A published AT Protocol video is a record in the author's own space, so
+    // a ready video is deletable. Videos still being published
+    // (pending/processing) are not, because the backend would reject the
+    // delete with 409 while the upload job is live.
     const canDelete = mine && (video.status === 'error' || video.status === 'ready');
     if (canDelete) {
         const deleteButton = document.createElement('button');
