@@ -49,6 +49,9 @@ func migrateATProto(db *sql.DB) error {
 		CREATE INDEX IF NOT EXISTS idx_atp_sessions_did
 		ON atp_sessions(did);
 
+		CREATE INDEX IF NOT EXISTS idx_atp_sessions_exp
+		ON atp_sessions(expires_at);
+
 		CREATE TABLE IF NOT EXISTS atp_conversations (
 			id          TEXT PRIMARY KEY,
 			space_uri   TEXT UNIQUE NOT NULL,
@@ -131,6 +134,7 @@ func migrateATProto(db *sql.DB) error {
 		{"atp_accounts", "dpop_key_enc", "BLOB"},
 		{"atp_accounts", "access_expires_at", "INTEGER NOT NULL DEFAULT 0"},
 		{"atp_videos", "indexed_at", "INTEGER NOT NULL DEFAULT 0"},
+		{"atp_videos", "duration_ms", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := addColumnIfMissing(db, col.table, col.column, col.decl); err != nil {
 			return fmt.Errorf("add %s.%s: %w", col.table, col.column, err)

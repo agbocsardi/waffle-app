@@ -38,6 +38,14 @@ const (
 	posterSeek = "00:00:01"
 )
 
+// VideoRecord is the app.waffle.video record stored in a space.
+type VideoRecord struct {
+	Type      string          `json:"$type"`
+	CreatedAt string          `json:"createdAt"`
+	Video     spaces.BlobRef  `json:"video"`
+	Poster    *spaces.BlobRef `json:"poster,omitempty"`
+}
+
 // errAuthorRemoved aborts publishing when the author left the conversation while
 // their upload was being transcoded.
 var errAuthorRemoved = errors.New("atbackend: upload author is no longer a member")

@@ -82,14 +82,6 @@ type Viewer struct {
 	SessionKey string
 }
 
-// VideoRecord is the app.waffle.video record stored in a space.
-type VideoRecord struct {
-	Type      string          `json:"$type"`
-	CreatedAt string          `json:"createdAt"`
-	Video     spaces.BlobRef  `json:"video"`
-	Poster    *spaces.BlobRef `json:"poster,omitempty"`
-}
-
 // Server holds the AT Protocol backend's dependencies.
 type Server struct {
 	DB     *storage.DB
@@ -269,6 +261,7 @@ func Register(mux *http.ServeMux, srv *Server) {
 		mux.HandleFunc("POST /api/atproto/oauth/start", srv.OAuthStart)
 		mux.HandleFunc("GET /oauth/callback", srv.OAuthCallback)
 	}
+	mux.HandleFunc("GET /oauth/jwks.json", srv.OAuthJWKS)
 	mux.HandleFunc("GET /api/me", srv.Me)
 	mux.HandleFunc("POST /api/logout", srv.Logout)
 

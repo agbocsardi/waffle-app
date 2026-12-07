@@ -12,6 +12,7 @@
 package oauth
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,9 @@ type ClientConfig struct {
 	Scope string
 	// ClientName is the display name; empty means "Waffle".
 	ClientName string
+	// ClientKey is the optional P-256 private key for a confidential OAuth
+	// client using private_key_jwt; requires PublicURL.
+	ClientKey *ecdsa.PrivateKey
 }
 
 // metadataDocument is the JSON body served at clientMetadataPath.
