@@ -51,6 +51,14 @@ needs network and the debug keystore's key in
 adb shell pm get-app-links app.waffle.android   # agbocsardi.github.io: verified
 ```
 
+## Sign-in against the local test network (development)
+
+Debug builds can be pointed at a local AT Protocol test network ("Snowglobe")
+with `WAFFLE_DEV_CA=<ca.crt>` at build time; the CA is injected into the debug
+build and never committed, and a release build cannot install a proxy or an
+extra trust root at all. `docs/dev-snowglobe.md` has the full tap-through:
+emulator/simulator proxy and CA setup, and how to undo it.
+
 ## Testing
 
 ```bash
