@@ -34,9 +34,26 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.waffle.ios
+        # The C resolver API Swift cannot import (Waffle/Infrastructure).
+        SWIFT_OBJC_BRIDGING_HEADER: Waffle/Infrastructure/WaffleBridging.h
         # The Go core reaches back into the generated ObjC classes that the
         # gomobile framework defines, so load every object that defines one.
-        OTHER_LDFLAGS: $(inherited) -ObjC
+        # Waffle/Infrastructure/WaffleBridging.h reads the system resolver's
+        # configuration, so link libresolv.
+        OTHER_LDFLAGS: $(inherited) -ObjC -lresolv
+    postCompileScripts:
+      - name: Embed the dev test network's CA
+        basedOnDependencyAnalysis: false
+        script: |
+          # The local AT Protocol test network's CA is not committed. When the
+          # build is told where it is (WAFFLE_DEV_CA=/path/to/ca.crt), copy it
+          # into the debug bundle, which is the only thing DevNetwork.install()
+          # reads. Without the variable, and in Release, the app carries no
+          # extra trust root at all (docs/dev-snowglobe.md).
+          if [ "$CONFIGURATION" = "Debug" ] && [ -n "$WAFFLE_DEV_CA" ] && [ -f "$WAFFLE_DEV_CA" ]; then
+            mkdir -p "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+            cp "$WAFFLE_DEV_CA" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/dev-ca.pem"
+          fi
   WaffleTests:
     type: bundle.unit-test
     platform: iOS
