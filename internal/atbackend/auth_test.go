@@ -629,7 +629,7 @@ func TestLogoutWithoutCookieIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestNewAuthWiring(t *testing.T) {
+func TestBuildAuthWiring(t *testing.T) {
 	f := newAuthFixture(t)
 
 	key := make([]byte, session.SealerKeySize)
@@ -638,14 +638,14 @@ func TestNewAuthWiring(t *testing.T) {
 	}
 	cfg := config.Config{SecretKey: key, DefaultPDS: "https://pds-c.waffle.local.snowglobe.at"}
 
-	accounts, login, creds, err := NewAuthWiring(f.db, cfg, &http.Client{}, resolve, nil)
+	wiring, err := BuildAuthWiring(f.db, cfg, &http.Client{}, resolve, nil)
 	if err != nil {
-		t.Fatalf("NewAuthWiring: %v", err)
+		t.Fatalf("BuildAuthWiring: %v", err)
 	}
-	if accounts == nil || login == nil || creds == nil {
-		t.Fatalf("wiring = %v, %v, %v", accounts, login, creds)
+	if wiring.Accounts == nil || wiring.Login == nil || wiring.Creds == nil || wiring.Sealer == nil {
+		t.Fatalf("wiring = %+v", wiring)
 	}
-	if any(accounts) != any(login) {
+	if any(wiring.Accounts) != any(wiring.Login) {
 		t.Fatal("password sign-in and account lookup must share one account store")
 	}
 
@@ -664,7 +664,7 @@ func TestNewAuthWiring(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, _, _, err := NewAuthWiring(tc.db, tc.cfg, tc.client, tc.res, nil); err == nil {
+			if _, err := BuildAuthWiring(tc.db, tc.cfg, tc.client, tc.res, nil); err == nil {
 				t.Fatal("want error")
 			}
 		})

@@ -14,11 +14,6 @@ import (
 	"waffle-app/internal/atproto/spaces"
 )
 
-// Creds mints space credentials for a viewer.
-//
-// It remembers only the per-session request signing key: the signed credential
-// itself is fetched fresh on every call, because it is short-lived and a cached
-// one would turn a single upstream rejection into a stale cache for everyone.
 const (
 	maxCachedSigners = 1024
 	signerIdleTTL    = 2 * time.Hour
@@ -29,6 +24,11 @@ type cachedSigner struct {
 	lastUsed time.Time
 }
 
+// Creds mints space credentials for a viewer.
+//
+// It remembers only the per-session request signing key: the signed credential
+// itself is fetched fresh on every call, because it is short-lived and a cached
+// one would turn a single upstream rejection into a stale cache for everyone.
 type Creds struct {
 	accounts AccountSource
 	spaces   SpacesAPI

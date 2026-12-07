@@ -65,6 +65,7 @@ func atpProbeArgs(path string) []string {
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
+		"-protocol_whitelist", "file,pipe",
 		path,
 	}
 }
@@ -78,8 +79,7 @@ type TranscodeFunc func(inputPath, outputPath, posterPath string) error
 var TranscodeFn TranscodeFunc = ffmpegTranscode
 
 // ffmpegTranscode is the default TranscodeFunc: iPhone-friendly H.264/AAC MP4
-// with a JPEG poster frame, using the encoding rules shared with the SQLite
-// backend.
+// with a JPEG poster frame, encoded with the rules in package media.
 func ffmpegTranscode(inputPath, outputPath, posterPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), transcodeTimeout)
 	defer cancel()

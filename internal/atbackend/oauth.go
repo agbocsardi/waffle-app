@@ -2,6 +2,7 @@ package atbackend
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,11 @@ const (
 
 	// oauthClientMetadataPath is where the client metadata document is served.
 	oauthClientMetadataPath = "/oauth/client-metadata.json"
+
+	// oauthTxCookieName binds a started login to the browser that started it,
+	// so a callback delivered to another browser cannot finish the login.
+	oauthTxCookieName = "waffle_atp_oauth_tx"
+	oauthTxCookiePath = "/oauth/callback"
 
 	// Login error codes handed back to the app. They are coarse on purpose:
 	// issuer and token details must never reach the browser.
@@ -181,6 +187,7 @@ func (s *Server) OAuthStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal_error"})
 		return
 	}
+	s.setOAuthTxCookie(w, stateHash)
 
 	writeJSON(w, http.StatusOK, struct {
 		RedirectURL string `json:"redirect_url"`
@@ -196,6 +203,12 @@ func (s *Server) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 
 	if !s.requestHostAllowed(r) {
+		redirectLoginError(w, loginErrorInvalid)
+		return
+	}
+	// Only the browser that started the login may finish it, on success and on
+	// denial alike.
+	if !s.requireOAuthTx(w, r) {
 		redirectLoginError(w, loginErrorInvalid)
 		return
 	}
@@ -299,35 +312,46 @@ func (s *Server) OAuthCallback(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusSeeOther)
 }
 
-// requestHostAllowed reports whether the request was addressed to the host this
-// server is published under. An empty AllowedHost skips the check.
-func (s *Server) requestHostAllowed(r *http.Request) bool {
-	if s.AllowedHost == "" {
-		return true
-	}
-	return strings.EqualFold(r.Host, s.AllowedHost)
+// setOAuthTxCookie binds the login to the starting browser. The value is the
+// state hash, so the cookie leaks nothing usable without the state itself.
+func (s *Server) setOAuthTxCookie(w http.ResponseWriter, stateHash string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthTxCookieName,
+		Value:    stateHash,
+		Path:     oauthTxCookiePath,
+		Secure:   s.Cookie.Secure,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(oauthStateTTL / time.Second),
+	})
 }
 
-// sameOriginAllowed reports whether a browser Origin header names the host the
-// request was sent to. A request without an Origin (a non-browser client) is
-// allowed, because the callback's state still binds it to this server.
-func (s *Server) sameOriginAllowed(r *http.Request) bool {
-	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
-		return true
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+// clearOAuthTxCookie removes the login binding once a callback arrives.
+func (s *Server) clearOAuthTxCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     oauthTxCookieName,
+		Value:    "",
+		Path:     oauthTxCookiePath,
+		Secure:   s.Cookie.Secure,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
+// requireOAuthTx reports whether the callback was delivered to the browser that
+// started the login. The cookie is cleared either way.
+func (s *Server) requireOAuthTx(w http.ResponseWriter, r *http.Request) bool {
+	cookie, err := r.Cookie(oauthTxCookieName)
+	s.clearOAuthTxCookie(w)
+	if err != nil {
 		return false
 	}
-	wantScheme := "http"
-	if s.OAuthConfig.PublicURL != "" || s.Cookie.Secure {
-		wantScheme = "https"
-	}
-	if !strings.EqualFold(parsed.Scheme, wantScheme) {
+	state := r.URL.Query().Get("state")
+	if state == "" {
 		return false
 	}
-	return strings.EqualFold(parsed.Host, r.Host)
+	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(hashSessionToken(state))) == 1
 }
 
 // consumeOAuthState burns a pending login's state, ignoring an unknown one.

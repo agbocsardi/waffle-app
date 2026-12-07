@@ -227,6 +227,10 @@ func (f *oauthFixture) callbackRequest(query url.Values, host string) *http.Requ
 	if host != "" {
 		r.Host = host
 	}
+	// Every callback a browser makes carries the binding cookie OAuthStart set.
+	if state := query.Get("state"); state != "" {
+		r.AddCookie(&http.Cookie{Name: oauthTxCookieName, Value: hashSessionToken(state)})
+	}
 	return r
 }
 
@@ -244,6 +248,27 @@ func (f *oauthFixture) sessionCount(t *testing.T) int {
 		t.Fatalf("count sessions: %v", err)
 	}
 	return count
+}
+
+func (f *oauthFixture) pendingStates(t *testing.T) int {
+	t.Helper()
+	var count int
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM atp_oauth_states`).Scan(&count); err != nil {
+		t.Fatalf("count pending states: %v", err)
+	}
+	return count
+}
+
+// oauthTxCookie returns the login binding cookie a response sets.
+func oauthTxCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == oauthTxCookieName {
+			return cookie
+		}
+	}
+	t.Fatalf("no %s cookie in the response", oauthTxCookieName)
+	return nil
 }
 
 func oauthPOST(body string) *http.Request {
@@ -352,6 +377,17 @@ func TestOAuthStartStoresSealedStateAndReturnsAuthorizeURL(t *testing.T) {
 		t.Fatalf("state expires at %v, want %v", st.ExpiresAt, oauthNow.Add(oauthStateTTL))
 	}
 
+	tx := oauthTxCookie(t, rec)
+	if tx.Value != hashSessionToken("state-1") {
+		t.Fatalf("binding cookie = %q, want the state hash", tx.Value)
+	}
+	if !tx.HttpOnly || !tx.Secure || tx.SameSite != http.SameSiteLaxMode || tx.Path != oauthTxCookiePath {
+		t.Fatalf("binding cookie is not protected: %+v", tx)
+	}
+	if tx.MaxAge != int(oauthStateTTL/time.Second) {
+		t.Fatalf("binding cookie max age = %d", tx.MaxAge)
+	}
+
 	verifier, err := f.srv.Sealer.Open(st.VerifierEnc, oauthStateAAD(st.StateHash, oauthPKCEVerifierColumn))
 	if err != nil {
 		t.Fatalf("open verifier: %v", err)
@@ -412,6 +448,53 @@ func TestOAuthStartRejectsForeignHost(t *testing.T) {
 	f.srv.OAuthStart(rec, r)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOAuthCallbackRejectsMissingOrMismatchedTxCookie(t *testing.T) {
+	success := url.Values{"code": {"abc"}, "state": {"state-1"}, "iss": {oauthIssuer}}
+	denied := url.Values{"error": {"access_denied"}, "state": {"state-1"}}
+
+	cases := map[string]struct {
+		query  url.Values
+		cookie string
+	}{
+		"missing cookie":      {query: success},
+		"mismatched hash":     {query: success, cookie: hashSessionToken("state-2")},
+		"denied without bind": {query: denied},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newOAuthFixture(t)
+			f.seedState(t, "state-1")
+
+			r := f.callbackRequest(tc.query, "")
+			r.Header.Del("Cookie")
+			if tc.cookie != "" {
+				r.AddCookie(&http.Cookie{Name: oauthTxCookieName, Value: tc.cookie})
+			}
+			rec := httptest.NewRecorder()
+			f.srv.OAuthCallback(rec, r)
+
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("status = %d, want 303", rec.Code)
+			}
+			if loc := rec.Header().Get("Location"); loc != "/?login_error=oauth_invalid" {
+				t.Fatalf("location = %q", loc)
+			}
+			if calls, _, _ := f.flow.exchange(); calls != 0 {
+				t.Fatal("an unbound callback reached the token exchange")
+			}
+			if f.sessionCount(t) != 0 {
+				t.Fatal("an unbound callback issued a session")
+			}
+			if f.pendingStates(t) != 1 {
+				t.Fatal("an unbound callback burnt the pending state")
+			}
+			if cleared := oauthTxCookie(t, rec); cleared.MaxAge >= 0 || cleared.Value != "" {
+				t.Fatalf("binding cookie was not cleared: %+v", cleared)
+			}
+		})
 	}
 }
 
@@ -665,17 +748,22 @@ func TestOAuthCallbackSignsTheBrowserIn(t *testing.T) {
 		t.Fatalf("session rows = %d, want 1", f.sessionCount(t))
 	}
 
-	cookies := rec.Result().Cookies()
-	if len(cookies) != 1 || cookies[0].Name != ATPSessionCookieName {
-		t.Fatalf("cookies = %v", cookies)
+	var session *http.Cookie
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == ATPSessionCookieName {
+			session = cookie
+		}
 	}
-	if !cookies[0].HttpOnly || !cookies[0].Secure {
-		t.Fatalf("session cookie is not protected: %+v", cookies[0])
+	if session == nil {
+		t.Fatalf("no session cookie in %v", rec.Result().Cookies())
 	}
-	if cookies[0].Value == "" {
+	if !session.HttpOnly || !session.Secure {
+		t.Fatalf("session cookie is not protected: %+v", session)
+	}
+	if session.Value == "" {
 		t.Fatal("session cookie is empty")
 	}
-	if _, ok, err := f.db.GetATPSession(hashSessionToken(cookies[0].Value), oauthNow); err != nil || !ok {
+	if _, ok, err := f.db.GetATPSession(hashSessionToken(session.Value), oauthNow); err != nil || !ok {
 		t.Fatalf("session cookie does not resolve (ok=%v, err=%v)", ok, err)
 	}
 

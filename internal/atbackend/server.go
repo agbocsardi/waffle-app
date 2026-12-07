@@ -13,6 +13,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,8 +29,7 @@ import (
 )
 
 const (
-	// ATPSessionCookieName is the browser session cookie for this backend. It is
-	// deliberately distinct from the SQLite backend cookie.
+	// ATPSessionCookieName is the browser session cookie for this backend.
 	ATPSessionCookieName = "waffle_atp_session"
 	// CollectionVideo is the space record collection holding video posts.
 	CollectionVideo = "app.waffle.video"
@@ -39,9 +40,6 @@ const (
 // ErrReauthRequired means the stored AT Protocol credentials are no longer
 // usable and the user must sign in again.
 var ErrReauthRequired = session.ErrReauthRequired
-
-// errNotImplemented marks handlers and helpers that later slices will fill in.
-var errNotImplemented = errors.New("atbackend: not implemented")
 
 // AccountSource loads and refreshes the stored credentials for an account.
 type AccountSource interface {
@@ -65,7 +63,6 @@ type SpacesAPI interface {
 	CreateSpace(ctx context.Context, owner spaces.Account, spaceType string) (string, error)
 	PutMember(ctx context.Context, owner spaces.Account, space, did string, read, write bool) error
 	RemoveMember(ctx context.Context, owner spaces.Account, space, did string) error
-	ListMembers(ctx context.Context, owner spaces.Account, space, cursor string) ([]spaces.Member, string, error)
 	DeleteSpace(ctx context.Context, owner spaces.Account, space string) error
 	UploadBlob(ctx context.Context, author spaces.Account, mime string, body io.Reader, size int64) (spaces.BlobRef, error)
 	CreateRecord(ctx context.Context, author spaces.Account, space, collection, rkey string, record any) (spaces.RecordRef, error)
@@ -283,36 +280,115 @@ func (s *Server) Config(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Register mounts the AT Protocol backend's routes on mux.
+// Register mounts the AT Protocol backend's routes on mux. Every route that
+// changes state is same-origin guarded, because the session cookie is all a
+// cross-site page would need otherwise.
 func Register(mux *http.ServeMux, srv *Server) {
+	sameOrigin := srv.requireSameOrigin
+
 	mux.HandleFunc("GET /api/config", srv.Config)
 	if srv.DevLogin {
-		mux.HandleFunc("POST /api/atproto/login", srv.Login)
+		mux.HandleFunc("POST /api/atproto/login", sameOrigin(srv.Login))
 	}
 	if srv.OAuthLogin {
 		mux.HandleFunc("GET "+oauthClientMetadataPath, srv.OAuthClientMetadata)
 		mux.HandleFunc("GET /oauth/jwks.json", srv.OAuthJWKS)
-		mux.HandleFunc("POST /api/atproto/oauth/start", srv.OAuthStart)
+		mux.HandleFunc("POST /api/atproto/oauth/start", sameOrigin(srv.OAuthStart))
 		mux.HandleFunc("GET /oauth/callback", srv.OAuthCallback)
 	}
 	mux.HandleFunc("GET /api/me", srv.Me)
-	mux.HandleFunc("POST /api/logout", srv.Logout)
+	mux.HandleFunc("POST /api/logout", sameOrigin(srv.Logout))
 
-	mux.HandleFunc("POST /api/conversations", srv.CreateConversation)
+	mux.HandleFunc("POST /api/conversations", sameOrigin(srv.CreateConversation))
 	mux.HandleFunc("GET /api/conversations", srv.ListConversations)
 	mux.HandleFunc("GET /api/conversations/{id}/members", srv.ConversationMembers)
-	mux.HandleFunc("POST /api/conversations/{id}/seen", srv.MarkSeen)
-	mux.HandleFunc("POST /api/conversations/{id}/invites", srv.InviteMember)
-	mux.HandleFunc("DELETE /api/conversations/{id}/invites/{did}", srv.WithdrawInvite)
+	mux.HandleFunc("POST /api/conversations/{id}/seen", sameOrigin(srv.MarkSeen))
+	mux.HandleFunc("POST /api/conversations/{id}/invites", sameOrigin(srv.InviteMember))
+	mux.HandleFunc("DELETE /api/conversations/{id}/invites/{did}", sameOrigin(srv.WithdrawInvite))
 	mux.HandleFunc("GET /api/invites", srv.ListInvites)
-	mux.HandleFunc("POST /api/invites/{id}/accept", srv.AcceptInvite)
-	mux.HandleFunc("POST /api/invites/{id}/decline", srv.DeclineInvite)
-	mux.HandleFunc("POST /api/conversations/{id}/rename", srv.RenameConversation)
-	mux.HandleFunc("DELETE /api/conversations/{id}/members/{username}", srv.RemoveMember)
+	mux.HandleFunc("POST /api/invites/{id}/accept", sameOrigin(srv.AcceptInvite))
+	mux.HandleFunc("POST /api/invites/{id}/decline", sameOrigin(srv.DeclineInvite))
+	mux.HandleFunc("POST /api/conversations/{id}/rename", sameOrigin(srv.RenameConversation))
+	mux.HandleFunc("DELETE /api/conversations/{id}/members/{did}", sameOrigin(srv.RemoveMember))
 
-	mux.HandleFunc("POST /api/upload", srv.UploadVideo)
+	mux.HandleFunc("POST /api/upload", sameOrigin(srv.UploadVideo))
 	mux.HandleFunc("GET /api/videos", srv.ListVideos)
-	mux.HandleFunc("DELETE /api/videos/{id}", srv.DeleteVideo)
+	mux.HandleFunc("DELETE /api/videos/{id}", sameOrigin(srv.DeleteVideo))
 	mux.HandleFunc("GET /api/videos/{id}/stream", srv.StreamVideo)
 	mux.HandleFunc("GET /api/videos/{id}/poster", srv.PosterVideo)
+}
+
+// requireSameOrigin rejects state-changing requests a browser marks as coming
+// from another site.
+func (s *Server) requireSameOrigin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.sameOriginMutation(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+// sameOriginMutation reports whether a mutation came from this app's own pages.
+// Browsers send at least one of Origin, Sec-Fetch-Site and Referer; a request
+// carrying none of them is not a cross-site browser request and is allowed.
+func (s *Server) sameOriginMutation(r *http.Request) bool {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		return s.sameOriginAllowed(r)
+	}
+	switch site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site {
+	case "":
+	case "same-origin", "none":
+		return true
+	default:
+		return false
+	}
+	referer := strings.TrimSpace(r.Header.Get("Referer"))
+	if referer == "" {
+		return true
+	}
+	parsed, err := url.Parse(referer)
+	if err != nil {
+		return false
+	}
+	return s.allowedOrigin(r, parsed)
+}
+
+// requestHostAllowed reports whether the request was addressed to the host this
+// server is published under. An empty AllowedHost skips the check.
+func (s *Server) requestHostAllowed(r *http.Request) bool {
+	if s.AllowedHost == "" {
+		return true
+	}
+	return strings.EqualFold(r.Host, s.AllowedHost)
+}
+
+// sameOriginAllowed reports whether a browser Origin header names the host the
+// request was sent to. A request without an Origin is allowed.
+func (s *Server) sameOriginAllowed(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	return s.allowedOrigin(r, parsed)
+}
+
+// allowedOrigin reports whether parsed names this server's scheme and host.
+func (s *Server) allowedOrigin(r *http.Request, parsed *url.URL) bool {
+	if parsed.Host == "" || parsed.User != nil {
+		return false
+	}
+	wantScheme := "http"
+	if s.OAuthConfig.PublicURL != "" || s.Cookie.Secure {
+		wantScheme = "https"
+	}
+	if !strings.EqualFold(parsed.Scheme, wantScheme) {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, r.Host)
 }

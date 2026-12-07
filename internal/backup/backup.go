@@ -23,6 +23,14 @@ type Options struct {
 	Timestamp time.Time
 }
 
+// stagingPattern names the temporary directory a run writes into before it
+// publishes; pruning only matches published backup_ directories.
+const stagingPattern = ".waffle-backup-tmp-*"
+
+// skippedVideosDirs are upload scratch directories the worker deletes from
+// while a backup runs. Copying them would make a live upload fail a backup.
+var skippedVideosDirs = map[string]bool{"atproto-uploads": true}
+
 // Backup describes a completed backup.
 type Backup struct {
 	Dir       string
@@ -52,26 +60,41 @@ func Run(opts Options) (Backup, error) {
 	}
 
 	tag := opts.Timestamp.UTC().Format("20060102_150405")
-	backupDir := filepath.Join(opts.BackupDir, "backup_"+tag)
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+
+	// Build the backup in a private staging directory, so a failure or a crash
+	// never leaves a half-written directory under a backup_ name.
+	if err := os.MkdirAll(opts.BackupDir, 0o700); err != nil {
 		return Backup{}, fmt.Errorf("create backup dir: %w", err)
 	}
+	tmpDir, err := os.MkdirTemp(opts.BackupDir, stagingPattern)
+	if err != nil {
+		return Backup{}, fmt.Errorf("create staging dir: %w", err)
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
 
-	dbBackupPath := filepath.Join(backupDir, "waffle.db")
+	dbBackupPath := filepath.Join(tmpDir, "waffle.db")
 	if err := backupDB(opts.DBPath, dbBackupPath); err != nil {
-		_ = os.RemoveAll(backupDir)
 		return Backup{}, fmt.Errorf("backup database: %w", err)
 	}
 
-	videosBackupDir := filepath.Join(backupDir, "videos")
+	videosBackupDir := filepath.Join(tmpDir, "videos")
 	if err := os.MkdirAll(videosBackupDir, 0o755); err != nil {
-		_ = os.RemoveAll(backupDir)
 		return Backup{}, fmt.Errorf("create videos backup dir: %w", err)
 	}
 	if err := copyDir(opts.VideosDir, videosBackupDir); err != nil {
-		_ = os.RemoveAll(backupDir)
 		return Backup{}, fmt.Errorf("backup videos: %w", err)
 	}
+
+	backupDir, err := publish(tmpDir, opts.BackupDir, "backup_"+tag)
+	if err != nil {
+		return Backup{}, err
+	}
+	published = true
 
 	if err := prune(opts.BackupDir, opts.Retention); err != nil {
 		slog.Error("failed to prune old backups", "error", err)
@@ -79,10 +102,31 @@ func Run(opts Options) (Backup, error) {
 
 	return Backup{
 		Dir:       backupDir,
-		DBPath:    dbBackupPath,
-		VideosDir: videosBackupDir,
+		DBPath:    filepath.Join(backupDir, "waffle.db"),
+		VideosDir: filepath.Join(backupDir, "videos"),
 		CreatedAt: opts.Timestamp.UTC(),
 	}, nil
+}
+
+// publish renames the finished staging directory into place. A second run in
+// the same second gets a numeric suffix, so it never lands on, or replaces, an
+// existing backup.
+func publish(tmpDir, backupDir, name string) (string, error) {
+	for attempt := 0; ; attempt++ {
+		candidate := filepath.Join(backupDir, name)
+		if attempt > 0 {
+			candidate = filepath.Join(backupDir, fmt.Sprintf("%s-%d", name, attempt))
+		}
+		if _, err := os.Lstat(candidate); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return "", fmt.Errorf("inspect backup target: %w", err)
+		}
+		if err := os.Rename(tmpDir, candidate); err != nil {
+			return "", fmt.Errorf("publish backup: %w", err)
+		}
+		return candidate, nil
+	}
 }
 
 func backupDB(srcPath, dstPath string) error {
@@ -109,6 +153,9 @@ func copyDir(src, dst string) error {
 	}
 
 	for _, entry := range entries {
+		if skippedVideosDirs[entry.Name()] {
+			continue
+		}
 		srcPath := filepath.Join(src, entry.Name())
 		dstPath := filepath.Join(dst, entry.Name())
 

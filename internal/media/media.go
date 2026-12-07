@@ -1,6 +1,5 @@
 // Package media holds the FFmpeg probing, encoding, remuxing and poster logic
-// shared by the SQLite and AT Protocol backends. It depends only on the
-// standard library.
+// used by the AT Protocol backend. It depends only on the standard library.
 package media
 
 import (
@@ -27,6 +26,14 @@ const (
 	RemuxMaxBitRate = 4_000_000
 )
 
+// allowedFormats are the self-contained container formats an upload may use.
+// Streaming, playlist and concat formats are rejected.
+var allowedFormats = map[string]bool{
+	"mov": true, "mp4": true, "m4a": true, "3gp": true, "3g2": true, "mj2": true,
+	"matroska": true, "webm": true,
+	"avi": true,
+}
+
 // Probe is the subset of ffprobe output the encoders care about.
 type Probe struct {
 	VideoStreams   int
@@ -43,7 +50,9 @@ type Probe struct {
 	Width          int
 	Height         int
 	// Rotation is the display rotation in degrees, or 0 for an upright stream.
-	Rotation   int
+	Rotation int
+	// FormatName is ffprobe's comma-separated container format names.
+	FormatName string
 	FPS        float64
 	BitRate    int64
 	DurationMs int64
@@ -54,7 +63,8 @@ func ProbeArgs(path string) []string {
 	return []string{
 		"-v", "error",
 		"-print_format", "json",
-		"-show_entries", "format=duration,bit_rate:stream=codec_type,codec_name,profile,level,pix_fmt,width,height,avg_frame_rate,color_transfer,color_primaries,channels:stream_tags=rotate:stream_side_data=rotation",
+		"-show_entries", "format=duration,bit_rate,format_name:stream=codec_type,codec_name,profile,level,pix_fmt,width,height,avg_frame_rate,color_transfer,color_primaries,channels:stream_tags=rotate:stream_side_data=rotation",
+		"-protocol_whitelist", "file,pipe",
 		path,
 	}
 }
@@ -62,8 +72,9 @@ func ProbeArgs(path string) []string {
 type probeDocument struct {
 	Streams []probeStream `json:"streams"`
 	Format  struct {
-		Duration string `json:"duration"`
-		BitRate  string `json:"bit_rate"`
+		Duration   string `json:"duration"`
+		BitRate    string `json:"bit_rate"`
+		FormatName string `json:"format_name"`
 	} `json:"format"`
 }
 
@@ -87,7 +98,6 @@ type probeStream struct {
 	} `json:"side_data_list"`
 }
 
-// ParseProbe decodes ffprobe JSON into a Probe.
 func ParseProbe(out []byte) (Probe, error) {
 	var doc probeDocument
 	if err := json.Unmarshal(out, &doc); err != nil {
@@ -124,10 +134,23 @@ func ParseProbe(out []byte) (Probe, error) {
 	}
 
 	p.BitRate = parseInt(doc.Format.BitRate)
+	p.FormatName = doc.Format.FormatName
 	if sec, ok := parseFloat(doc.Format.Duration); ok && sec > 0 {
 		p.DurationMs = int64(math.Round(sec * 1000))
 	}
 	return p, nil
+}
+
+// formatAllowed reports whether a probed container format is one this package
+// is willing to hand to FFmpeg.
+func formatAllowed(formatName string) bool {
+	names := strings.Split(formatName, ",")
+	for _, name := range names {
+		if !allowedFormats[strings.TrimSpace(name)] {
+			return false
+		}
+	}
+	return true
 }
 
 // streamRotation reports the display rotation of a stream, preferring a
@@ -192,8 +215,7 @@ func parseInt(value string) int64 {
 }
 
 // CanRemux reports whether a stream can be copied into an MP4 container
-// without re-encoding. It is deliberately conservative: any doubt means
-// transcode.
+// without re-encoding. Any doubt means transcode.
 func CanRemux(p Probe) bool {
 	if p.VideoStreams != 1 || p.AudioStreams > 1 {
 		return false
@@ -250,10 +272,15 @@ func CanRemux(p Probe) bool {
 	return true
 }
 
+// inputArgs is the input specification every invocation shares. The protocol
+// whitelist must precede the input it constrains.
+func inputArgs(in string) []string {
+	return []string{"-protocol_whitelist", "file,pipe", "-i", in}
+}
+
 // TranscodeArgs builds the H.264/AAC encode used when a remux is unsafe.
 func TranscodeArgs(in, out string) []string {
-	return []string{
-		"-i", in,
+	return append(inputArgs(in),
 		"-map", "0:v:0",
 		"-map", "0:a:0?",
 		"-map_metadata", "-1",
@@ -275,13 +302,12 @@ func TranscodeArgs(in, out string) []string {
 		"-movflags", "+faststart",
 		"-y",
 		out,
-	}
+	)
 }
 
 // RemuxArgs builds the stream-copy invocation for compliant sources.
 func RemuxArgs(in, out string) []string {
-	return []string{
-		"-i", in,
+	return append(inputArgs(in),
 		"-map", "0:v:0",
 		"-map", "0:a:0?",
 		"-map_metadata", "-1",
@@ -290,20 +316,19 @@ func RemuxArgs(in, out string) []string {
 		"-movflags", "+faststart",
 		"-y",
 		out,
-	}
+	)
 }
 
 // PosterArgs builds the single-frame JPEG extraction invocation.
 func PosterArgs(seek, in, out string) []string {
-	return []string{
-		"-ss", seek,
-		"-i", in,
+	args := append([]string{"-ss", seek}, inputArgs(in)...)
+	return append(args,
 		"-frames:v", "1",
 		"-vf", "scale='min(640,iw)':-2",
 		"-q:v", "5",
 		"-y",
 		out,
-	}
+	)
 }
 
 // ProbeFn reads stream metadata. It is a variable so tests can replace it.
@@ -334,6 +359,11 @@ func Transcode(ctx context.Context, in, out string) (remuxed bool, err error) {
 	probe, err := ProbeFn(ctx, in)
 	if err != nil {
 		return false, fmt.Errorf("probe %s: %w", in, err)
+	}
+	// An upload whose container cannot be identified, or which is a playlist or
+	// stream wrapper, never reaches FFmpeg.
+	if !formatAllowed(probe.FormatName) {
+		return false, fmt.Errorf("input %s has unsupported container format %q", in, probe.FormatName)
 	}
 
 	if CanRemux(probe) {
@@ -386,7 +416,6 @@ func Poster(ctx context.Context, video, poster string) error {
 	return nil
 }
 
-// fileHasBytes reports whether path exists and is nonempty.
 func fileHasBytes(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Size() > 0

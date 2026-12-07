@@ -46,18 +46,8 @@ type AuthWiring struct {
 	Sealer   *session.Sealer
 }
 
-// NewAuthWiring builds the AT Protocol session dependencies: the sealed account
-// store, password sign-in, and credential minting.
-func NewAuthWiring(db *storage.DB, cfg config.Config, httpClient *http.Client, resolve func(context.Context, string) (string, error), sp SpacesAPI) (AccountSource, PasswordLogin, CredentialSource, error) {
-	wiring, err := BuildAuthWiring(db, cfg, httpClient, resolve, sp)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return wiring.Accounts, wiring.Login, wiring.Creds, nil
-}
-
-// BuildAuthWiring is NewAuthWiring with the concrete account store and sealer,
-// so callers that wire OAuth can attach the refresher.
+// BuildAuthWiring builds the AT Protocol session dependencies: the sealed
+// account store, password sign-in, and credential minting.
 func BuildAuthWiring(db *storage.DB, cfg config.Config, httpClient *http.Client, resolve func(context.Context, string) (string, error), sp SpacesAPI) (*AuthWiring, error) {
 	if db == nil {
 		return nil, errors.New("atbackend: database is required for auth wiring")
@@ -259,7 +249,6 @@ func writeLoginErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// sessionMaxAge is how long a browser session lasts.
 func (s *Server) sessionMaxAge() time.Duration {
 	if s.Cookie.MaxAge > 0 {
 		return time.Duration(s.Cookie.MaxAge) * time.Second
@@ -267,7 +256,6 @@ func (s *Server) sessionMaxAge() time.Duration {
 	return defaultSessionMaxAge
 }
 
-// setSessionCookie writes the AT Protocol session cookie.
 func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	maxAge := int(s.sessionMaxAge() / time.Second)
 	http.SetCookie(w, &http.Cookie{
@@ -281,7 +269,6 @@ func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
 	})
 }
 
-// clearSessionCookie removes the AT Protocol session cookie.
 func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     ATPSessionCookieName,
@@ -294,7 +281,6 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-// sessionTokenFromRequest reads the raw session cookie value.
 func sessionTokenFromRequest(r *http.Request) (string, bool) {
 	cookie, err := r.Cookie(ATPSessionCookieName)
 	if err != nil {
@@ -314,7 +300,6 @@ func hashSessionToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// newSessionToken returns a fresh random session token.
 func newSessionToken() (string, error) {
 	b := make([]byte, sessionTokenBytes)
 	if _, err := rand.Read(b); err != nil {

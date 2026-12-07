@@ -35,8 +35,8 @@ func TestTranscodeArgsOrientationAndEven(t *testing.T) {
 	if got := args[len(args)-1]; got != "out.mp4" {
 		t.Fatalf("expected output path last, got %q", got)
 	}
-	if got := args[0]; got != "-i" {
-		t.Fatalf("expected input flag first, got %q", got)
+	if input := argValue(args, "-i"); input != "in.mov" {
+		t.Fatalf("expected the input after -i, got %q", input)
 	}
 }
 
@@ -117,7 +117,7 @@ func TestParseProbeReadsIPhoneHEVCAndRotation(t *testing.T) {
 				"channels": 2
 			}
 		],
-		"format": {"duration": "12.512", "bit_rate": "8000000"}
+		"format": {"duration": "12.512", "bit_rate": "8000000", "format_name": "mov,mp4,m4a,3gp,3g2,mj2"}
 	}`)
 
 	p, err := ParseProbe(out)
@@ -153,6 +153,9 @@ func TestParseProbeReadsIPhoneHEVCAndRotation(t *testing.T) {
 	}
 	if p.DurationMs != 12512 {
 		t.Fatalf("duration ms = %d", p.DurationMs)
+	}
+	if p.FormatName != "mov,mp4,m4a,3gp,3g2,mj2" {
+		t.Fatalf("format name = %q", p.FormatName)
 	}
 }
 
@@ -233,6 +236,85 @@ func TestCanRemux(t *testing.T) {
 	}
 }
 
+func TestArgBuildersRestrictInputProtocols(t *testing.T) {
+	cases := map[string]struct {
+		args  []string
+		input string
+	}{
+		"probe":     {ProbeArgs("/tmp/clip.mov"), "/tmp/clip.mov"},
+		"transcode": {TranscodeArgs("in.mov", "out.mp4"), "in.mov"},
+		"remux":     {RemuxArgs("in.mov", "out.mp4"), "in.mov"},
+		"poster":    {PosterArgs("00:00:01", "in.mov", "poster.jpg"), "in.mov"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			idx := slices.Index(tc.args, "-protocol_whitelist")
+			if idx < 0 || idx+1 >= len(tc.args) || tc.args[idx+1] != "file,pipe" {
+				t.Fatalf("missing local protocol whitelist in %v", tc.args)
+			}
+			input := slices.Index(tc.args, tc.input)
+			if input < 0 {
+				t.Fatalf("input %q missing from %v", tc.input, tc.args)
+			}
+			if idx > input {
+				t.Fatalf("whitelist must precede the input: %v", tc.args)
+			}
+		})
+	}
+}
+
+func TestParseProbeReadsFormatName(t *testing.T) {
+	out := []byte(`{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"duration":"1.0","bit_rate":"1000","format_name":"mov,mp4,m4a,3gp,3g2,mj2"}}`)
+
+	p, err := ParseProbe(out)
+	if err != nil {
+		t.Fatalf("ParseProbe: %v", err)
+	}
+	if p.FormatName != "mov,mp4,m4a,3gp,3g2,mj2" {
+		t.Fatalf("format name = %q", p.FormatName)
+	}
+}
+
+func TestFormatAllowed(t *testing.T) {
+	for _, format := range []string{"mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm", "avi", " mov , mp4 "} {
+		if !formatAllowed(format) {
+			t.Errorf("formatAllowed(%q) = false, want true", format)
+		}
+	}
+	for _, format := range []string{"", "hls", "concat", "mov,hls", "image2", "mp3"} {
+		if formatAllowed(format) {
+			t.Errorf("formatAllowed(%q) = true, want false", format)
+		}
+	}
+}
+
+func TestTranscodeRejectsUnsafeContainers(t *testing.T) {
+	previousProbe := ProbeFn
+	previousRun := ffmpegRun
+	t.Cleanup(func() {
+		ProbeFn = previousProbe
+		ffmpegRun = previousRun
+	})
+
+	runs := 0
+	ffmpegRun = func(context.Context, []string) error {
+		runs++
+		return nil
+	}
+
+	for _, format := range []string{"hls", "concat", "image2", ""} {
+		ProbeFn = func(context.Context, string) (Probe, error) {
+			return Probe{VideoStreams: 1, VideoCodec: "h264", FormatName: format}, nil
+		}
+		if _, err := Transcode(context.Background(), "in.m3u8", "out.mp4"); err == nil {
+			t.Fatalf("format %q: expected Transcode to reject the input", format)
+		}
+	}
+	if runs != 0 {
+		t.Fatalf("ffmpeg ran %d times on rejected containers", runs)
+	}
+}
+
 func TestTranscodeFallsBackWhenRemuxFails(t *testing.T) {
 	previousProbe := ProbeFn
 	previousRun := ffmpegRun
@@ -253,6 +335,7 @@ func TestTranscodeFallsBackWhenRemuxFails(t *testing.T) {
 			Height:       720,
 			FPS:          30,
 			BitRate:      2_000_000,
+			FormatName:   "mov,mp4,m4a,3gp,3g2,mj2",
 		}, nil
 	}
 
