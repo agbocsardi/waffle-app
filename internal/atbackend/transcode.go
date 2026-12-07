@@ -3,14 +3,14 @@ package atbackend
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"math"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
+
+	"waffle-app/internal/media"
 )
 
 const (
@@ -18,8 +18,6 @@ const (
 	transcodeTimeout = 20 * time.Minute
 	// posterTimeout bounds one FFmpeg poster extraction.
 	posterTimeout = 2 * time.Minute
-	// posterSeek is how far into the clip the poster frame is taken.
-	posterSeek = "00:00:01"
 	// probeTimeout bounds one FFprobe duration probe.
 	probeTimeout = 10 * time.Second
 )
@@ -80,14 +78,14 @@ type TranscodeFunc func(inputPath, outputPath, posterPath string) error
 var TranscodeFn TranscodeFunc = ffmpegTranscode
 
 // ffmpegTranscode is the default TranscodeFunc: iPhone-friendly H.264/AAC MP4
-// with a JPEG poster frame.
+// with a JPEG poster frame, using the encoding rules shared with the SQLite
+// backend.
 func ffmpegTranscode(inputPath, outputPath, posterPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), transcodeTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "ffmpeg", atpTranscodeArgs(inputPath, outputPath)...)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg: %w: %s", err, tailLine(output))
+	if _, err := media.Transcode(ctx, inputPath, outputPath); err != nil {
+		return err
 	}
 
 	if posterPath == "" {
@@ -97,50 +95,9 @@ func ffmpegTranscode(inputPath, outputPath, posterPath string) error {
 	posterCtx, posterCancel := context.WithTimeout(context.Background(), posterTimeout)
 	defer posterCancel()
 
-	poster := exec.CommandContext(posterCtx, "ffmpeg", atpPosterArgs(outputPath, posterPath)...)
-	if output, err := poster.CombinedOutput(); err != nil {
+	if err := media.Poster(posterCtx, outputPath, posterPath); err != nil {
 		// A missing poster only costs the feed its thumbnail.
-		slog.Warn("atproto upload: poster extraction failed", "error", err, "ffmpeg_output", tailLine(output))
-		os.Remove(posterPath)
+		slog.Warn("atproto upload: poster extraction failed", "error", err)
 	}
 	return nil
-}
-
-// atpTranscodeArgs builds the baseline H.264/AAC invocation with faststart.
-func atpTranscodeArgs(inputPath, outputPath string) []string {
-	return []string{
-		"-i", inputPath,
-		"-vf", "scale='min(1280,iw)':-2",
-		"-c:v", "libx264",
-		"-profile:v", "baseline",
-		"-level", "3.1",
-		"-pix_fmt", "yuv420p",
-		"-c:a", "aac",
-		"-movflags", "+faststart",
-		"-y",
-		outputPath,
-	}
-}
-
-// atpPosterArgs builds the single-frame JPEG extraction invocation.
-func atpPosterArgs(videoPath, posterPath string) []string {
-	return []string{
-		"-ss", posterSeek,
-		"-i", videoPath,
-		"-frames:v", "1",
-		"-vf", "scale='min(640,iw)':-2",
-		"-q:v", "3",
-		"-y",
-		posterPath,
-	}
-}
-
-// tailLine returns the last non-empty line of command output, bounded for logs.
-func tailLine(out []byte) string {
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	last := strings.TrimSpace(lines[len(lines)-1])
-	if len(last) > 500 {
-		return last[len(last)-500:]
-	}
-	return last
 }

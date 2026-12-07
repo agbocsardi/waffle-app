@@ -152,6 +152,11 @@ func registerSQLite(mux *http.ServeMux, cfg config.Config, db *storage.DB) (func
 	transcodeQueue := videos.NewQueue(cfg.TranscodeWorkers, cfg.TranscodeQueue, db)
 	transcodeQueue.Start()
 
+	// Resume uploads that were interrupted by the last shutdown.
+	if err := videos.Recover(db, transcodeQueue, cfg.VideosDir); err != nil {
+		slog.Error("startup recovery failed", "error", err)
+	}
+
 	// Initialize upload limits
 	cookieConfig := auth.CookieConfig{Secure: cfg.SecureCookies, MaxAge: cfg.SessionMaxAge}
 	rateLimiter := videos.NewRateLimiter(cfg.UploadRateLimit, time.Duration(cfg.UploadRateWindow)*time.Second)

@@ -453,3 +453,92 @@ func TestDeleteVideo_NotFound(t *testing.T) {
 		t.Fatalf("DeleteVideo missing: %v", err)
 	}
 }
+
+func TestMarkVideoReadyUpdatesQuota(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4", 900); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	if err := db.MarkVideoReady("vid-1", 250); err != nil {
+		t.Fatalf("MarkVideoReady: %v", err)
+	}
+
+	video, err := db.GetVideoByID("vid-1")
+	if err != nil {
+		t.Fatalf("GetVideoByID: %v", err)
+	}
+	if video == nil || video.Status != "ready" {
+		t.Fatalf("expected status ready, got %+v", video)
+	}
+
+	used, err := db.GetTotalStorageByUploader("alice")
+	if err != nil {
+		t.Fatalf("GetTotalStorageByUploader: %v", err)
+	}
+	if used != 250 {
+		t.Fatalf("expected quota to use the final size 250, got %d", used)
+	}
+}
+
+func TestMarkVideoFailedClearsQuota(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	if err := db.CreateVideo("vid-1", "conv-1", "alice", "/videos/conv-1/vid-1.mp4", 900); err != nil {
+		t.Fatalf("CreateVideo: %v", err)
+	}
+
+	if err := db.MarkVideoFailed("vid-1"); err != nil {
+		t.Fatalf("MarkVideoFailed: %v", err)
+	}
+
+	video, err := db.GetVideoByID("vid-1")
+	if err != nil {
+		t.Fatalf("GetVideoByID: %v", err)
+	}
+	if video == nil || video.Status != "error" {
+		t.Fatalf("expected status error, got %+v", video)
+	}
+
+	used, err := db.GetTotalStorageByUploader("alice")
+	if err != nil {
+		t.Fatalf("GetTotalStorageByUploader: %v", err)
+	}
+	if used != 0 {
+		t.Fatalf("expected quota cleared, got %d", used)
+	}
+}
+
+func TestListPendingVideosReturnsOnlyPending(t *testing.T) {
+	db := newTestDB(t)
+
+	if err := db.CreateConversation("conv-1", "invite-abc", "Test Group"); err != nil {
+		t.Fatalf("CreateConversation: %v", err)
+	}
+	for _, id := range []string{"vid-1", "vid-2", "vid-3"} {
+		if err := db.CreateVideo(id, "conv-1", "alice", "/videos/conv-1/"+id+".mp4", 10); err != nil {
+			t.Fatalf("CreateVideo %s: %v", id, err)
+		}
+	}
+	if err := db.MarkVideoReady("vid-2", 10); err != nil {
+		t.Fatalf("MarkVideoReady: %v", err)
+	}
+	if err := db.MarkVideoFailed("vid-3"); err != nil {
+		t.Fatalf("MarkVideoFailed: %v", err)
+	}
+
+	pending, err := db.ListPendingVideos()
+	if err != nil {
+		t.Fatalf("ListPendingVideos: %v", err)
+	}
+	if len(pending) != 1 || pending[0].ID != "vid-1" {
+		t.Fatalf("expected only vid-1 pending, got %+v", pending)
+	}
+}

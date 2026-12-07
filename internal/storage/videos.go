@@ -49,6 +49,60 @@ func (db *DB) UpdateVideoStatus(id, status string) error {
 	return nil
 }
 
+// MarkVideoReady publishes a finished video and records the size it counts
+// against its uploader's quota.
+func (db *DB) MarkVideoReady(id string, sizeBytes int64) error {
+	_, err := db.Exec(
+		`UPDATE videos SET status = 'ready', size_bytes = ? WHERE id = ?`,
+		sizeBytes, id,
+	)
+	if err != nil {
+		return fmt.Errorf("mark video ready: %w", err)
+	}
+	return nil
+}
+
+// MarkVideoFailed fails a video and zeroes its size so a broken upload stops
+// counting against its uploader's quota.
+func (db *DB) MarkVideoFailed(id string) error {
+	_, err := db.Exec(
+		`UPDATE videos SET status = 'error', size_bytes = 0 WHERE id = ?`,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("mark video failed: %w", err)
+	}
+	return nil
+}
+
+// ListPendingVideos returns every video whose transcode has not finished, so
+// startup recovery can resume them.
+func (db *DB) ListPendingVideos() ([]Video, error) {
+	rows, err := db.Query(`
+		SELECT id, conversation_id, uploader, filename, status, uploaded_at
+		FROM videos
+		WHERE status = 'pending'
+		ORDER BY uploaded_at
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list pending videos: %w", err)
+	}
+	defer rows.Close()
+
+	var videos []Video
+	for rows.Next() {
+		v := Video{}
+		if err := rows.Scan(&v.ID, &v.ConversationID, &v.Uploader, &v.Filename, &v.Status, &v.UploadedAt); err != nil {
+			return nil, fmt.Errorf("scan pending video: %w", err)
+		}
+		videos = append(videos, v)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list pending videos: %w", err)
+	}
+	return videos, nil
+}
+
 func (db *DB) GetVideoByID(id string) (*Video, error) {
 	row := db.QueryRow(`
 		SELECT id, conversation_id, uploader, filename, status, uploaded_at
