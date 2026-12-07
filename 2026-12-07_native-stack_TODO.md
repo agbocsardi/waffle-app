@@ -12,9 +12,10 @@
 - [x] Host the static dev client metadata + assetlinks.json (agbocsardi.github.io)
 - [x] Wire Android sign-in: Custom Tabs + verified app link callback (Keystore DPoP key, sealed session, refresh, sign-out)
 - [x] Core: handle (DNS TXT) resolution on mobile: `mobile.SetDNSServers`
-- [ ] Android/iOS apps call `SetDNSServers` with the device DNS before StartLogin and on network change
+- [x] Android/iOS apps call `SetDNSServers` with the device DNS at launch and on network change
 - [x] Native sign-in end-to-end against Snowglobe in Go (`TestSnowglobeNativeSignIn`: login, DPoP request, refresh rotation, replay = reauth, cross-PDS)
-- [ ] Native sign-in tap-through on Snowglobe: emulator + simulator via `SetDevNetwork` + proxy/CA in the in-app browser (before any real-account test)
+- [x] Native sign-in tap-through on Snowglobe: Android (Alice, Bob) + iOS (Alice), restart persistence, sign-out (`docs/dev-snowglobe.md`)
+- [ ] Real-account sign-in on a physical phone (user)
 - [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
@@ -79,3 +80,10 @@ cooperative pool (refresh serialised explicitly), stale DPoP keys cleaned up,
 build-core-mobile takes android|ios. Review claimed access control makes the
 software key non-exportable; a simulator probe showed it does not, so the spec
 now documents the software fallback as exportable and simulator-only.
+J merged: debug-only Snowglobe wiring (CA injected from WAFFLE_DEV_CA, never
+committed; release builds verified clean on both platforms, even with the env
+var set), device DNS reported in all builds. Tap-through passed on the Android
+emulator (Alice, Bob) and iOS simulator (Alice), incl. restart persistence and
+sign-out. Review fixes: iOS re-reports DNS on network change (NWPathMonitor),
+res_9_ndestroy, doc wording. Mac Wi-Fi auto-proxy was enabled for the iOS run
+and turned off again (a disabled PAC URL string remains).
