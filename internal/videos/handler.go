@@ -61,6 +61,11 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if h.RateLimiter != nil && !h.RateLimiter.Allow(session.Username) {
+		slog.Warn("upload rate limit exceeded", "username", session.Username)
+		http.Error(w, "upload rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 	mr, err := r.MultipartReader()
@@ -269,8 +274,8 @@ func (h *Handler) stageUpload(part *multipart.Part) (string, int64, error) {
 	return path, n, nil
 }
 
-// authorizeUpload checks membership and the rate limit, writing the error
-// response itself. It must run before the file part is read.
+// authorizeUpload checks conversation membership, writing the error response
+// itself. It runs before the file part is read when conversation_id arrives first.
 func (h *Handler) authorizeUpload(w http.ResponseWriter, session *auth.Session, conversationID string) bool {
 	isMember, err := h.DB.IsMember(conversationID, session.Username)
 	if err != nil {
@@ -281,12 +286,6 @@ func (h *Handler) authorizeUpload(w http.ResponseWriter, session *auth.Session, 
 	if !isMember {
 		slog.Warn("upload attempted by non-member", "username", session.Username, "conversation_id", conversationID)
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return false
-	}
-
-	if h.RateLimiter != nil && !h.RateLimiter.Allow(session.Username) {
-		slog.Warn("upload rate limit exceeded", "username", session.Username)
-		http.Error(w, "upload rate limit exceeded", http.StatusTooManyRequests)
 		return false
 	}
 	return true
@@ -486,6 +485,7 @@ func serveVideoFile(w http.ResponseWriter, r *http.Request, path, id, contentTyp
 
 	h := w.Header()
 	h.Set("Content-Type", contentType)
+	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("ETag", fmt.Sprintf("%q", tag))
 	h.Set("Cache-Control", "private, no-cache")
 

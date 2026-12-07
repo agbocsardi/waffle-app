@@ -1317,13 +1317,24 @@ function uploadVideo() {
             handleSessionExpired();
             return;
         }
+        const stillInConversation = selectedConversation && selectedConversation.id === conversationId;
         if (request.status >= 200 && request.status < 300) {
-            uploadStatus.textContent = 'Upload complete. Processing video…';
             fileInput.value = '';
-            document.getElementById('file-picker-label').textContent = 'Choose a video';
+            const uploadBtn = document.getElementById('upload-button');
+            if (uploadBtn) {
+                uploadBtn.disabled = true;
+            }
+            document.getElementById('file-picker-label').textContent = 'No video selected';
+            if (!stillInConversation) {
+                return;
+            }
+            uploadStatus.textContent = 'Upload complete. Processing video…';
             // A fresh upload means something new is worth watching closely.
             resetVideoPollBackoff();
             loadVideos(conversationId);
+            return;
+        }
+        if (!stillInConversation) {
             return;
         }
         let errMsg = 'Upload failed';
@@ -1442,15 +1453,19 @@ function renderVideoMedia(video) {
         poster.appendChild(duration);
     }
 
-    poster.addEventListener('click', () => playVideoPoster(poster, video));
+    poster.dataset.streamUrl = video.stream_url || '';
+    poster.dataset.posterUrl = video.poster_url || '';
+    poster.addEventListener('click', () => playVideoPoster(poster));
     return poster;
 }
 
 // playVideoPoster swaps the poster for a real <video> and starts it. iOS
 // Safari only grants playback started inside the tap handler, so nothing here
 // may await: build, insert, and play synchronously.
-function playVideoPoster(poster, video) {
-    if (!video.stream_url) {
+function playVideoPoster(poster) {
+    const streamUrl = poster.dataset.streamUrl || '';
+    const posterUrl = poster.dataset.posterUrl || '';
+    if (!streamUrl) {
         return;
     }
     const player = document.createElement('video');
@@ -1458,9 +1473,9 @@ function playVideoPoster(poster, video) {
     player.playsInline = true;
     player.setAttribute('playsinline', '');
     player.preload = 'auto';
-    player.src = video.stream_url;
-    if (video.poster_url) {
-        player.poster = video.poster_url;
+    player.src = streamUrl;
+    if (posterUrl) {
+        player.poster = posterUrl;
     }
     if (poster.parentNode) {
         poster.parentNode.replaceChild(player, poster);
@@ -1565,6 +1580,9 @@ function patchVideoPoster(poster, video) {
     } else if (duration) {
         duration.remove();
     }
+
+    poster.dataset.streamUrl = video.stream_url || '';
+    poster.dataset.posterUrl = video.poster_url || '';
 
     let img = poster.querySelector('img');
     if (video.poster_url) {
@@ -1692,6 +1710,7 @@ function scheduleVideoPoll(conversationId) {
 }
 
 async function loadVideos(conversationId) {
+    clearVideoPollTimer();
     const seq = ++videosLoadSeq;
     try {
         const response = await fetch(`/api/videos?conversation_id=${conversationId}`);

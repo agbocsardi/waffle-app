@@ -50,14 +50,18 @@ func (db *DB) UpdateVideoStatus(id, status string) error {
 }
 
 // MarkVideoReady publishes a finished video and records the size it counts
-// against its uploader's quota.
+// against its uploader's quota. Returns sql.ErrNoRows if the row was deleted
+// while transcoding was in flight.
 func (db *DB) MarkVideoReady(id string, sizeBytes int64) error {
-	_, err := db.Exec(
+	res, err := db.Exec(
 		`UPDATE videos SET status = 'ready', size_bytes = ? WHERE id = ?`,
 		sizeBytes, id,
 	)
 	if err != nil {
 		return fmt.Errorf("mark video ready: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return sql.ErrNoRows
 	}
 	return nil
 }

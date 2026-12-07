@@ -2,6 +2,8 @@ package videos
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -42,6 +44,13 @@ func transcode(db *storage.DB, videoID, inputPath, outputPath string) {
 
 			size := outputSize(videoID, outputPath)
 			if err := db.MarkVideoReady(videoID, size); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					slog.Info("video deleted during transcoding; removing output files", "video_id", videoID)
+					removeIfExists(videoID, "output file", outputPath)
+					removeIfExists(videoID, "poster file", posterPathFor(outputPath))
+					removeIfExists(videoID, "original file", inputPath)
+					return
+				}
 				slog.Error("failed to update video status to ready; retaining original for recovery", "error", err, "video_id", videoID)
 				return
 			}

@@ -1143,10 +1143,13 @@ func writeUpload(src io.Reader, path string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
 
 	n, err := io.Copy(f, src)
 	if err != nil {
+		f.Close()
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
 		return 0, err
 	}
 	return n, nil

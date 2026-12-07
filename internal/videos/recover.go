@@ -85,7 +85,31 @@ func Recover(db *storage.DB, q *Queue, videosDir string) error {
 		}
 		slog.Info("startup recovery: removed stray original", "video_id", id, "path", path)
 	}
+	sweepStagingParts(videosDir)
 	return nil
+}
+
+// sweepStagingParts removes any crashed top-level upload-*.part staging files.
+func sweepStagingParts(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, "upload-") || !strings.HasSuffix(name, ".part") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			slog.Warn("startup recovery: remove staging part", "path", path, "error", err)
+			continue
+		}
+		slog.Info("startup recovery: removed stray staging part", "path", path)
+	}
 }
 
 // walkOriginals calls fn for every original_<id>.<ext> file under dir.
