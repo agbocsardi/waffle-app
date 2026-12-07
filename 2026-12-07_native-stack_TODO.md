@@ -13,7 +13,8 @@
 - [x] Wire Android sign-in: Custom Tabs + verified app link callback (Keystore DPoP key, sealed session, refresh, sign-out)
 - [x] Core: handle (DNS TXT) resolution on mobile: `mobile.SetDNSServers`
 - [ ] Android/iOS apps call `SetDNSServers` with the device DNS before StartLogin and on network change
-- [ ] Native sign-in end-to-end against Snowglobe (emulator + simulator) before any real-account test
+- [x] Native sign-in end-to-end against Snowglobe in Go (`TestSnowglobeNativeSignIn`: login, DPoP request, refresh rotation, replay = reauth, cross-PDS)
+- [ ] Native sign-in tap-through on Snowglobe: emulator + simulator via `SetDevNetwork` + proxy/CA in the in-app browser (before any real-account test)
 - [ ] Wire iOS sign-in: ASWebAuthenticationSession + `io.github.agbocsardi` scheme
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
@@ -68,3 +69,8 @@ H merged: Go resolves TXT only with its pure-Go client on every platform, and
 without /etc/resolv.conf falls back to loopback; `mobile.SetDNSServers` lets the
 app pass device DNS. Review fixes: doc wording; waived the bundled spec §10
 item 6 rewrite (verified accurate). I running: Snowglobe end-to-end Go test.
+I merged: `mobile.SetDevNetwork(proxy, caPEM, plc)` + live Go E2E sign-in on
+Snowglobe passes (Alice pds-a, Bob pds-b). Review fix: documented that a dev
+proxy is a DID-resolution trust root (dev builds only). Waived nits: no
+concurrent-set test for the mutex (locking verified by reading), brittle page
+regex in the live test helper.
