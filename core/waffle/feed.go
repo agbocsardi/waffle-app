@@ -37,9 +37,11 @@ type FeedEntry struct {
 }
 
 // MergeFeed merges published videos with unfinished uploads, newest first, ties
-// broken by ID descending. A published record is authoritative: an upload of
-// the same author and record key is never shown beside its own record.
-func MergeFeed(published []Video, pending []PendingUpload) []FeedEntry {
+// broken by ID descending. Only current members' entries are shown. A published
+// record is authoritative: an upload of the same author and record key is never
+// shown beside its own record.
+func MergeFeed(published []Video, pending []PendingUpload, memberDIDs []string) []FeedEntry {
+	members := memberSet(memberDIDs)
 	type timedEntry struct {
 		at    time.Time
 		entry FeedEntry
@@ -48,6 +50,9 @@ func MergeFeed(published []Video, pending []PendingUpload) []FeedEntry {
 	entries := make([]timedEntry, 0, len(published)+len(pending))
 	seen := make(map[string]struct{}, len(published))
 	for _, video := range published {
+		if _, ok := members[video.AuthorDID]; !ok {
+			continue
+		}
 		seen[publishedKey(video.AuthorDID, video.RKey)] = struct{}{}
 		entries = append(entries, timedEntry{at: video.CreatedAt, entry: FeedEntry{
 			ID:        video.ID,
@@ -57,6 +62,9 @@ func MergeFeed(published []Video, pending []PendingUpload) []FeedEntry {
 		}})
 	}
 	for _, upload := range pending {
+		if _, ok := members[upload.AuthorDID]; !ok {
+			continue
+		}
 		if _, ok := seen[publishedKey(upload.AuthorDID, upload.ID)]; ok {
 			continue
 		}
@@ -88,12 +96,10 @@ func MergeFeed(published []Video, pending []PendingUpload) []FeedEntry {
 // lastSeen is nil). A video whose author left the conversation no longer
 // counts, and neither does the viewer's own.
 //
-// Timestamps compare at one-second resolution, as the web prototype did.
+// Timestamps compare as UTC instants at one-second resolution, as the web
+// prototype did.
 func UnreadCount(videos []Video, memberDIDs []string, viewerDID string, lastSeen *time.Time) int {
-	members := make(map[string]struct{}, len(memberDIDs))
-	for _, did := range memberDIDs {
-		members[did] = struct{}{}
-	}
+	members := memberSet(memberDIDs)
 
 	var seenAt int64
 	seen := false
@@ -115,6 +121,14 @@ func UnreadCount(videos []Video, memberDIDs []string, viewerDID string, lastSeen
 		count++
 	}
 	return count
+}
+
+func memberSet(dids []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(dids))
+	for _, did := range dids {
+		set[did] = struct{}{}
+	}
+	return set
 }
 
 // publishedKey identifies a record by its author and record key.

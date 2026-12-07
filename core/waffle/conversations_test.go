@@ -79,6 +79,10 @@ func TestConversationName(t *testing.T) {
 	if got := ConversationName(KindDirect, "ignored", "bob.test"); got != "bob.test" {
 		t.Fatalf("direct name = %q, want bob.test", got)
 	}
+	// A 1:1 without a known peer falls back like a group, as the web app did.
+	if got := ConversationName(KindDirect, "", ""); got != UntitledGroupName {
+		t.Fatalf("peerless direct name = %q, want %q", got, UntitledGroupName)
+	}
 	if got := ConversationName(KindGroup, "Friends", "bob.test"); got != "Friends" {
 		t.Fatalf("group name = %q, want Friends", got)
 	}

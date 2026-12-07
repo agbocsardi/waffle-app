@@ -66,9 +66,11 @@ func RenameTitle(title string) (string, bool) {
 }
 
 // ConversationName is what a conversation is called on screen: the other
-// person's handle in a 1:1, otherwise the group's title.
+// person's bare handle in a 1:1, otherwise the group's title. A 1:1 whose peer
+// is unknown falls back like a group. Decorations such as an "@" prefix are
+// left to each app.
 func ConversationName(kind Kind, title, peerHandle string) string {
-	if kind == KindDirect {
+	if kind == KindDirect && peerHandle != "" {
 		return peerHandle
 	}
 	if title == "" {
@@ -95,7 +97,8 @@ func CanInvite(kind Kind, role Role) bool {
 
 // CanWithdrawInvite reports whether role may cancel a pending invitation. The
 // old handler checked the owner role only, so a 1:1 owner may withdraw the
-// peer's invite too; the peer gets it back when they start the 1:1 again.
+// peer's invite too. Only the owner starting the 1:1 again re-issues it; the
+// peer starting it is refused until then.
 func CanWithdrawInvite(role Role) bool {
 	return role == RoleOwner
 }

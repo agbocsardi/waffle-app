@@ -20,7 +20,8 @@ implemented once in `core/waffle` (`conversations.go`, `feed.go`,
 
 A 1:1 has exactly one owner and one peer; the peer is `invited` until they
 accept, then `member`, and `invited` again if they left, declined or were
-withdrawn (starting the 1:1 again re-issues the invitation).
+withdrawn. Only the owner starting the 1:1 again re-issues the invitation; the
+peer starting it is refused until the owner invites them back.
 
 ## 1:1 identity
 
@@ -36,8 +37,10 @@ whichever side started it.
   when it is blank, and truncates it to 100 runes.
 - Renaming trims the requested title and rejects it when blank or longer than
   100 runes; the old title stays.
-- A 1:1 has no title. It is displayed as the peer's handle; an untitled group is
-  displayed as `Untitled group`.
+- A 1:1 has no title. It is displayed as the peer's bare handle; an untitled
+  group, or a 1:1 whose peer is unknown, is displayed as `Untitled group`.
+  Decorations such as an `@` prefix are per-platform presentation, not part of
+  the name.
 
 ## Permissions
 
@@ -59,6 +62,8 @@ the invitee is not a member yet.
 A conversation feed merges published `app.waffle.video` records with uploads
 that are still being published:
 
+- Only entries by current members are shown. Videos and uploads of someone who
+  left or was removed disappear from the feed.
 - A published record is authoritative. An upload is dropped when a published
   record of the same author and record key exists, since the upload publishes
   under that key.
@@ -72,8 +77,10 @@ A video counts as unread for a viewer when all hold:
 - its author is not the viewer,
 - its author is still a member of the conversation,
 - the viewer never opened the conversation, or the video was created after the
-  viewer's last-seen time. Times compare at one-second resolution, as the web
-  prototype did, so a video in the same second as last-seen is not unread.
+  viewer's last-seen time. Times compare as UTC instants at one-second
+  resolution, so a video in the same second as last-seen is not unread. (The web
+  prototype compared the first 19 characters of stored UTC strings; comparing
+  instants gives the same result for UTC and stays correct for other offsets.)
 
 ## Group handles
 
