@@ -87,7 +87,9 @@ class AuthRepository(context: Context) {
         // An unreadable record (corrupt file, or one written by a newer version)
         // cannot be repaired, and its tokens are unusable anyway: start signed out.
         val record = runCatching { store.loadSession() }.getOrNull()
-            ?: return LoadedSession(null, null)
+        val pending = runCatching { store.loadPending() }.getOrNull()
+        KeystoreSigner.deleteUnreferenced(setOfNotNull(record?.keyAlias, pending?.keyAlias))
+        if (record == null) return LoadedSession(null, null)
         if (record.expiresAtUnix - nowSeconds() > REFRESH_AHEAD_SECONDS) {
             return LoadedSession(record, null)
         }

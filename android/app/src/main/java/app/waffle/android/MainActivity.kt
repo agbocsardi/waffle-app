@@ -64,9 +64,10 @@ class MainActivity : ComponentActivity() {
     // handleCallback passes an app-link callback to the core, which is the only
     // place that decides whether it is acceptable (spec §3).
     private fun handleCallback(intent: Intent?) {
-        val url = intent?.data?.toString() ?: return
-        if (!url.startsWith(OAuthConfig.REDIRECT_URI)) return
-        viewModel.onCallback(url)
+        val uri = intent?.data ?: return
+        val redirect = Uri.parse(OAuthConfig.REDIRECT_URI)
+        if (uri.scheme != redirect.scheme || uri.host != redirect.host || uri.path != redirect.path) return
+        viewModel.onCallback(uri.toString())
     }
 
     // openCustomTab uses the system browser, never an embedded WebView, so the

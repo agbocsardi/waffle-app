@@ -53,6 +53,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun urlOpened() = _state.update { it.copy(authorizeUrl = null) }
 
     fun onCallback(callbackUrl: String) {
+        // A stray callback must not consume the pending record of an attempt
+        // that is still starting, nor replace a signed-in session.
+        if (_state.value.busy || _state.value.did != null) return
         _state.update { it.copy(busy = true, notice = null, authorizeUrl = null) }
         viewModelScope.launch {
             try {

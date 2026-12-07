@@ -47,7 +47,7 @@ class KeystoreSigner private constructor(
         // create mints a fresh key per sign-in, as spec §5 requires: a second
         // account on the same device gets its own key and its own tokens.
         fun create(): KeystoreSigner {
-            val alias = "waffle.dpop." + UUID.randomUUID()
+            val alias = ALIAS_PREFIX + UUID.randomUUID()
             val ok = generate(alias, strongBox = true) || generate(alias, strongBox = false)
             check(ok) { "AndroidKeyStore could not create a P-256 DPoP key" }
             return open(alias)
@@ -58,6 +58,17 @@ class KeystoreSigner private constructor(
         fun delete(alias: String) {
             keyStore().deleteEntry(alias)
         }
+
+        // deleteUnreferenced removes DPoP keys left behind by an attempt that
+        // died before its alias was stored, or by an unreadable record.
+        fun deleteUnreferenced(keep: Set<String>) {
+            val store = keyStore()
+            store.aliases().toList()
+                .filter { it.startsWith(ALIAS_PREFIX) && it !in keep }
+                .forEach { store.deleteEntry(it) }
+        }
+
+        private const val ALIAS_PREFIX = "waffle.dpop."
 
         private fun keyStore(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 

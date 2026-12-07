@@ -3,6 +3,7 @@ package app.waffle.android.auth
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.FileOutputStream
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -53,10 +54,16 @@ class SessionStore(filesDir: File) {
     private fun write(file: File, text: String) {
         dir.mkdirs()
         val tmp = File(dir, file.name + ".tmp")
-        tmp.writeBytes(crypto.encrypt(text.encodeToByteArray()))
+        FileOutputStream(tmp).use { out ->
+            out.write(crypto.encrypt(text.encodeToByteArray()))
+            out.fd.sync()
+        }
         if (!tmp.renameTo(file)) {
             file.delete()
-            check(tmp.renameTo(file)) { "cannot replace ${file.name}" }
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+                error("cannot replace ${file.name}")
+            }
         }
     }
 }
