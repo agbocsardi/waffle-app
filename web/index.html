@@ -109,7 +109,15 @@
         .header-actions {
             display: flex;
             align-items: center;
-            gap: 4px;
+            gap: 0;
+            margin-right: -8px;
+        }
+        .detail-header h2,
+        .header-actions button {
+            white-space: nowrap;
+        }
+        .header-actions button {
+            padding-inline: 8px;
         }
         .refresh-button {
             display: inline-flex;
@@ -224,10 +232,36 @@
             align-items: center;
             margin-top: 8px;
         }
+        .invite-actions {
+            flex-wrap: nowrap;
+        }
+        .invite-actions .invite-pill {
+            min-width: 0;
+            margin: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        #copy-code-button {
+            flex-shrink: 0;
+        }
+        .video-meta {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
         #copy-code-button {
             font-size: 0.9rem;
-            padding: 8px 12px;
+            padding: 8px 14px;
             min-height: 36px;
+        }
+        #app-create-button,
+        #upload-button {
+            width: 100%;
+        }
+        .panel > :last-child {
+            margin-bottom: 0;
         }
         .members-list {
             margin: 0 0 10px;
@@ -453,19 +487,6 @@
             letter-spacing: 0.04em;
             vertical-align: middle;
         }
-        .duration-pill {
-            display: inline-block;
-            margin-left: 6px;
-            padding: 2px 7px;
-            border-radius: 999px;
-            border: 1px solid var(--line);
-            background: rgba(255, 248, 234, 0.9);
-            color: var(--muted);
-            font-size: 0.72rem;
-            font-weight: 700;
-            font-variant-numeric: tabular-nums;
-            vertical-align: middle;
-        }
         .file-picker {
             display: block;
             margin-bottom: 12px;
@@ -482,6 +503,7 @@
             align-items: center;
             min-height: 50px;
             padding: 13px 14px;
+            margin: 10px 0;
             border: 1px dashed var(--accent);
             border-radius: 14px;
             color: var(--muted);
@@ -499,9 +521,8 @@
             margin: 10px 0 0;
             color: var(--muted);
         }
-        /* The sign-in card's status line sits mid-card, so it should not reserve
-           space while it is empty and leave a gap above the dev disclosure. */
-        #atproto-message:empty {
+        /* An empty status line reserves no space, so panels don't end in a gap. */
+        .status-message:empty {
             display: none;
         }
         .hidden {
@@ -672,26 +693,10 @@
                     <h2 id="selected-conversation-title">Select a group</h2>
                     <div class="invite-actions">
                         <p id="invite-code-display" class="invite-pill"></p>
-                        <button id="copy-code-button" class="secondary-button" type="button" onclick="copyInviteCode()">Copy Code</button>
+                        <button id="copy-code-button" class="secondary-button" type="button" onclick="copyInviteCode()" aria-label="Copy invite code">Copy</button>
                     </div>
                 </div>
                 <button id="share-invite-button" onclick="shareInvite()" disabled>Share Invite</button>
-
-                <div class="panel">
-                    <h3>Members</h3>
-                    <div id="members-list" class="members-list"></div>
-                    <button id="leave-button" class="secondary-button" type="button" onclick="leaveConversation()">Leave group</button>
-                </div>
-
-                <div id="owner-panel" class="panel hidden">
-                    <h3>Manage group</h3>
-                    <input type="text" id="rename-input" placeholder="New group name" autocomplete="off">
-                    <div class="split-actions">
-                        <button class="secondary-button" type="button" onclick="renameConversation()">Rename</button>
-                        <button class="secondary-button" type="button" onclick="rotateInvite()">Rotate invite code</button>
-                    </div>
-                    <p id="manage-status" class="status-message" role="status"></p>
-                </div>
 
                 <div class="panel">
                     <h3>Upload waffle</h3>
@@ -709,6 +714,22 @@
                 <div>
                     <h3>Latest waffles</h3>
                     <div id="videos-list" class="video-list"><p class="empty-state">No waffles here yet.</p></div>
+                </div>
+
+                <div class="panel">
+                    <h3>Members</h3>
+                    <div id="members-list" class="members-list"></div>
+                    <button id="leave-button" class="secondary-button" type="button" onclick="leaveConversation()">Leave group</button>
+                </div>
+
+                <div id="owner-panel" class="panel hidden">
+                    <h3>Manage group</h3>
+                    <input type="text" id="rename-input" placeholder="New group name" autocomplete="off">
+                    <div class="split-actions">
+                        <button class="secondary-button" type="button" onclick="renameConversation()">Rename</button>
+                        <button class="secondary-button" type="button" onclick="rotateInvite()">New invite</button>
+                    </div>
+                    <p id="manage-status" class="status-message" role="status"></p>
                 </div>
             </section>
         </div>

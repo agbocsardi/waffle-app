@@ -894,7 +894,7 @@ function renderConversations(conversations) {
     conversationsList.innerHTML = '';
 
     if (conversations.length === 0) {
-        conversationsList.innerHTML = '<p class="empty-state">No groups yet. Create one or join with an invite code.</p>';
+        conversationsList.innerHTML = '<p class="empty-state">No groups yet. Create one below, or open an invite link from a friend.</p>';
         return;
     }
 
@@ -910,8 +910,8 @@ function renderConversations(conversations) {
         button.innerHTML = `<span class="conversation-name"></span><span class="conversation-meta"></span>${hasNew ? '<span class="new-dot"></span>' : ''}`;
         button.querySelector('.conversation-name').textContent = conv.name || conv.title || '';
         const meta = hasNew
-            ? `Invite ${conv.invite_code} · ${conv.new_count} new`
-            : `Invite ${conv.invite_code}`;
+            ? `${conv.new_count} new ${conv.new_count === 1 ? 'waffle' : 'waffles'}`
+            : 'All caught up';
         button.querySelector('.conversation-meta').textContent = meta;
         button.onclick = () => selectConversation(conv);
         conversationsList.appendChild(button);
@@ -978,7 +978,7 @@ function selectConversation(conversation) {
     document.getElementById('home-panel').classList.add('hidden');
     document.getElementById('conversation-detail').classList.remove('hidden');
     document.getElementById('selected-conversation-title').textContent = conversation.name || conversation.title || '';
-    document.getElementById('invite-code-display').textContent = `Invite code: ${conversation.invite_code}`;
+    document.getElementById('invite-code-display').textContent = conversation.invite_code;
     const fileInput = document.getElementById('video-file');
     if (fileInput) {
         fileInput.value = '';
@@ -1149,7 +1149,7 @@ async function rotateInvite() {
         }
         const data = await response.json();
         selectedConversation.invite_code = data.invite_code;
-        document.getElementById('invite-code-display').textContent = `Invite code: ${data.invite_code}`;
+        document.getElementById('invite-code-display').textContent = data.invite_code;
         status.textContent = 'New invite code generated.';
         loadConversations();
     } catch (error) {
@@ -1328,7 +1328,7 @@ function uploadVideo() {
             if (!stillInConversation) {
                 return;
             }
-            uploadStatus.textContent = 'Upload complete. Processing video…';
+            uploadStatus.textContent = 'Uploaded! Your waffle is in the feed below.';
             // A fresh upload means something new is worth watching closely.
             resetVideoPollBackoff();
             loadVideos(conversationId);
@@ -1509,15 +1509,9 @@ function buildVideoHeader(video) {
     }
     const labelText = document.createElement('span');
     const uploaderLabel = video.uploader || video.uploader_id || 'Unknown';
-    labelText.textContent = `${uploaderLabel} · ${when}`;
+    labelText.textContent = `${uploaderLabel.split('.')[0]} · ${when}`;
+    labelText.title = uploaderLabel;
     meta.appendChild(labelText);
-    const formattedDuration = formatDuration(video.duration_ms);
-    if (formattedDuration) {
-        const duration = document.createElement('span');
-        duration.className = 'duration-pill';
-        duration.textContent = formattedDuration;
-        meta.appendChild(duration);
-    }
     header.appendChild(meta);
 
     // A published AT Protocol video is a record in the author's own space,
