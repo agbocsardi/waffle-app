@@ -5,6 +5,9 @@ POD_NAME=${POD_NAME:-waffle-local}
 APP_IMAGE=${APP_IMAGE:-waffle-app:local}
 HOST_PORT=${HOST_PORT:-8081}
 DATA_DIR=${DATA_DIR:-$(pwd)/.waffle-data}
+# WAFFLE_SECRET_KEY encrypts stored AT Protocol credentials. Set it to reuse a
+# dev database across runs; otherwise a fresh one is generated per run.
+SECRET_KEY=${WAFFLE_SECRET_KEY:-$(openssl rand -base64 32)}
 
 if ! command -v podman >/dev/null 2>&1; then
   echo "podman is not installed or not on PATH" >&2
@@ -24,6 +27,8 @@ podman run -d \
   -e WAFFLE_ADDR=127.0.0.1:8080 \
   -e WAFFLE_DB=/data/waffle.db \
   -e WAFFLE_VIDEOS_DIR=/data/videos \
+  -e WAFFLE_BLOB_CACHE_DIR=/data/blobcache \
+  -e WAFFLE_SECRET_KEY="$SECRET_KEY" \
   -e WAFFLE_SECURE_COOKIES=false \
   "$APP_IMAGE"
 

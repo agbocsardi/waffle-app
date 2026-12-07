@@ -29,7 +29,6 @@ import (
 )
 
 func main() {
-	// Structured JSON logging
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: slog.LevelDebug,
 	}))
@@ -43,13 +42,11 @@ func main() {
 
 	slog.Info("starting waffle server", "addr", cfg.Addr)
 
-	// Create videos directory
 	if err := os.MkdirAll(cfg.VideosDir, 0755); err != nil {
 		slog.Error("failed to create videos directory", "error", err)
 		os.Exit(1)
 	}
 
-	// Initialize database
 	db, err := storage.New(cfg.DBPath)
 	if err != nil {
 		slog.Error("failed to initialize database", "error", err)
@@ -76,7 +73,6 @@ func main() {
 		health.Dir{Name: "blob_cache_dir", Path: cfg.BlobCacheDir},
 	))
 
-	// Serve static files
 	mux.Handle("/", http.FileServer(http.Dir("web")))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

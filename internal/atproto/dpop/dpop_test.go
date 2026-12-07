@@ -76,8 +76,8 @@ func TestKeyRoundTrip(t *testing.T) {
 	if parsed.D.Cmp(key.D) != 0 {
 		t.Errorf("parsed key differs from the original")
 	}
-	if err := validateKey(parsed); err != nil {
-		t.Errorf("validateKey(parsed) = %v", err)
+	if err := ValidateKey(parsed); err != nil {
+		t.Errorf("ValidateKey(parsed) = %v", err)
 	}
 }
 

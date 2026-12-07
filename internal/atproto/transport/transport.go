@@ -48,7 +48,7 @@ type Options struct {
 
 // NewClient returns an HTTP client with the transport policy described in the
 // package documentation. The caller bounds body reads with a request context;
-// the client deliberately has no overall Timeout.
+// the client has no overall Timeout.
 func NewClient(opts Options) (*http.Client, error) {
 	return newClient(opts, hooks{})
 }

@@ -1061,8 +1061,6 @@ func TestXRPCErrorIs(t *testing.T) {
 	}
 }
 
-// --- Phase 3 Slice 0b: DeleteRecord and DPoP-bound account XRPC calls ---
-
 // pdsStep is one scripted response of a steppedPDS.
 type pdsStep struct {
 	status int
@@ -1705,8 +1703,6 @@ func TestBearerModeIgnoresDPoPMachinery(t *testing.T) {
 		}
 	})
 }
-
-// --- Phase 6 Slice A: at:space/ URI forms, XRPC and ErrorFromResponse ---
 
 func TestSpaceOwnerDIDParsesAtSpaceURI(t *testing.T) {
 	tests := []struct {

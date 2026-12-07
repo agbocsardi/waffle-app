@@ -38,7 +38,7 @@ const (
 var b64 = base64.RawURLEncoding
 
 // ErrNonceRequired reports that a DPoP nonce was demanded and could not be
-// satisfied within the allowed retry. It is deliberately distinct from an
+// satisfied within the allowed retry. It is distinct from an
 // authentication failure so callers do not discard a valid access token.
 var ErrNonceRequired = errors.New("dpop: server required a DPoP nonce")
 
@@ -87,7 +87,7 @@ func GenerateKey() (*ecdsa.PrivateKey, error) {
 
 // MarshalKey encodes key as PKCS#8 DER.
 func MarshalKey(key *ecdsa.PrivateKey) ([]byte, error) {
-	if err := validateKey(key); err != nil {
+	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -111,7 +111,7 @@ func ParseKey(der []byte) (*ecdsa.PrivateKey, error) {
 	if !ok {
 		return nil, errors.New("dpop: private key is not an ECDSA key")
 	}
-	if err := validateKey(key); err != nil {
+	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
 	return key, nil
@@ -120,7 +120,7 @@ func ParseKey(der []byte) (*ecdsa.PrivateKey, error) {
 // NewProver returns a prover for key. Only complete, matching P-256 keys are
 // accepted.
 func NewProver(key *ecdsa.PrivateKey) (*Prover, error) {
-	if err := validateKey(key); err != nil {
+	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
 	return &Prover{
@@ -238,8 +238,8 @@ func IsNonceError(status int, wwwAuth, errName string) bool {
 	return nonceChallenge.MatchString(wwwAuth)
 }
 
-// validateKey accepts only complete, self-consistent P-256 keys.
-func validateKey(key *ecdsa.PrivateKey) error {
+// ValidateKey accepts only complete, self-consistent P-256 private keys.
+func ValidateKey(key *ecdsa.PrivateKey) error {
 	if key == nil {
 		return errors.New("dpop: nil private key")
 	}
@@ -263,15 +263,10 @@ func validateKey(key *ecdsa.PrivateKey) error {
 	return nil
 }
 
-// ValidateKey accepts only complete, self-consistent P-256 private keys.
-func ValidateKey(key *ecdsa.PrivateKey) error {
-	return validateKey(key)
-}
-
 // PublicJWK renders the public coordinates as fixed-width base64url fields.
 // Invalid or non-P-256 keys return the zero JWK rather than panicking.
 func PublicJWK(key *ecdsa.PrivateKey) JWK {
-	if validateKey(key) != nil {
+	if ValidateKey(key) != nil {
 		return JWK{}
 	}
 	x := make([]byte, 32)
@@ -316,7 +311,7 @@ func marshalSegment(value any) (string, error) {
 // It is exported so other atproto packages can sign JWTs with the same
 // canonical encoding the proofs use.
 func SignES256(key *ecdsa.PrivateKey, signingInput string) ([]byte, error) {
-	if err := validateKey(key); err != nil {
+	if err := ValidateKey(key); err != nil {
 		return nil, err
 	}
 	digest := sha256.Sum256([]byte(signingInput))

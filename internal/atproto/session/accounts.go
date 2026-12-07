@@ -34,10 +34,6 @@ const (
 	authKindOAuth    = "oauth"
 	authKindPassword = "password"
 
-	// refreshLeadTime is how long before the recorded expiry an OAuth access
-	// token counts as stale.
-	refreshLeadTime = refreshSkew
-
 	// maxCachedProvers bounds the in-memory DPoP prover cache.
 	maxCachedProvers = 1024
 )
@@ -182,7 +178,7 @@ func (a *PasswordAccounts) Account(ctx context.Context, did string) (spaces.Acco
 		if err != nil {
 			return spaces.Account{}, err
 		}
-		if !row.AccessExpiresAt.IsZero() && a.now().Add(refreshLeadTime).After(row.AccessExpiresAt) {
+		if !row.AccessExpiresAt.IsZero() && a.now().Add(refreshSkew).After(row.AccessExpiresAt) {
 			return a.ForceRefresh(ctx, did, secrets.access)
 		}
 		prover, err := a.proverFor(did, secrets)

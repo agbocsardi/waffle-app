@@ -197,14 +197,3 @@ Make sure the cron environment includes the same `WAFFLE_*` variables as the run
    ```
 
 Also back up the app environment/config file separately.
-
-## Before sharing widely
-
-Still recommended before broader use:
-
-- persistent sessions or signed cookies (done)
-- logout (done)
-- rate limits (done)
-- storage quotas (dropped with the SQLite backend; per-user upload rate limits remain)
-- bounded FFmpeg worker queue (done)
-- daily backups (done)

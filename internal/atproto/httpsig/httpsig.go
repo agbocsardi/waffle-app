@@ -7,13 +7,14 @@ package httpsig
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"strings"
+
+	"waffle-app/internal/atproto/dpop"
 )
 
 const (
@@ -34,25 +35,8 @@ type Signer struct {
 
 // NewSigner returns a signer for key. Only valid P-256 keys are supported.
 func NewSigner(key *ecdsa.PrivateKey) (*Signer, error) {
-	if key == nil {
-		return nil, errors.New("httpsig: nil private key")
-	}
-	if key.Curve != elliptic.P256() {
-		return nil, errors.New("httpsig: private key must use P-256")
-	}
-	if key.D == nil || key.X == nil || key.Y == nil {
-		return nil, errors.New("httpsig: incomplete private key")
-	}
-	privECDH, err := key.ECDH()
-	if err != nil {
-		return nil, errors.New("httpsig: invalid P-256 private key")
-	}
-	pubECDH, err := key.PublicKey.ECDH()
-	if err != nil {
-		return nil, errors.New("httpsig: invalid P-256 public key")
-	}
-	if !privECDH.PublicKey().Equal(pubECDH) {
-		return nil, errors.New("httpsig: public key does not match private key")
+	if err := dpop.ValidateKey(key); err != nil {
+		return nil, fmt.Errorf("httpsig: %w", err)
 	}
 	return &Signer{key: key, keyID: didKey(key)}, nil
 }
@@ -135,7 +119,7 @@ func (s *Signer) Sign(req *http.Request) error {
 		return errors.New("httpsig: unsupported Authorization scheme")
 	}
 
-	signature, err := signRaw(s.key, []byte(base.String()))
+	signature, err := dpop.SignES256(s.key, base.String())
 	if err != nil {
 		return err
 	}
@@ -154,28 +138,6 @@ func hasControlChars(s string) bool {
 		}
 	}
 	return false
-}
-
-// signRaw produces the 64-byte low-S R||S signature of msg.
-func signRaw(key *ecdsa.PrivateKey, msg []byte) ([]byte, error) {
-	digest := sha256.Sum256(msg)
-	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
-	if err != nil {
-		return nil, err
-	}
-
-	// Normalize to low-S so the signature is canonical for verifiers that
-	// enforce it (as atproto deployments do).
-	n := elliptic.P256().Params().N
-	halfN := new(big.Int).Rsh(n, 1)
-	if s.Cmp(halfN) > 0 {
-		s = new(big.Int).Sub(n, s)
-	}
-
-	raw := make([]byte, 64)
-	r.FillBytes(raw[:32])
-	s.FillBytes(raw[32:])
-	return raw, nil
 }
 
 // didKey derives the did:key identifier for key's compressed public key.

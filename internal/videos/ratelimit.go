@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// RateLimiter enforces a per-user maximum number of uploads in a sliding window.
+// RateLimiter enforces a per-key maximum number of actions in a sliding window.
 type RateLimiter struct {
 	limit  int
 	window time.Duration
@@ -13,7 +13,8 @@ type RateLimiter struct {
 	uses   map[string][]time.Time
 }
 
-// NewRateLimiter creates a rate limiter allowing at most limit uploads per window.
+// NewRateLimiter creates a rate limiter allowing at most limit actions per key
+// per window.
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 	if limit < 1 {
 		limit = 1
@@ -28,26 +29,26 @@ func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
 	}
 }
 
-// Allow reports whether another upload is allowed for the user right now.
-func (r *RateLimiter) Allow(user string) bool {
+// Allow reports whether another action is allowed for key right now.
+func (r *RateLimiter) Allow(key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	now := time.Now()
 	cutoff := now.Add(-r.window)
 
-	recent := r.uses[user][:0]
-	for _, t := range r.uses[user] {
+	recent := r.uses[key][:0]
+	for _, t := range r.uses[key] {
 		if t.After(cutoff) {
 			recent = append(recent, t)
 		}
 	}
 
 	if len(recent) >= r.limit {
-		r.uses[user] = recent
+		r.uses[key] = recent
 		return false
 	}
 
-	r.uses[user] = append(recent, now)
+	r.uses[key] = append(recent, now)
 	return true
 }

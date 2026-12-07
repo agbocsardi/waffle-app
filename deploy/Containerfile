@@ -19,6 +19,7 @@ COPY web /app/web
 ENV WAFFLE_ADDR=127.0.0.1:8080
 ENV WAFFLE_DB=/data/waffle.db
 ENV WAFFLE_VIDEOS_DIR=/data/videos
+ENV WAFFLE_BLOB_CACHE_DIR=/data/blobcache
 ENV WAFFLE_SECURE_COOKIES=false
 
 VOLUME ["/data"]

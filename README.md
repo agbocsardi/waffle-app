@@ -8,7 +8,7 @@ invite.
 
 ## Prerequisites
 
-- [Go 1.21+](https://go.dev/dl/) (tested with 1.26)
+- [Go 1.25+](https://go.dev/dl/)
 - [FFmpeg](https://ffmpeg.org/) installed and on your `PATH`
 
 ```bash
@@ -18,17 +18,23 @@ brew install go ffmpeg
 
 ## Running
 
+The server refuses to start without `WAFFLE_SECRET_KEY`, which encrypts the AT
+Protocol credentials it stores. Generate one for local development:
+
 ```bash
-go run ./cmd/server
+WAFFLE_ADDR=127.0.0.1:8080 \
+  WAFFLE_SECRET_KEY="$(openssl rand -base64 32)" \
+  go run ./cmd/server
 ```
 
-Server starts on `http://localhost:8080`.
+Server starts on `http://127.0.0.1:8080`. A loopback `WAFFLE_ADDR` is what lets
+the OAuth client run without a published HTTPS origin.
 
 Environment variables:
 
 - `WAFFLE_ADDR` — bind address (default `:8080`)
 - `WAFFLE_DB` — SQLite path (default `./waffle.db`)
-- `WAFFLE_VIDEOS_DIR` — uploaded video storage (default `./videos`)
+- `WAFFLE_VIDEOS_DIR` — transient upload and transcode scratch files (default `./videos`); published videos live in AT Protocol spaces
 - `WAFFLE_SECURE_COOKIES` — set `true` when served over HTTPS
 - `WAFFLE_SESSION_MAX_AGE` — session cookie lifetime in seconds (default 30 days)
 - `WAFFLE_TRANSCODE_WORKERS` — max concurrent FFmpeg jobs (default `2`)

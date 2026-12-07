@@ -89,12 +89,6 @@ type Group struct {
 	MetaSpace    string
 }
 
-// Member is one member listed on a group.
-type Member struct {
-	DID   string
-	Roles []string
-}
-
 // GroupInfo summarizes a group as returned by org.atgrp.internal.getGroup.
 type GroupInfo struct {
 	DID         string   `json:"did"`
@@ -520,7 +514,7 @@ func (c *Client) groupAuth(ctx context.Context, user spaces.Account, groupDID, s
 	return acct, func() { c.revoke(ctx, origin, out.AccessJWT) }, nil
 }
 
-// revoke retires a group access token. It deliberately outlives the caller's
+// revoke retires a group access token. It outlives the caller's
 // context and ignores failures: the token simply expires on its own.
 func (c *Client) revoke(ctx context.Context, origin, token string) {
 	if token == "" {

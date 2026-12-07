@@ -16,14 +16,10 @@ import (
 )
 
 const (
-	// cacheTTL is how long a successful resolution is reused.
-	cacheTTL = 10 * time.Minute
-	// maxDocumentBytes bounds how much of a DID document we will read.
+	cacheTTL         = 10 * time.Minute
 	maxDocumentBytes = 1 << 20
-	// serviceType is the DID document service type for an AT Protocol PDS.
-	serviceType = "AtprotoPersonalDataServer"
-	// serviceID is the fragment identifying the PDS service entry.
-	serviceID = "#atproto_pds"
+	serviceType      = "AtprotoPersonalDataServer"
+	serviceID        = "#atproto_pds"
 )
 
 type cacheEntry struct {

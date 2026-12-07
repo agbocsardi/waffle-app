@@ -6,9 +6,6 @@
 // login is the only issuer an exchange will talk to, and after every token
 // response the subject DID is resolved again so the PDS it now lives on must
 // still name that same issuer. Any disagreement is reported as ErrMixUp.
-//
-// Only the standard library plus the sibling dpop and identity packages are
-// used.
 package oauth
 
 import (
@@ -191,6 +188,14 @@ func publicBase(raw string) (string, error) {
 		return "", fmt.Errorf("oauth: public URL must not carry credentials, query, or fragment: %w", ErrInvalidInput)
 	}
 	return strings.TrimRight("https://"+u.Host+u.EscapedPath(), "/"), nil
+}
+
+// IsLoopbackAddr reports whether addr is a loopback listen address the AT
+// Protocol OAuth loopback client can publish. Callers validate listen
+// addresses with it so they never accept one whose client_id cannot be built.
+func IsLoopbackAddr(addr string) bool {
+	_, err := loopbackOrigin(addr)
+	return err == nil
 }
 
 // loopbackOrigin normalizes a loopback listen address into the redirect origin

@@ -12,7 +12,6 @@ import (
 )
 
 const (
-	// jwksPath is where the client's public key set is served.
 	jwksPath = "/oauth/jwks.json"
 	// clientAssertionType is the RFC 7523 assertion type used by
 	// private_key_jwt client authentication.
@@ -21,11 +20,9 @@ const (
 	// per request, so it only has to outlive one round trip.
 	clientAssertionTTL = 60 * time.Second
 
-	// clientAssertionAlg is the only algorithm the client signs with.
 	clientAssertionAlg = "ES256"
 )
 
-// jwkSetDocument is the JSON body served at jwksPath.
 type jwkSetDocument struct {
 	Keys []publicJWKDocument `json:"keys"`
 }
@@ -42,14 +39,12 @@ type publicJWKDocument struct {
 	Alg string `json:"alg"`
 }
 
-// clientAssertionHeader is the JOSE header of a client assertion.
 type clientAssertionHeader struct {
 	Alg string `json:"alg"`
 	Typ string `json:"typ"`
 	Kid string `json:"kid"`
 }
 
-// clientAssertionClaims is the private_key_jwt claim set.
 type clientAssertionClaims struct {
 	Iss string `json:"iss"`
 	Sub string `json:"sub"`

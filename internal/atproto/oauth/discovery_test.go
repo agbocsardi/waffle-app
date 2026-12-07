@@ -659,6 +659,30 @@ func TestHandleDID(t *testing.T) {
 		}
 	})
 
+	// A DNS conflict must never be resolved by the .well-known document: a
+	// handle that publishes two DIDs is ambiguous, not the well-known DID.
+	t.Run("ambiguous txt records are not masked by well-known", func(t *testing.T) {
+		client := testDiscoveryClient("https://pds.example.com")
+		client.lookupTXT = func(context.Context, string) ([]string, error) {
+			return []string{"did=" + did, "did=" + otherDID}, nil
+		}
+		if _, err := client.handleDID(context.Background(), host); !errors.Is(err, ErrMixUp) {
+			t.Fatalf("error = %v, want ErrMixUp", err)
+		}
+	})
+
+	// A malformed record is present but unusable, so it must not be masked by
+	// the .well-known document either.
+	t.Run("malformed txt record is not masked by well-known", func(t *testing.T) {
+		client := testDiscoveryClient("https://pds.example.com")
+		client.lookupTXT = func(context.Context, string) ([]string, error) {
+			return []string{"did=not-a-did"}, nil
+		}
+		if _, err := client.handleDID(context.Background(), host); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("error = %v, want ErrInvalidInput", err)
+		}
+	})
+
 	t.Run("txt record without did", func(t *testing.T) {
 		client := testDiscoveryClient("https://pds.example.com")
 		client.lookupTXT = func(context.Context, string) ([]string, error) {

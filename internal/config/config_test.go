@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/config"
 )
 
@@ -92,6 +93,7 @@ func clearBackendEnv(t *testing.T) {
 		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
 	}()
 	for _, name := range []string{
+		"WAFFLE_BACKEND",
 		"WAFFLE_PLC_URL",
 		"WAFFLE_PUBLIC_URL",
 		"WAFFLE_SNOWGLOBE_PROXY",
@@ -182,6 +184,73 @@ func TestLoadBackendFromEnv(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("env config should validate, got %v", err)
+	}
+}
+
+// TestValidateRejectsRemovedBackend keeps an old deployment from booting an
+// AT Protocol-only binary against legacy SQLite data.
+func TestValidateRejectsRemovedBackend(t *testing.T) {
+	for _, value := range []string{"sqlite", "SQLite", "filesystem"} {
+		t.Run(value, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_BACKEND", value)
+
+			err := config.Load().Validate()
+			if err == nil {
+				t.Fatalf("WAFFLE_BACKEND=%q must be rejected", value)
+			}
+			if !strings.Contains(err.Error(), "WAFFLE_BACKEND") || !strings.Contains(err.Error(), "no longer supported") {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+// TestValidateAcceptsATProtoBackend keeps an explicitly AT Protocol-only
+// deployment (the only backend) working.
+func TestValidateAcceptsATProtoBackend(t *testing.T) {
+	for _, value := range []string{"", "atproto"} {
+		t.Run("value="+value, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_BACKEND", value)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("WAFFLE_BACKEND=%q should validate, got %v", value, err)
+			}
+		})
+	}
+}
+
+// TestValidateLoopbackMatchesOAuthClient keeps the addresses Validate accepts
+// identical to those the OAuth loopback client can publish, so a validated
+// listen address never fails when the client_id is built.
+func TestValidateLoopbackMatchesOAuthClient(t *testing.T) {
+	accepted := []string{"127.0.0.1:8080", "localhost:8080", "[::1]:8080"}
+	rejected := []string{"", ":8080", "0.0.0.0:8080", "example.com:8080", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:70000", "127.0.0.2:8080"}
+
+	for _, addr := range accepted {
+		t.Run("accepted "+addr, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_ADDR", addr)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("loopback %q should validate, got %v", addr, err)
+			}
+			if _, err := (oauth.ClientConfig{LoopbackAddr: addr}).MetadataDocument(); err != nil {
+				t.Fatalf("oauth rejects validated loopback %q: %v", addr, err)
+			}
+		})
+	}
+
+	for _, addr := range rejected {
+		t.Run("rejected "+addr, func(t *testing.T) {
+			clearBackendEnv(t)
+			t.Setenv("WAFFLE_ADDR", addr)
+
+			if err := config.Load().Validate(); err == nil {
+				t.Fatalf("%q is not a publishable loopback address and must be rejected", addr)
+			}
+		})
 	}
 }
 

@@ -28,6 +28,10 @@ const (
 	txtDIDPrefix = "did="
 )
 
+// errNoTXTRecord marks a _atproto TXT record that is absent or could not be
+// looked up, as opposed to one that is present but unusable.
+var errNoTXTRecord = errors.New("oauth: no usable _atproto TXT record")
+
 // AuthServerMetadata is the subset of RFC 8414 authorization-server metadata
 // the AT Protocol profile needs, already validated.
 type AuthServerMetadata struct {
@@ -181,10 +185,10 @@ func (c *Client) FetchAuthServer(ctx context.Context, issuer string) (AuthServer
 		validated[endpoint.label] = value
 	}
 
-	if !containsString(doc.DPoPAlgs, "ES256", true) {
+	if !containsString(doc.DPoPAlgs, "ES256") {
 		return AuthServerMetadata{}, fmt.Errorf("oauth: %s does not list ES256 in dpop_signing_alg_values_supported", origin)
 	}
-	if !containsString(doc.CodeChallengeMethods, "S256", true) {
+	if !containsString(doc.CodeChallengeMethods, "S256") {
 		return AuthServerMetadata{}, fmt.Errorf("oauth: %s does not list S256 in code_challenge_methods_supported", origin)
 	}
 
@@ -201,8 +205,8 @@ func (c *Client) FetchAuthServer(ctx context.Context, issuer string) (AuthServer
 
 // targetFromServer handles an explicit https server URL. A PDS is tried
 // first; a bare authorization server (an entryway without protected-resource
-// metadata) is accepted as a fallback. This fallback is deliberately not used
-// for DID or handle inputs.
+// metadata) is accepted as a fallback. This fallback is not used for DID or
+// handle inputs.
 func (c *Client) targetFromServer(ctx context.Context, raw string) (Target, error) {
 	origin, err := normaliseOrigin(raw, "server URL")
 	if err != nil {
@@ -291,7 +295,6 @@ func (c *Client) ResolveHandle(ctx context.Context, raw string) (did, handle str
 	return did, handle, nil
 }
 
-// resolveHandleDID resolves a handle to a DID.
 func (c *Client) resolveHandleDID(ctx context.Context, handle string) (string, error) {
 	if c.handleToDID != nil {
 		return c.handleToDID(ctx, handle)
@@ -300,22 +303,26 @@ func (c *Client) resolveHandleDID(ctx context.Context, handle string) (string, e
 }
 
 // handleDID resolves handle through both AT Protocol mechanisms and requires
-// them to agree when both answer.
+// them to agree when both answer. Only an absent or unresolvable DNS record
+// lets the .well-known document answer alone: a record that names several DIDs
+// is a conflict, and masking it with the .well-known DID would hide the
+// ambiguity.
 func (c *Client) handleDID(ctx context.Context, handle string) (string, error) {
 	wellKnownDID, wellKnownErr := c.fetchWellKnownDID(ctx, handle)
 	txtDIDs, txtErr := c.txtHandleDIDs(ctx, handle)
 
 	switch {
-	case wellKnownErr == nil && txtErr == nil:
-		if len(txtDIDs) != 1 || txtDIDs[0] != wellKnownDID {
+	case len(txtDIDs) > 1:
+		return "", fmt.Errorf("oauth: %q publishes %d different DIDs %q: %w",
+			txtHandlePrefix+handle, len(txtDIDs), txtDIDs, ErrMixUp)
+	case len(txtDIDs) == 1:
+		if wellKnownErr == nil && txtDIDs[0] != wellKnownDID {
 			return "", fmt.Errorf("oauth: handle %q publishes disagreeing DIDs (%q via DNS, %q via .well-known): %w",
-				handle, txtDIDs, wellKnownDID, ErrMixUp)
+				handle, txtDIDs[0], wellKnownDID, ErrMixUp)
 		}
-		return wellKnownDID, nil
-	case wellKnownErr == nil:
-		return wellKnownDID, nil
-	case txtErr == nil:
 		return txtDIDs[0], nil
+	case errors.Is(txtErr, errNoTXTRecord) && wellKnownErr == nil:
+		return wellKnownDID, nil
 	default:
 		return "", fmt.Errorf("oauth: resolve handle %q: %w", handle, errors.Join(wellKnownErr, txtErr))
 	}
@@ -352,10 +359,13 @@ func (c *Client) fetchWellKnownDID(ctx context.Context, handle string) (string, 
 }
 
 // txtHandleDIDs reads the distinct DIDs published by the _atproto TXT record.
+// An absent or unresolvable record yields no DIDs and wraps errNoTXTRecord so
+// the caller can fall back to .well-known; anything present but unusable is a
+// hard error.
 func (c *Client) txtHandleDIDs(ctx context.Context, handle string) ([]string, error) {
 	records, err := c.lookupTXTs(ctx, txtHandlePrefix+handle)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errNoTXTRecord, err)
 	}
 
 	var dids []string
@@ -374,14 +384,10 @@ func (c *Client) txtHandleDIDs(ctx context.Context, handle string) ([]string, er
 			dids = append(dids, did)
 		}
 	}
-	switch len(dids) {
-	case 0:
-		return nil, fmt.Errorf("oauth: %q has no %s TXT record naming a DID", txtHandlePrefix+handle, txtDIDPrefix)
-	case 1:
-		return dids, nil
-	default:
-		return nil, fmt.Errorf("oauth: %q publishes %d different DIDs: %w", txtHandlePrefix+handle, len(dids), ErrMixUp)
+	if len(dids) == 0 {
+		return nil, fmt.Errorf("%w: %q does not name a DID", errNoTXTRecord, txtHandlePrefix+handle)
 	}
+	return dids, nil
 }
 
 // lookupTXTs resolves DNS TXT records, preferring the injected resolver.
@@ -521,14 +527,10 @@ func sameOrigin(raw, origin string) bool {
 	return strings.EqualFold(u.Scheme+"://"+u.Host, origin)
 }
 
-// containsString reports whether values contains want, optionally ignoring
-// case.
-func containsString(values []string, want string, fold bool) bool {
+// containsString reports whether values contains want, ignoring case.
+func containsString(values []string, want string) bool {
 	for _, value := range values {
-		if fold && strings.EqualFold(value, want) {
-			return true
-		}
-		if !fold && value == want {
+		if strings.EqualFold(value, want) {
 			return true
 		}
 	}

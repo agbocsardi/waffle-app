@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"waffle-app/internal/atproto/dpop"
+	"waffle-app/internal/atproto/oauth"
 )
 
 type Config struct {
@@ -62,6 +62,10 @@ type Config struct {
 	// Load falls back to the default so the value stays usable, and Validate
 	// surfaces the mistake instead of silently ignoring it.
 	parseErr error
+
+	// backend is the deprecated WAFFLE_BACKEND value, kept only so Validate can
+	// reject it: Waffle runs on AT Protocol only.
+	backend string
 }
 
 func Load() Config {
@@ -118,6 +122,7 @@ func Load() Config {
 		TrustedProxies:    trustedProxies,
 
 		parseErr: errors.Join(parseErrs...),
+		backend:  strings.TrimSpace(os.Getenv("WAFFLE_BACKEND")),
 	}
 }
 
@@ -125,6 +130,10 @@ func Load() Config {
 func (c Config) Validate() error {
 	if c.parseErr != nil {
 		return fmt.Errorf("config: %w", c.parseErr)
+	}
+
+	if c.backend != "" && c.backend != "atproto" {
+		return fmt.Errorf("config: WAFFLE_BACKEND=%q is no longer supported; Waffle runs on AT Protocol only", c.backend)
 	}
 
 	if err := validateURL(c.PLCURL, "https"); err != nil {
@@ -176,27 +185,26 @@ func (c Config) Validate() error {
 	// the authorization server can fetch back, so it requires a port-free HTTPS
 	// public origin over secure cookies, or a loopback listen address for local
 	// development.
-	{
-		// A confidential client is authenticated by its published metadata
-		// document, which only exists for a published HTTPS origin. Loopback
-		// clients are public clients by specification.
-		if c.OAuthClientKey != nil && strings.TrimSpace(c.PublicURL) == "" {
-			return errors.New("config: WAFFLE_OAUTH_CLIENT_KEY requires WAFFLE_PUBLIC_URL (loopback clients cannot be confidential)")
-		}
-		if len(c.SecretKey) != 32 {
-			return errors.New("config: WAFFLE_SECRET_KEY must be set and decode to exactly 32 bytes")
-		}
-		if c.PublicURL != "" && !c.SecureCookies {
-			return fmt.Errorf("config: OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
-		}
-		switch {
-		case c.ATProtoDevLogin:
-			// The password sign-in path is validated above; OAuth may also be on.
-		case c.PublicURL != "":
-		case isLoopbackAddr(c.Addr):
-		default:
-			return fmt.Errorf("config: sign-in requires WAFFLE_ATPROTO_DEV_LOGIN=true, or OAuth served from a port-free HTTPS WAFFLE_PUBLIC_URL with WAFFLE_SECURE_COOKIES=true, or a loopback WAFFLE_ADDR (got %q)", c.Addr)
-		}
+	//
+	// A confidential client is authenticated by its published metadata
+	// document, which only exists for a published HTTPS origin. Loopback
+	// clients are public clients by specification.
+	if c.OAuthClientKey != nil && strings.TrimSpace(c.PublicURL) == "" {
+		return errors.New("config: WAFFLE_OAUTH_CLIENT_KEY requires WAFFLE_PUBLIC_URL (loopback clients cannot be confidential)")
+	}
+	if len(c.SecretKey) != 32 {
+		return errors.New("config: WAFFLE_SECRET_KEY must be set and decode to exactly 32 bytes")
+	}
+	if c.PublicURL != "" && !c.SecureCookies {
+		return fmt.Errorf("config: OAuth via WAFFLE_PUBLIC_URL=%q requires WAFFLE_SECURE_COOKIES=true", c.PublicURL)
+	}
+	switch {
+	case c.ATProtoDevLogin:
+		// The password sign-in path is validated above; OAuth may also be on.
+	case c.PublicURL != "":
+	case isLoopbackAddr(c.Addr):
+	default:
+		return fmt.Errorf("config: sign-in requires WAFFLE_ATPROTO_DEV_LOGIN=true, or OAuth served from a port-free HTTPS WAFFLE_PUBLIC_URL with WAFFLE_SECURE_COOKIES=true, or a loopback WAFFLE_ADDR (got %q)", c.Addr)
 	}
 
 	if c.BlobCacheMaxBytes <= 0 {
@@ -249,22 +257,11 @@ func validatePortFreeOrigin(raw, scheme string) error {
 	return nil
 }
 
-// isLoopbackAddr reports whether addr binds only to the loopback interface. An
-// empty host (as in ":8080") binds every interface and is not loopback.
+// isLoopbackAddr reports whether addr is a loopback listen address the OAuth
+// loopback client can publish, so a validated listen address never fails when
+// the client_id is built at wiring time.
 func isLoopbackAddr(addr string) bool {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		host = addr
-	}
-	host = strings.Trim(host, "[]")
-	switch host {
-	case "":
-		return false
-	case "localhost":
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return oauth.IsLoopbackAddr(addr)
 }
 
 func validateURL(raw string, schemes ...string) error {
@@ -317,14 +314,6 @@ func envInt(name string, fallback int) int {
 		return fallback
 	}
 	parsed, err := strconv.Atoi(value)
-	if err != nil {
-		return fallback
-	}
-	return parsed
-}
-
-func envInt64(name string, fallback int64) int64 {
-	parsed, err := envInt64Checked(name, fallback)
 	if err != nil {
 		return fallback
 	}
@@ -417,8 +406,8 @@ func normalizeProxyPrefix(prefix netip.Prefix) netip.Prefix {
 	return netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
 }
 
-// envInt64Checked is envInt64 but reports malformed values instead of silently
-// falling back, so Validate can reject them.
+// envInt64Checked is envInt for byte budgets but reports malformed values
+// instead of silently falling back, so Validate can reject them.
 func envInt64Checked(name string, fallback int64) (int64, error) {
 	value := os.Getenv(name)
 	if value == "" {

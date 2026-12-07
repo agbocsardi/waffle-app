@@ -77,8 +77,8 @@ type fillKey struct {
 	size int64
 }
 
-// fill is an in-flight download that waiters block on. It deliberately carries
-// no error: waiters never inherit a failed leader's error, they retry.
+// fill is an in-flight download that waiters block on. It carries no error:
+// waiters never inherit a failed leader's error, they retry.
 type fill struct {
 	done chan struct{}
 }
@@ -107,7 +107,6 @@ func New(dir string, maxBytes, maxBlobBytes int64) (*Cache, error) {
 	case err == nil && !info.IsDir():
 		return nil, fmt.Errorf("%w: %s is not a directory", errInvalidConfig, dir)
 	case err == nil:
-		// existing directory, nothing to create
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("blobcache: stat %s: %w", dir, err)
 	default:
@@ -143,7 +142,7 @@ func removeCacheFiles(dir string) error {
 			continue
 		}
 		name := de.Name()
-		if !strings.HasSuffix(name, blobSuffix) && !isTempName(name) {
+		if !strings.HasSuffix(name, blobSuffix) && !strings.HasSuffix(name, tmpSuffix) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -151,10 +150,6 @@ func removeCacheFiles(dir string) error {
 		}
 	}
 	return nil
-}
-
-func isTempName(name string) bool {
-	return strings.HasSuffix(name, tmpSuffix)
 }
 
 // Open returns a handle to the blob for cid, fetching and verifying it on a miss.
