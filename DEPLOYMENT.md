@@ -90,6 +90,23 @@ Notes:
 The backend also purges expired browser sessions at startup and hourly, and
 requires `WAFFLE_SECRET_KEY` to decode to exactly 32 bytes.
 
+#### Group host (optional)
+
+Setting `WAFFLE_ATPROTO_GROUP_HOST` to an `https` origin (e.g.
+`https://groups.example.com`) opts into group-owned conversations. Leave it
+unset to keep the default personal-Space behaviour.
+
+- The group host applies only to conversations created while it is set.
+  Existing conversations are untouched, and changing or removing the setting
+  does not migrate group-backed rows: their videos and members stay where they
+  are. If the group host is removed, membership changes on those rows fail with
+  `503`.
+- The conversation owner must be signed in to admit new members through the
+  invite link or to eject members. Members can leave on their own with
+  `org.atgrp.leaveGroup` even when the owner's session is stale.
+- If group creation succeeds but space creation fails afterwards, the orphaned
+  group DID is written to the log for manual cleanup.
+
 ## Caddyfile
 
 ```caddyfile

@@ -414,6 +414,66 @@ func TestValidateDefaultPDS(t *testing.T) {
 	}
 }
 
+func TestValidateGroupHost(t *testing.T) {
+	base := func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_BACKEND", "atproto")
+		t.Setenv("WAFFLE_SNOWGLOBE_PROXY", "https://proxy.example:8443")
+		t.Setenv("WAFFLE_SNOWGLOBE_CA", "/etc/waffle/proxy-ca.pem")
+		t.Setenv("WAFFLE_ATPROTO_DEV_LOGIN", "true")
+		t.Setenv("WAFFLE_SECRET_KEY", testSecretKey)
+		t.Setenv("WAFFLE_ADDR", "127.0.0.1:8080")
+	}
+
+	for name, raw := range map[string]string{
+		"http":         "http://groups.example.com",
+		"path":         "https://groups.example.com/atgrp",
+		"query":        "https://groups.example.com?x=1",
+		"fragment":     "https://groups.example.com#frag",
+		"userinfo":     "https://user:pass@groups.example.com",
+		"missing host": "https://",
+		"no scheme":    "groups.example.com",
+	} {
+		t.Run("reject "+name, func(t *testing.T) {
+			base(t)
+			t.Setenv("WAFFLE_ATPROTO_GROUP_HOST", raw)
+
+			err := config.Load().Validate()
+			if err == nil {
+				t.Fatalf("expected group host %q to be rejected", raw)
+			}
+			if !strings.Contains(err.Error(), "WAFFLE_ATPROTO_GROUP_HOST") {
+				t.Fatalf("error %q does not name the setting", err)
+			}
+		})
+	}
+
+	for name, raw := range map[string]string{
+		"empty":      "",
+		"bare":       "https://groups.example.com",
+		"port":       "https://groups.example.com:8443",
+		"trailing /": "https://groups.example.com/",
+	} {
+		t.Run("accept "+name, func(t *testing.T) {
+			base(t)
+			t.Setenv("WAFFLE_ATPROTO_GROUP_HOST", raw)
+
+			if err := config.Load().Validate(); err != nil {
+				t.Fatalf("expected group host %q to validate, got %v", raw, err)
+			}
+		})
+	}
+
+	t.Run("ignored on the sqlite backend", func(t *testing.T) {
+		clearBackendEnv(t)
+		t.Setenv("WAFFLE_ATPROTO_GROUP_HOST", "http://not-an-origin/path?x=1")
+
+		if err := config.Load().Validate(); err != nil {
+			t.Fatalf("group host should be ignored on the sqlite backend, got %v", err)
+		}
+	})
+}
+
 func TestValidateATProtoBackendRequirements(t *testing.T) {
 	base := func(t *testing.T) {
 		clearBackendEnv(t)

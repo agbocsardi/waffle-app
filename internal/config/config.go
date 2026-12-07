@@ -58,6 +58,9 @@ type Config struct {
 	DefaultPDS string
 	// ATProtoOAuthScope is the OAuth scope requested from the user's PDS.
 	ATProtoOAuthScope string
+	// ATProtoGroupHost is the optional atgrp group host origin used for new
+	// group-owned conversations. Empty keeps conversations on personal Spaces.
+	ATProtoGroupHost string
 	// OAuthClientKey makes the OAuth client confidential (private_key_jwt).
 	// Requires WAFFLE_PUBLIC_URL; nil means a public client.
 	OAuthClientKey *ecdsa.PrivateKey
@@ -122,6 +125,7 @@ func Load() Config {
 		SecretKey:         secretKey,
 		DefaultPDS:        envString("WAFFLE_ATPROTO_DEFAULT_PDS", ""),
 		ATProtoOAuthScope: envString("WAFFLE_ATPROTO_OAUTH_SCOPE", "atproto transition:generic"),
+		ATProtoGroupHost:  strings.TrimSpace(envString("WAFFLE_ATPROTO_GROUP_HOST", "")),
 		OAuthClientKey:    oauthClientKey,
 		TrustedProxies:    trustedProxies,
 
@@ -158,6 +162,12 @@ func (c Config) Validate() error {
 	if c.DefaultPDS != "" {
 		if err := validateOrigin(c.DefaultPDS, "https"); err != nil {
 			return fmt.Errorf("config: invalid WAFFLE_ATPROTO_DEFAULT_PDS: %w", err)
+		}
+	}
+
+	if c.Backend == BackendATProto && c.ATProtoGroupHost != "" {
+		if err := validateOrigin(c.ATProtoGroupHost, "https"); err != nil {
+			return fmt.Errorf("config: invalid WAFFLE_ATPROTO_GROUP_HOST: %w", err)
 		}
 	}
 

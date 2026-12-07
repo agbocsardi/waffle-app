@@ -45,6 +45,7 @@ AT Protocol backend only:
 - `WAFFLE_OAUTH_CLIENT_KEY` — base64 PKCS#8 P-256 key making the OAuth client confidential (requires `WAFFLE_PUBLIC_URL`)
 - `WAFFLE_ATPROTO_DEFAULT_PDS` — PDS origin suggested at sign-in
 - `WAFFLE_ATPROTO_OAUTH_SCOPE` — requested OAuth scope
+- `WAFFLE_ATPROTO_GROUP_HOST` — optional HTTPS origin of an atgrp group host; new conversations get a group-owned space instead of a personal one
 - `WAFFLE_BLOB_CACHE_DIR` — on-disk blob cache directory (default `./blobcache`)
 - `WAFFLE_BLOB_CACHE_MAX_BYTES` / `WAFFLE_BLOB_MAX_BYTES` — cache and single-blob budgets
 

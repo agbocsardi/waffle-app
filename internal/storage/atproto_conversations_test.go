@@ -3,6 +3,7 @@ package storage_test
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -335,5 +336,116 @@ func TestUpdateATPMemberHandle(t *testing.T) {
 	}
 	if len(members) != 2 || members[1].Handle != "bob.new" {
 		t.Fatalf("members = %+v", members)
+	}
+}
+
+func TestATPConversationGroupDIDRoundTrip(t *testing.T) {
+	db := newTestDB(t)
+	seedAccount(t, db, "did:plc:alice", "alice.test")
+
+	if err := db.CreateATPConversationInGroup(
+		"c1", "at://did:plc:alice/space/app.waffle.conversation/1", "did:plc:groupone",
+		"did:plc:alice", "alice.test", "Family", "code-one",
+	); err != nil {
+		t.Fatalf("CreateATPConversationInGroup: %v", err)
+	}
+
+	conv, err := db.GetATPConversation("c1")
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.GroupDID != "did:plc:groupone" {
+		t.Fatalf("group_did = %q, want did:plc:groupone", conv.GroupDID)
+	}
+	if conv.OwnerDID != "did:plc:alice" || conv.Title != "Family" || conv.InviteCode != "code-one" {
+		t.Fatalf("conversation = %+v", conv)
+	}
+
+	byInvite, err := db.GetATPConversationByInvite("code-one")
+	if err != nil {
+		t.Fatalf("GetATPConversationByInvite: %v", err)
+	}
+	if byInvite.ID != "c1" || byInvite.GroupDID != "did:plc:groupone" {
+		t.Fatalf("conversation by invite = %+v", byInvite)
+	}
+}
+
+func TestATPConversationGroupDIDDefaultsEmpty(t *testing.T) {
+	db := newTestDB(t)
+	seedAccount(t, db, "did:plc:alice", "alice.test")
+
+	if err := db.CreateATPConversation("c1", "at://space/1", "did:plc:alice", "alice.test", "Friends", "code-one"); err != nil {
+		t.Fatalf("CreateATPConversation: %v", err)
+	}
+
+	conv, err := db.GetATPConversation("c1")
+	if err != nil {
+		t.Fatalf("GetATPConversation: %v", err)
+	}
+	if conv.GroupDID != "" {
+		t.Fatalf("personal conversation group_did = %q, want empty", conv.GroupDID)
+	}
+
+	byInvite, err := db.GetATPConversationByInvite("code-one")
+	if err != nil {
+		t.Fatalf("GetATPConversationByInvite: %v", err)
+	}
+	if byInvite.GroupDID != "" {
+		t.Fatalf("personal conversation group_did by invite = %q, want empty", byInvite.GroupDID)
+	}
+}
+
+// TestMigrateAddsGroupDIDToExistingDB covers a database created before Phase 6:
+// migrations must add the group_did column while leaving existing rows readable.
+func TestMigrateAddsGroupDIDToExistingDB(t *testing.T) {
+	f, err := os.CreateTemp("", "waffle_pregroup_*.db")
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	path := f.Name()
+	f.Close()
+	t.Cleanup(func() { os.Remove(path) })
+
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	// Pre-Phase-6 shape: no group_did column. atp_accounts is created by the
+	// migration that runs next, so the owner reference is intentionally absent.
+	if _, err := legacy.Exec(`
+		CREATE TABLE atp_conversations (
+			id          TEXT PRIMARY KEY,
+			space_uri   TEXT UNIQUE NOT NULL,
+			owner_did   TEXT NOT NULL,
+			title       TEXT NOT NULL,
+			invite_code TEXT UNIQUE NOT NULL,
+			created_at  DATETIME DEFAULT CURRENT_TIMESTAMP
+		);
+		INSERT INTO atp_conversations (id, space_uri, owner_did, title, invite_code)
+		VALUES ('c-legacy', 'at://did:plc:alice/space/app.waffle.conversation/old',
+		        'did:plc:alice', 'Old Group', 'code-legacy');
+	`); err != nil {
+		legacy.Close()
+		t.Fatalf("create legacy schema: %v", err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	db, err := storage.New(path)
+	if err != nil {
+		t.Fatalf("open migrated db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	conv, err := db.GetATPConversation("c-legacy")
+	if err != nil {
+		t.Fatalf("GetATPConversation after migration: %v", err)
+	}
+	if conv.GroupDID != "" {
+		t.Fatalf("migrated group_did = %q, want empty", conv.GroupDID)
+	}
+	if conv.OwnerDID != "did:plc:alice" || conv.Title != "Old Group" || conv.InviteCode != "code-legacy" {
+		t.Fatalf("migrated conversation = %+v", conv)
 	}
 }

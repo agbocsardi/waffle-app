@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"waffle-app/internal/atbackend"
+	"waffle-app/internal/atproto/groups"
 	"waffle-app/internal/atproto/identity"
 	"waffle-app/internal/atproto/oauth"
 	"waffle-app/internal/atproto/spaces"
@@ -263,6 +264,11 @@ func registerATProto(ctx context.Context, wg *sync.WaitGroup, mux *http.ServeMux
 		AllowedHost:   oauthAllowedHost(cfg),
 
 		TrustedProxies: clientip.New(cfg.TrustedProxies),
+	}
+	// Leave Groups as an untyped nil interface when no group host is configured,
+	// so the server keeps creating personal Spaces.
+	if cfg.ATProtoGroupHost != "" {
+		srv.Groups = &groups.Client{HTTP: httpClient, Spaces: spacesClient, Host: cfg.ATProtoGroupHost}
 	}
 	queue.RunJob = func(job videos.TranscodeJob) {
 		if err := srv.RunUploadJob(job.VideoID, job.InputPath, job.OutputPath, ""); err != nil {
