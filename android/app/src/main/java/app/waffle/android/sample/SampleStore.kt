@@ -452,9 +452,10 @@ class SampleStore(private val preferences: Preferences) {
     }
 }
 
-private val DATE = DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault())
-
-fun formatDate(day: LocalDate): String = day.format(DATE)
+/// "10 December". The formatter is built per call so a locale change is picked
+/// up without a restart.
+fun formatDate(day: LocalDate): String =
+    day.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault()))
 
 fun formatWeekday(day: LocalDate): String =
     day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())
