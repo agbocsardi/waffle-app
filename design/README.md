@@ -25,3 +25,8 @@ The on-screen copy and the logo are placeholders and still to be rewritten.
   bar. Android: Material 3 Expressive (carousel, grouped lists, dynamic
   colour, navigation bar). Both use the same layout.
 - One accent colour (honey) for new things; red only means record.
+- First run: a welcome screen with **Sign in** and **Create an account**. Sign
+  in takes an AT Protocol handle and hands off to the provider's OAuth page.
+  Create an account links out to a provider's sign-up (Eurosky first, then
+  Bluesky) and comes back to sign in. A "How accounts work" sheet, reachable
+  from every step, explains the account model in a few plain points.
