@@ -167,6 +167,16 @@ final class SampleStore {
         return Formats.time(.now, in: zone)
     }
 
+    /// When a waffle was recorded where its sender lives, e.g. "8:10 am their
+    /// time". Nothing when it is my own, or their zone is mine: one clock is
+    /// enough (`design/ui-build.md`, screen 10).
+    func recordedTimeText(for waffle: Waffle) -> String? {
+        guard waffle.author.id != me.id else { return nil }
+        let zone = TimeZone(identifier: waffle.author.timeZoneID) ?? myTimeZone
+        guard zone.identifier != myTimeZone.identifier else { return nil }
+        return "\(Formats.time(waffle.recordedAt, in: zone)) their time"
+    }
+
     /// The place a person's time zone names, e.g. "Hong Kong".
     func placeName(for person: Person) -> String {
         (TimeZone(identifier: person.timeZoneID) ?? myTimeZone).wafflePlaceName

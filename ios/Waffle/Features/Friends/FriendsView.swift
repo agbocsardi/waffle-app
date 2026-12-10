@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Friends: the archive, one row per conversation (`design/sketches/archive-and-android.html`).
 struct FriendsView: View {
+    /// Handed down so a Send from a conversation can land on Today.
+    @Binding var tab: AppTab
     @Environment(SampleStore.self) private var store
     @State private var showInvite = false
 
@@ -10,7 +12,7 @@ struct FriendsView: View {
             List {
                 ForEach(store.conversations) { conversation in
                     NavigationLink {
-                        ConversationView(conversation: conversation)
+                        ConversationView(conversation: conversation, tab: $tab)
                     } label: {
                         row(for: conversation)
                     }
