@@ -186,3 +186,27 @@ six segments of 6 s, a poster, and the public demo key the apps load with
 3. Upload of ~20 blobs then the record works on Snowglobe spaces, and how long
    an unreferenced blob survives.
 4. Space blob reads have no limits on blob count per record.
+
+### Measured on Snowglobe
+
+Live run 2026-12-10 against the local Snowglobe network (Alice on `pds-a`,
+Bob on `pds-b`, through its proxy): 20 segments of 2 MiB plus a 1 kB init and a
+50 kB poster, each sealed with `core/media` and uploaded as its own
+`application/octet-stream` blob; then the record; then a cross-PDS member read
+and decrypted all 22 blobs.
+
+| Step | Measurement |
+| --- | --- |
+| Upload, one 2 MiB segment (sealed) | 77–302 ms, usually 90–140 ms |
+| Upload, 1 kB init / 50 kB poster | 108 ms / 57 ms |
+| Upload, all 22 blobs (40 MiB) | 2.5 s |
+| Read + decrypt, one 2 MiB segment | 620 ms – 1.0 s |
+| Read + decrypt, all 22 blobs (40 MiB) | 16.3 s |
+| `Range: bytes=0-1023` on a segment | not honoured by the Snowglobe PDS tested that day: `200` with the whole 2 097 168-byte blob, no `Content-Range`. Other PDS versions may differ; the segment design does not depend on it |
+| Unreferenced blob after waiting | a 2 MiB segment left unreferenced for 5 min could still be attached to a new record, then read and decrypted. Reading it while unreferenced was not tested |
+
+- [x] 3 — 22 sealed blobs then the record uploaded and read back as a
+  cross-PDS member; an uploaded blob could still be attached to a record after
+  5 minutes unreferenced (a lower bound, not the PDS's actual clean-up time).
+- [x] 4 — one record's 20 segment blobs were all read back and decrypted to
+  their original bytes; no per-record blob limit was hit.
