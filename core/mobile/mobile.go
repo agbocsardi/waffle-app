@@ -19,11 +19,17 @@ const coreVersion = "0.1.0"
 // VideoInfo is the flat form of a waffle.VideoRecord the apps can consume
 // without touching Go types.
 type VideoInfo struct {
-	CreatedAt  string
-	VideoCID   string
-	VideoSize  int64
-	PosterCID  string
-	DurationMs int64
+	CreatedAt string
+	// MediaKind is "plain", "encrypted" or "unknown". Only plain media has
+	// blob references to play.
+	MediaKind    string
+	VideoCID     string
+	VideoSize    int64
+	PosterCID    string
+	DurationMs   int64
+	AspectWidth  int64
+	AspectHeight int64
+	Alt          string
 }
 
 // Version reports the bundled core version.
@@ -36,29 +42,33 @@ func CIDForRaw(data []byte) (string, error) {
 	return blob.CIDForRaw(bytes.NewReader(data))
 }
 
-// ParseVideoRecord decodes an app.waffle.video record from untrusted
-// repository data.
+// ParseVideoRecord decodes an app.waffle.temp.video record from untrusted
+// repository data and flattens it for the apps. Media the core cannot play yet
+// is returned with MediaKind set and no blob references, not as an error.
 func ParseVideoRecord(raw []byte) (*VideoInfo, error) {
 	var record waffle.VideoRecord
 	if err := json.Unmarshal(raw, &record); err != nil {
 		return nil, err
 	}
-	if record.Type != waffle.CollectionVideo {
-		return nil, fmt.Errorf("mobile: record type %q is not %s", record.Type, waffle.CollectionVideo)
-	}
-	if err := blob.ValidateCID(record.Video.Ref.Link); err != nil {
-		return nil, fmt.Errorf("mobile: video blob: %w", err)
+	if err := record.Validate(); err != nil {
+		return nil, fmt.Errorf("mobile: %w", err)
 	}
 	info := &VideoInfo{
 		CreatedAt:  record.CreatedAt,
-		VideoCID:   record.Video.Ref.Link,
-		VideoSize:  record.Video.Size,
+		MediaKind:  record.Media.Kind,
 		DurationMs: record.DurationMs,
+		Alt:        record.Alt,
 	}
-	// The poster is optional, so a broken one is dropped rather than failing
-	// the whole record.
-	if record.Poster != nil && blob.ValidateCID(record.Poster.Ref.Link) == nil {
-		info.PosterCID = record.Poster.Ref.Link
+	if record.AspectRatio != nil {
+		info.AspectWidth = record.AspectRatio.Width
+		info.AspectHeight = record.AspectRatio.Height
+	}
+	if record.Media.Kind == waffle.MediaKindPlain {
+		info.VideoCID = record.Media.Video.Ref.Link
+		info.VideoSize = record.Media.Video.Size
+		if record.Media.Poster != nil {
+			info.PosterCID = record.Media.Poster.Ref.Link
+		}
 	}
 	return info, nil
 }
