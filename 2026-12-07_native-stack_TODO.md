@@ -33,6 +33,9 @@
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
+- [ ] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
+- [ ] Core API wave 2: `WaffleClient` read path (Sync, Conversations, Today, OpenMedia plain)
+- [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
 ## Log
@@ -134,3 +137,9 @@ clips' real durations are seeded, so a badge and the eventual player agree.
 Verified on the API 36 emulator in light and dark, signed out and signed in,
 including the photo picker, the time picker and the time zone sheet. Next: round 1b
 (player with notes, camera record).
+
+### 2026-12-10 (core API)
+
+Sketched the core API the UI needs (`spec/core-api.md`), with provisional
+answers to its open questions so work can start. Wave 1 delegated: day rules
+(A) and the temp video record port (B); DeepSeek implementers, GPT-6 Luna reviewers.
