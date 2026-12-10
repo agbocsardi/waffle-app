@@ -205,7 +205,7 @@ struct PlayerView: View {
                 .foregroundStyle(.white)
                 .background(.white.opacity(0.18), in: .capsule)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .disabled(model.notes.isEmpty)
             .opacity(model.notes.isEmpty ? 0.5 : 1)
             .accessibilityLabel("Copy notes")

@@ -290,7 +290,11 @@ final class CameraEngine: NSObject, @unchecked Sendable {
             if keys.contains(AVVideoCodecKey) {
                 settings[AVVideoCodecKey] = codec
             }
-            if keys.contains(AVVideoCompressionPropertiesKey) {
+            // The movie file output documents its compression properties as
+            // H.264 only, and an unsupported nested key raises an exception
+            // Swift cannot catch. With HEVC the encoder picks its own rate;
+            // the 2.5 Mbps cap is applied when the take is segmented for upload.
+            if codec == .h264, keys.contains(AVVideoCompressionPropertiesKey) {
                 settings[AVVideoCompressionPropertiesKey] = [
                     AVVideoAverageBitRateKey: 2_500_000,
                     AVVideoMaxKeyFrameIntervalDurationKey: 2.0,

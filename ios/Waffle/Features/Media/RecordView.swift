@@ -126,7 +126,7 @@ struct RecordView: View {
                         )
                 }
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .animation(.spring(duration: 0.2), value: model.isRecording)
             .accessibilityLabel(model.isRecording ? "Stop recording" : "Start recording")
 
@@ -141,7 +141,7 @@ struct RecordView: View {
                         .frame(width: 42, height: 42)
                         .background(.black.opacity(0.28), in: .circle)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PressableButtonStyle())
                 .disabled(model.isRecording)
                 .opacity(model.isRecording ? 0 : 1)
                 .accessibilityLabel("Flip camera")

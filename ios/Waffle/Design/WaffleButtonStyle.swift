@@ -126,3 +126,16 @@ private struct WaffleButtonBody: View {
         }
     }
 }
+
+/// The press of `WaffleButtonStyle` without its fill, for icon buttons on video
+/// (close, copy, shutter, flip) that draw their own shape.
+struct PressableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
+            .sensoryFeedback(.impact(weight: .light), trigger: configuration.isPressed) { _, pressed in
+                pressed
+            }
+    }
+}

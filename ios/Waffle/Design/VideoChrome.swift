@@ -55,8 +55,11 @@ struct VideoCloseButton: View {
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
                 .background(.black.opacity(0.25), in: .circle)
+                // A 44 pt target around the 30 pt circle.
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle())
         .accessibilityLabel("Close")
     }
 }
