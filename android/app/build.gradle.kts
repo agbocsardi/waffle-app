@@ -47,6 +47,15 @@ android {
         getByName("debug") {
             buildConfigField("String", "DEV_NETWORK_CA_PEM", devNetworkCA())
         }
+        // R8 makes the shipped app faster, not just smaller: it inlines and
+        // merges classes, so less dex is loaded and verified at launch. The core
+        // AAR brings its own keep rules for the gomobile bindings, which JNI
+        // reaches by name (proguard.txt in waffle-core.aar).
+        getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
     }
 }
 

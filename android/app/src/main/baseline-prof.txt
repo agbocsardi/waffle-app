@@ -1,0 +1,10 @@
+# Baseline profile: the methods ART compiles ahead of time at install, so a
+# fresh install starts and scrolls compiled instead of interpreted. The app and
+# its gomobile bindings are small, so all of both is listed rather than a
+# recorded subset; Compose, Media3 and CameraX ship their own profiles.
+HSPLapp/waffle/android/**->**(**)**
+Lapp/waffle/android/**;
+HSPLapp/waffle/core/**->**(**)**
+Lapp/waffle/core/**;
+HSPLgo/**->**(**)**
+Lgo/**;
