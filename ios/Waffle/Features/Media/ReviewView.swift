@@ -9,6 +9,8 @@ struct ReviewView: View {
     /// The same chip as Record: who the waffle is for.
     let chipText: String
     var isSending: Bool
+    /// The core would not take the clip; the buttons stay, so trying again is one tap.
+    var sendFailed = false
     var onRetake: () -> Void
     var onSend: () -> Void
     var onClose: () -> Void
@@ -38,6 +40,14 @@ struct ReviewView: View {
 
                 Spacer(minLength: 0)
 
+                if sendFailed {
+                    Text("Couldn't save. Try again.")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                }
                 HStack(spacing: 10) {
                     Button(action: onRetake) {
                         Text("Retake")

@@ -4,7 +4,7 @@ import SwiftUI
 /// Short on purpose: notifications, playback, account.
 struct SettingsView: View {
     let model: AuthModel
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
 
@@ -26,9 +26,13 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(preferences.displayName)
                                     .font(.subheadline.weight(.semibold))
-                                Text("@\(store.me.handle)")
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.sub)
+                                // The session carries a DID, not a handle, so a
+                                // signed-in account can have none to show.
+                                if !store.me.handle.isEmpty {
+                                    Text("@\(store.me.handle)")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.sub)
+                                }
                             }
                         }
                         .padding(.vertical, 2)

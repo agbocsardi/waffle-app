@@ -35,7 +35,7 @@ final class PlayerModel {
     /// The line being typed. Lives here so the field survives a waffle change.
     var draft = ""
 
-    private let store: SampleStore
+    private let store: WaffleStore
     private var clipDurations: [Waffle.ID: TimeInterval] = [:]
     private var portraitClips: [Waffle.ID: Bool] = [:]
     private var timeObserver: Any?
@@ -43,7 +43,7 @@ final class PlayerModel {
     private var pausedForTyping = false
     private var typingAnchor: TimeInterval?
 
-    init(waffles: [Waffle], store: SampleStore) {
+    init(waffles: [Waffle], store: WaffleStore) {
         self.waffles = waffles
         self.store = store
         MediaAudio.prepareForPlayback()
@@ -216,7 +216,7 @@ final class PlayerModel {
     }
 
     private func markSeen(_ waffle: Waffle) {
-        store.markSeen([waffle])
+        store.markSeen([waffle.id])
     }
 
     /// Asks the clip how long it is and which way up, so the segment bar and the

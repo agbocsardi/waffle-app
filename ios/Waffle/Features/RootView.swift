@@ -9,16 +9,17 @@ enum AppTab: Hashable {
 /// The app shell: onboarding while signed out, the two tabs while signed in.
 /// Sign-in stays `AuthModel`'s; only its screens are new.
 struct RootView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var model = AuthModel()
     @State private var preferences: Preferences
-    @State private var store: SampleStore
+    @State private var store: WaffleStore
     @State private var tab = AppTab.today
 
     @MainActor
     init() {
         let preferences = Preferences()
         _preferences = State(initialValue: preferences)
-        _store = State(initialValue: SampleStore(preferences: preferences))
+        _store = State(initialValue: WaffleStore(preferences: preferences))
     }
 
     var body: some View {
@@ -45,6 +46,17 @@ struct RootView: View {
         .environment(store)
         .environment(preferences)
         .task { await model.load() }
+        // The cache is seeded for whoever is signed in; signing in again starts
+        // it over for that account.
+        .task(id: model.session?.did) {
+            await store.start(viewerDID: model.session?.did, viewerHandle: nil)
+        }
+        // The demo data is built from the current day, so coming back on a new
+        // one re-seeds it rather than leaving yesterday on screen.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await store.refreshDayIfNeeded() }
+        }
     }
 }
 

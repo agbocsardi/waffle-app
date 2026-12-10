@@ -6,14 +6,24 @@ struct ConversationView: View {
     let conversation: Conversation
     /// Handed down so a Send can land on Today, whichever tab recorded it.
     @Binding var tab: AppTab
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
+    @State private var rounds: [Round] = []
+    /// Why the rounds are the ones already on screen, said where the screen has
+    /// room for it instead of emptying them.
+    @State private var status: String?
     @State private var presentation: MediaPresentation?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                ForEach(store.rounds(for: conversation)) { round in
+                if let status {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(Theme.sub)
+                        .padding(.top, 8)
+                }
+                ForEach(rounds) { round in
                     roundSection(round)
                 }
             }
@@ -22,6 +32,14 @@ struct ConversationView: View {
         .background(Theme.paper)
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: conversation.id) {
+            guard let detail = await store.detail(for: conversation.id) else {
+                status = "Couldn't load this conversation."
+                return
+            }
+            rounds = detail.rounds
+            status = nil
+        }
         .fullScreenCover(item: $presentation) { presented in
             switch presented {
             case .player(let waffles):
@@ -79,10 +97,7 @@ struct ConversationView: View {
     }
 
     private func roundLabel(_ round: Round) -> String {
-        if round.start == store.currentRoundStart(for: conversation) {
-            return "This week"
-        }
-        return round.start.formatted(.dateTime.day().month(.wide))
+        round.current ? "This week" : round.start.formatted(.dateTime.day().month(.wide))
     }
 
     @ViewBuilder
@@ -108,7 +123,7 @@ struct ConversationView: View {
                         .frame(height: 150)
                 }
                 .buttonStyle(.plain)
-            } else if isOpenRound(round) {
+            } else if round.myTurnPending {
                 yourTurnTile
             }
         }
@@ -130,7 +145,7 @@ struct ConversationView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if isOpenRound(round), round.waffles.allSatisfy({ $0.author.id != store.me.id }) {
+                if round.myTurnPending {
                     yourTurnTile
                         .frame(width: 100, height: 140)
                 }
@@ -138,11 +153,6 @@ struct ConversationView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 2)
         }
-    }
-
-    /// The current round, on a day I still owe a waffle.
-    private func isOpenRound(_ round: Round) -> Bool {
-        store.isDueToday(conversation) && round.start == store.currentRoundStart(for: conversation)
     }
 
     private var waitingTile: some View {

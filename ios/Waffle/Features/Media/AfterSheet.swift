@@ -20,8 +20,10 @@ struct AfterSheet: View {
     let notes: [PlayerModel.Note]
     var onChoice: (PlayerAfterAction) -> Void
 
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @State private var copied = false
+    /// The next conversation would not load; said in the sheet, not swallowed.
+    @State private var status: String?
     @State private var contentHeight: CGFloat = 0
 
     private var conversation: Conversation? {
@@ -31,7 +33,7 @@ struct AfterSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if let next = store.newWaffles.first {
+                if let next = store.today?.newWaffles.first {
                     nextChip(next)
                         .padding(.bottom, 14)
                 }
@@ -43,6 +45,12 @@ struct AfterSheet: View {
                         .padding(.top, 10)
                     actions
                         .padding(.top, 12)
+                }
+                if let status {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(Theme.sub)
+                        .padding(.top, 8)
                 }
                 if isMyTurn {
                     if !notes.isEmpty {
@@ -80,8 +88,14 @@ struct AfterSheet: View {
 
     private func nextChip(_ waffle: Waffle) -> some View {
         Button {
-            let unseen = store.newWaffles.filter { $0.conversationID == waffle.conversationID }
-            onChoice(.next(unseen))
+            Task {
+                guard let unseen = await store.unseen(in: waffle.conversationID) else {
+                    status = "Couldn't load the next one."
+                    return
+                }
+                status = nil
+                onChoice(.next(unseen))
+            }
         } label: {
             HStack(spacing: 8) {
                 VideoThumbnail(url: waffle.fileURL)
@@ -179,7 +193,7 @@ struct AfterSheet: View {
 
     private var isMyTurn: Bool {
         guard let conversation else { return false }
-        return store.yourTurn.contains { $0.id == conversation.id }
+        return store.today?.yourTurn.contains { $0.id == conversation.id } ?? false
     }
 
     private func nextLabel(_ waffle: Waffle) -> String {

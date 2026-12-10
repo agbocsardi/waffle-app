@@ -38,14 +38,15 @@
 - [ ] UI round 1c polish (iOS): the same round in SwiftUI
 - [ ] Try real capture on a physical iPhone and Android phone (flip, sound, 2:00 stop, 720p H.264)
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
-- [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core (Android done 2026-12-10; iOS remains)
+- [x] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core (Android done 2026-12-10; iOS done 2026-12-10)
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
 - [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
 - [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
-- [x] Wave 3b (Android): the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
-- [ ] Wave 3b (iOS): the same in SwiftUI (formatting stays in the apps)
+- [x] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
+  - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
+  - [x] Android: the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -204,6 +205,29 @@ Encryption details and playback are a proposal for the media spike to prove.
 Wave 3a merged (lookup, `AddLocalWaffle`, `LoadSample`); review clean. The two
 SampleStore seeds had drifted in 8 places; the core seed follows the brief, then Swift.
 
+### 2026-12-10 (wave 3b, iOS)
+
+iOS dropped `SampleStore`: `WaffleStore` seeds the cache with
+`MobileOpenWaffleClient` + `LoadSample` from `Application Support/waffle-cache`,
+and every screen question (Today, Conversations, Conversation, Unseen,
+MarkSeen) goes to the core through a `WaffleCore` actor, so nothing blocks the
+main actor. Send is `AddLocalWaffle` with the saved file, its duration and
+aspect. The rules, the seed data, `currentRoundStart` and `isDueToday` are
+deleted; wording, schedule names, weeks, local times and the `demo:` clip
+lookup stay in the app.
+
+Walked on the iPhone 18 Pro Max simulator (the 18 Pro was held by another
+session) with a throwaway DEBUG launch argument standing in for sign-in, since
+Snowglobe sign-in needs credentials: Today showed Leo and Anna in New and Anna
+(Already sent · 11:57 pm there), Climbing crew (2 of 5 in) and Mia (Nobody yet
+today) in Your turn, with Mum & Dad absent; playing a New waffle to the end and
+its After sheet's "Next" left New empty; the Climbing crew conversation showed
+this week's Leo and Sam with the dashed Your turn tile and three earlier rounds;
+Friends read "Thursdays · 48 weeks", "Thursdays · 5 people", "Thu & Sun · 12
+weeks" and "Thursdays · 3 people"; the simulator's no-camera path sent a demo
+clip for Anna and she left Your turn. Seen state survived a relaunch, but a
+sent recording did not: `LoadSample` replaces the cache, so only seen state
+survives (the core's documented contract). `scripts/test-ios` green.
 ### 2026-12-10 (UI round 1c, iOS)
 
 Polish round on iOS, per `design/ui-build.md` "Polish (round 1c)" and screen 12:
@@ -257,6 +281,19 @@ new-day reseed (now one lock for every cache write) and load failures were only
 logged (now loading/loaded/failed with an inline Retry on Today); both fixed,
 re-review clean. The core now names a 1:1 by the peer's display name
 (`33a16fa`), so rows read "Anna".
+
+### 2026-12-10 (wave 3b, iOS merged with UI round 1c)
+
+Merged `main` into the iOS core-client branch, which brought polish rounds 1c
+(iOS then Android) and the Android swap. Both sides kept: Record hands Review
+the chip, the close X and the inline "Couldn't save. Try again." with Send still
+there; the After sheet sizes to its content and drops the empty notes section,
+and still says when the next conversation would not load; the player's
+end-of-sitting check (notes kept, another New waffle, or Your turn) asks
+`store.today` from the core instead of the deleted `SampleStore`; the debug
+no-camera demo clip resolves through `MediaClip`. HEVC capture, the 6000 s hard
+stop and 2:00 as a timer colour are `CameraModel`'s alone; no data rule moved
+back into Swift.
 
 ### 2026-12-10 (UI round 1c, Android)
 

@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Profile: photo, display name, time zone (`design/sketches/settings.html`).
 struct ProfileView: View {
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
     @State private var photoItem: PhotosPickerItem?
 
@@ -35,7 +35,11 @@ struct ProfileView: View {
             } header: {
                 Text("Name")
             } footer: {
-                Text("@\(store.me.handle)")
+                // The session carries a DID, not a handle, so a signed-in account
+                // can have none to show.
+                if !store.me.handle.isEmpty {
+                    Text("@\(store.me.handle)")
+                }
             }
 
             Section {

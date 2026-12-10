@@ -9,7 +9,7 @@ import UIKit
 struct PlayerView: View {
     let waffles: [Waffle]
 
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
 
@@ -249,9 +249,8 @@ struct PlayerView: View {
     /// After the last waffle, or on closing with notes: the sheet when it has
     /// something to offer, otherwise straight out.
     private func endSitting(_ model: PlayerModel) {
-        let hasNext = !store.newWaffles.isEmpty
-        let myTurn = store.conversation(id: model.waffles.first?.conversationID ?? "")
-            .map { conversation in store.yourTurn.contains { $0.id == conversation.id } } ?? false
+        let hasNext = !(store.today?.newWaffles.isEmpty ?? true)
+        let myTurn = store.today?.yourTurn.contains { $0.id == model.waffles.first?.conversationID } ?? false
         guard !model.notes.isEmpty || hasNext || myTurn else {
             dismiss()
             return

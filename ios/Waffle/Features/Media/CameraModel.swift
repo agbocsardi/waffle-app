@@ -390,7 +390,7 @@ enum Recordings {
     /// linked: Retake deletes it.
     @MainActor
     static func demoMovieURL() -> URL? {
-        let source = SampleStore.demoClipURL("mum")
+        let source = MediaClip.demoClip(named: "mum")
         guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) else {
             return nil
         }

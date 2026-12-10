@@ -8,7 +8,7 @@ enum MediaPresentation: Identifiable {
     var id: String {
         switch self {
         case .player(let waffles):
-            "player-\(waffles.map(\.id.uuidString).joined(separator: ","))"
+            "player-\(waffles.map(\.id).joined(separator: ","))"
         case .record(let conversation):
             "record-\(conversation.id)"
         }
