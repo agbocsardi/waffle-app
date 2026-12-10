@@ -154,12 +154,32 @@ Media (round 1b):
     Climbing crew" chip when other New waffles remain. Nothing autoplays.
     Notes are discarded when this closes.
 12. **Record**: front camera full screen, close X, a non-interactive chip
-    ("Anna · 5:43 pm there", or the group name), timer "0:00 / 2:00", shutter
-    (tap start/stop, auto-stop at 2:00), flip camera. Then **Review**: loops the
+    ("Anna · 5:43 pm there", or the group name), elapsed timer "0:42" that
+    turns honey after 2:00 (a target, not a limit; recording continues; the only
+    hard stop is ~100 minutes, `spec/media.md`), shutter (tap start/stop), flip
+    camera. Then **Review**: loops the
     clip with **Retake** and **Send**. Send adds it to the store as my waffle
     now and returns to Today. Camera or mic denied, or no camera (simulator):
     an inline message on the screen, with a button to open system settings when
-    denied. Record H.264, 720p, ≤ 30 fps, keep the aspect ratio.
+    denied. Record per `spec/media.md` "Recording": HEVC, ≤ 720p, ≤ 30 fps,
+    ≤ 2.5 Mbps, AAC 64 kbps, aspect ratio kept. Segmenting and encryption come
+    later with upload.
+
+## Polish (round 1c)
+
+- **Buttons have depth, not glass.** Primary and record buttons: a subtle
+  vertical gradient (about 8% lighter at the top), a 1 px inner highlight on the
+  top edge, a soft shadow (y 2-3, blur 8, 15-20% opacity of the button colour),
+  and press feedback (scale to 0.97 with a spring; iOS light haptic). Secondary
+  buttons: the same shape with a hairline border and a faint shadow. One shared
+  button style per platform, used everywhere.
+- **Type.** iOS: system font, large titles tracking -0.5. Android: a custom
+  Material 3 `Typography` with letter spacing 0 for body and label styles and
+  slightly negative for display/headline/title, so text is not airy.
+- **Brand colour on Android.** No dynamic colour: always the honey scheme.
+- **Insets.** Nothing sits under the status bar, the gesture bar or the
+  navigation bar unless it is a full-bleed video; scrolling lists get bottom
+  content padding so their last item clears the bar.
 
 ## Out of scope
 
