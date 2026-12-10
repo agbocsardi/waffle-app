@@ -40,7 +40,8 @@
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
 - [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
-- [ ] Apps: replace `SampleStore` with the core client, seeded from a sample snapshot
+- [ ] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
+- [ ] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
