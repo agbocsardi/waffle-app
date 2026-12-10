@@ -22,6 +22,15 @@ struct RootView: View {
         _store = State(initialValue: WaffleStore(preferences: preferences))
     }
 
+    /// Who the store should be seeded for: nil while the Keychain has not
+    /// answered, "" for the demo viewer when nobody is signed in.
+    private var storeViewer: String? {
+        if let session = model.session {
+            return session.did
+        }
+        return model.hasLoaded ? "" : nil
+    }
+
     var body: some View {
         Group {
             if model.session != nil {
@@ -47,9 +56,16 @@ struct RootView: View {
         .environment(preferences)
         .task { await model.load() }
         // The cache is seeded for whoever is signed in; signing in again starts
-        // it over for that account.
-        .task(id: model.session?.did) {
+        // it over for that account. It waits for the Keychain answer, so a
+        // launch never seeds the demo account first and then the real one.
+        .task(id: storeViewer) {
+            guard storeViewer != nil else { return }
             await store.start(viewerDID: model.session?.did, viewerHandle: nil)
+            // Record opens faster with its session already configured. Not
+            // running, so no camera light.
+            if model.session != nil {
+                CameraEngine.shared.prewarm()
+            }
         }
         // The demo data is built from the current day, so coming back on a new
         // one re-seeds it rather than leaving yesterday on screen.
