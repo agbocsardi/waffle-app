@@ -41,12 +41,13 @@ Records come from other people's repositories, so readers must treat them as
 untrusted input. A record is rejected when:
 
 - its `$type` is not `app.waffle.temp.video`, or
-- its media is `plain` and the `video` blob is not a valid raw CIDv1 or does not
-  carry mime `video/mp4`.
+- its media is `plain` and the `video` blob is not a valid raw CIDv1, does not
+  carry mime `video/mp4`, or has a size outside 1 byte to 100 MB (the lexicon's
+  `maxSize`).
 
 Encrypted and unknown media are accepted, since they are valid records this
-build simply cannot play. A `plainMedia` poster that is not a valid CID is
-dropped rather than failing the record: it is optional decoration.
+build simply cannot play. A `plainMedia` poster that is not a valid CID, not
+`image/jpeg`/`image/webp`, or sized outside 1 byte to 1 MB is dropped rather than failing the record: it is optional decoration.
 
 The optional cosmetic fields (`durationMs`, `aspectRatio`, `alt`) never fail a
 record. Graphemes are counted as runes when checking `alt`, because the Go

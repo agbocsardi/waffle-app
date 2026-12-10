@@ -1,6 +1,6 @@
 # Waffle conversations
 
-A Waffle conversation is an AT Protocol space of type `app.waffle.conversation`
+A Waffle conversation is an AT Protocol space of type `app.waffle.temp.conversation`
 (see [records.md](records.md)). This spec fixes the rules both apps share,
 implemented once in `core/waffle` (`conversations.go`, `feed.go`,
 `grouphandle.go`). Apps must call the core instead of reimplementing them.
@@ -59,7 +59,7 @@ the invitee is not a member yet.
 
 ## Feed order
 
-A conversation feed merges published `app.waffle.video` records with uploads
+A conversation feed merges published `app.waffle.temp.video` records with uploads
 that are still being published:
 
 - Only entries by current members are shown. Videos and uploads of someone who

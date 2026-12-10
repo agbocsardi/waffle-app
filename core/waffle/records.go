@@ -43,6 +43,10 @@ const (
 	// maxAltBytes and maxAltGraphemes mirror the lexicon's alt limits.
 	maxAltBytes     = 10000
 	maxAltGraphemes = 1000
+	// maxVideoBytes and maxPosterBytes mirror the lexicon's plainMedia blob
+	// maxSize limits.
+	maxVideoBytes  = 100000000
+	maxPosterBytes = 1000000
 )
 
 // Media is the record's open media union, decoded to the shape the core can
@@ -123,6 +127,9 @@ func (v VideoRecord) Validate() error {
 	if v.Media.Video.MimeType != VideoMimeType {
 		return fmt.Errorf("waffle: video blob mime %q is not %s", v.Media.Video.MimeType, VideoMimeType)
 	}
+	if size := v.Media.Video.Size; size <= 0 || size > maxVideoBytes {
+		return fmt.Errorf("waffle: video blob size %d is outside (0, %d]", size, maxVideoBytes)
+	}
 	return nil
 }
 
@@ -150,7 +157,7 @@ func (m *Media) UnmarshalJSON(data []byte) error {
 		m.Poster = decodeBlobRefPtr(envelope.Poster)
 		// The poster is optional, so a broken one is dropped rather than
 		// failing the whole record.
-		if m.Poster != nil && blob.ValidateCID(m.Poster.Ref.Link) != nil {
+		if m.Poster != nil && !validPoster(*m.Poster) {
 			m.Poster = nil
 		}
 	case TypeEncryptedMedia:
@@ -178,6 +185,18 @@ func (m Media) MarshalJSON() ([]byte, error) {
 	default:
 		return []byte("{}"), nil
 	}
+}
+
+// validPoster applies the lexicon's poster blob constraints: a canonical CID,
+// JPEG or WebP, and a size in (0, maxPosterBytes].
+func validPoster(ref spaces.BlobRef) bool {
+	if blob.ValidateCID(ref.Ref.Link) != nil {
+		return false
+	}
+	if ref.MimeType != "image/jpeg" && ref.MimeType != "image/webp" {
+		return false
+	}
+	return ref.Size > 0 && ref.Size <= maxPosterBytes
 }
 
 func decodeBlobRef(raw json.RawMessage) spaces.BlobRef {

@@ -285,3 +285,50 @@ func TestVideoRecordRejectsOtherTypes(t *testing.T) {
 		})
 	}
 }
+
+func plainRecordSized(t *testing.T, videoSize int64, poster string) []byte {
+	t.Helper()
+	media := `{"$type":"` + TypePlainMedia + `","video":` + blobJSON(cidOf(t, "video"), VideoMimeType, videoSize)
+	if poster != "" {
+		media += `,"poster":` + poster
+	}
+	media += `}`
+	return []byte(`{"$type":"` + CollectionVideo + `","createdAt":"2026-01-01T00:00:00Z","media":` + media + `}`)
+}
+
+func TestVideoRecordRejectsVideoSizeOutsideLexicon(t *testing.T) {
+	for _, size := range []int64{-1, 0, maxVideoBytes + 1} {
+		record := decodeRecord(t, plainRecordSized(t, size, ""))
+		if err := record.Validate(); err == nil {
+			t.Errorf("size %d: Validate accepted the video blob", size)
+		}
+	}
+	record := decodeRecord(t, plainRecordSized(t, maxVideoBytes, ""))
+	if err := record.Validate(); err != nil {
+		t.Errorf("size at the limit: Validate: %v", err)
+	}
+}
+
+func TestVideoRecordDropsPosterOutsideLexicon(t *testing.T) {
+	cid := cidOf(t, "poster")
+	for name, poster := range map[string]string{
+		"png":      blobJSON(cid, "image/png", 56),
+		"zero":     blobJSON(cid, "image/jpeg", 0),
+		"negative": blobJSON(cid, "image/webp", -5),
+		"too big":  blobJSON(cid, "image/jpeg", maxPosterBytes+1),
+	} {
+		record := decodeRecord(t, plainRecordSized(t, 1234, poster))
+		if record.Media.Poster != nil {
+			t.Errorf("%s: poster kept", name)
+		}
+		if err := record.Validate(); err != nil {
+			t.Errorf("%s: a bad poster failed the record: %v", name, err)
+		}
+	}
+	for _, mime := range []string{"image/jpeg", "image/webp"} {
+		record := decodeRecord(t, plainRecordSized(t, 1234, blobJSON(cid, mime, maxPosterBytes)))
+		if record.Media.Poster == nil {
+			t.Errorf("%s at the limit: poster dropped", mime)
+		}
+	}
+}
