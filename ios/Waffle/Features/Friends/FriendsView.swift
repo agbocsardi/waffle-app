@@ -20,6 +20,8 @@ struct FriendsView: View {
                         row(for: conversation)
                     }
                     .listRowBackground(Theme.paper)
+                    // Read ahead of the tap, so the conversation opens full.
+                    .task { await store.prefetchDetail(conversation.id) }
                 }
             }
             .listStyle(.plain)

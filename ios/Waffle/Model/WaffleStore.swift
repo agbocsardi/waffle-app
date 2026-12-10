@@ -294,7 +294,15 @@ final class WaffleStore {
 
     private(set) var me = Person(id: "", name: "", handle: "", timeZoneID: "", colorHex: 0xD2A24C)
     private(set) var today: TodayData?
-    private(set) var conversations: [Conversation] = []
+    private(set) var conversations: [Conversation] = [] {
+        didSet { conversationsByID = Dictionary(conversations.map { ($0.id, $0) }) { first, _ in first } }
+    }
+    /// Tiles look their conversation up on every render.
+    @ObservationIgnored private var conversationsByID: [Conversation.ID: Conversation] = [:]
+
+    /// Conversation screens already read, so opening one again (or one whose
+    /// Friends row was on screen) draws at once; the screen still refreshes it.
+    private(set) var details: [Conversation.ID: ConversationDetailData] = [:]
 
     /// Why Today has nothing to show: the core could not open the cache or read
     /// the day. It is not the same as `today == nil`, which means the first read
@@ -379,6 +387,7 @@ final class WaffleStore {
             me = Person(id: did, name: "", handle: handle, timeZoneID: tz, colorHex: 0xD2A24C)
             today = nil
             conversations = []
+            details = [:]
             friendsError = nil
         }
         // The viewer is remembered before the attempt, so Retry can ask again.
@@ -418,6 +427,10 @@ final class WaffleStore {
                 ? "Couldn't load your friends."
                 : "Couldn't refresh. Showing what we had."
         }
+        // Open conversation screens follow sends and seen marks too.
+        for id in details.keys {
+            await refreshDetail(id)
+        }
         prefetchThumbnails()
     }
 
@@ -433,13 +446,27 @@ final class WaffleStore {
     // MARK: - Screens
 
     func conversation(id: Conversation.ID) -> Conversation? {
-        conversations.first { $0.id == id }
+        conversationsByID[id]
     }
 
-    /// One conversation's rounds, read fresh from the core; nil when the core
-    /// could not answer, so the screen keeps what it already shows.
-    func detail(for id: Conversation.ID) async -> ConversationDetailData? {
-        try? await core.conversation(id: id, now: .now, tz: zone.identifier)
+    /// Reads one conversation's rounds into `details`. False when the core
+    /// could not answer, which leaves what was there.
+    @discardableResult
+    func refreshDetail(_ id: Conversation.ID) async -> Bool {
+        let viewer = viewerDID
+        guard let detail = try? await core.conversation(id: id, now: .now, tz: zone.identifier) else {
+            return false
+        }
+        // An account switch while the core answered: the rows are not ours.
+        guard viewer == viewerDID else { return false }
+        details[id] = detail
+        return true
+    }
+
+    /// A Friends row came on screen: read its conversation ahead of the tap.
+    func prefetchDetail(_ id: Conversation.ID) async {
+        guard details[id] == nil else { return }
+        await refreshDetail(id)
     }
 
     /// The conversation's unseen waffles, in play order: what a New tile opens.
