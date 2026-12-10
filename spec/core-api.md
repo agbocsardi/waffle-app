@@ -20,6 +20,7 @@ talks to PDSes and the group host directly. Status: **draft**; built in waves.
 // lifecycle (wave 2a: cache only; session, sync and listener arrive in 2b)
 OpenWaffleClient(cacheDir string) (*WaffleClient, error)
 ImportSnapshot(snapshotJSON []byte) error
+LoadSample(viewerDID, viewerHandle string, nowMs int64, tz string) error // wave 3a: demo data, temporary
 NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, l Listener) (*WaffleClient, error) // wave 2b
 type Listener interface { SessionChanged(s *Session); DataChanged(scope string) } // wave 2b
 (c) Sync() error // wave 2b
@@ -37,6 +38,8 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Person(did string) *Person
 
 // Player
+(c) Waffle(id string) *Waffle                              // nil when unknown
+(c) Waffles(ids *StringList) *WaffleList                   // in the order given
 (c) Unseen(conversationID string, nowMs int64, tz string) (*WaffleList, error)
 (c) MarkSeen(ids *StringList) error
 (c) MediaInfo(waffleID string) (*MediaInfo, error)        // segment count, start times, durations (media.md)
@@ -45,6 +48,7 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Poster(waffleID string) ([]byte, error)
 
 // Send (the app runs the background transfer)
+(c) AddLocalWaffle(conversationID, localPath string, createdAtMs, durationMs, aspectWidth, aspectHeight int64) (*Waffle, error) // wave 3a: cache only, until PrepareSend
 (c) PrepareSend(convID, filePath string, durationMs, w, h int64) (string, error)
 (c) UploadRequest(uploadID string) (*HTTPRequest, error) // fresh DPoP, just in time
 (c) CompleteUpload(uploadID string, status int, body []byte) error
@@ -138,6 +142,48 @@ to flat gomobile structs and add nothing.
   that reads one treats an unparseable zone as UTC.
 - Lists are `Len()`/`Get(i)` wrappers and are never nil. `StringList` (with
   `NewStringList`/`Add`) is input only.
+
+## Wave 3a: demo data and local waffles
+
+The three calls the apps need to drop their in-app `SampleStore` for the core
+client. Still no network code: a waffle recorded on this device is a cache entry
+until `PrepareSend` (wave 2b) publishes it.
+
+```go
+(c) LoadSample(viewerDID, viewerHandle string, nowMs int64, tz string) error  // TEMPORARY demo data
+(c) Waffle(id string) *Waffle                          // nil when unknown
+(c) Waffles(ids *StringList) *WaffleList               // in the order given, unknown IDs skipped
+(c) AddLocalWaffle(conversationID, localPath string, createdAtMs, durationMs, aspectWidth, aspectHeight int64) (*Waffle, error)
+```
+
+- `LoadSample` replaces the cache with the demo data in
+  [ui-build.md](../design/ui-build.md) ("Sample data"): the viewer (display name
+  "Robin", zone `tz`), four conversations with their members and days, today's
+  waffles with their seen flags, and three earlier rounds where everyone sent.
+  Days come from `nowMs` in `tz`, so the demo always opens on a due day. Seen
+  flags go through the cache's seen state, and waffle IDs are deterministic
+  (`demo:<conversation>:<n>`), so seen state survives the re-seed on every
+  launch. TEMPORARY: dev and demo data, deleted when sync lands.
+- `Waffle`/`Waffles` answer the player: one waffle by ID, or a playlist in the
+  order given. `Seen` is filled as in the other views.
+- `AddLocalWaffle` stores the waffle the viewer just recorded on this device.
+  Its author is the viewer, its media kind is `local`, its ID is fresh
+  (`local:` + random), and `localPath` is the app's copy of the file. It fails
+  on an unknown conversation, a viewer who is not a member, an empty
+  `localPath`, and a `createdAtMs` of zero or less. A `durationMs` or aspect
+  ratio outside the ranges records keep is stored as 0, since both are
+  cosmetic. The views read it like any other waffle of the viewer's, so the
+  conversation leaves Your turn at once.
+
+`local` is a cache media kind, not a record one: such a waffle has no record,
+no CID and no blob yet, so only the cache entry and the app's file hold it. The
+media kind a view returns is therefore one of `plain`, `encrypted`, `unknown`
+(a record's union) or `local`.
+
+The demo's waffles have a `LocalPath` of `demo:<clip>.mp4` (`demo:anna.mp4`,
+`demo:leo.mp4`, `demo:mia.mp4`, `demo:mum.mp4`), which each app resolves to a
+clip in its own bundle (`fixtures/videos/demo`). Only demo data uses that
+prefix: a `local` waffle added for a recording carries a plain file path.
 
 ## Build order
 
