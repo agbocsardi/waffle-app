@@ -60,6 +60,8 @@ const (
 	maxEncryptedPosterBytes = 1100000
 	// maxSegments mirrors the lexicon's segments array bounds.
 	maxSegments = 1000
+	// maxSchemeBytes mirrors the lexicon's scheme maxLength.
+	maxSchemeBytes = 256
 	// minSegmentDurationMs and maxSegmentDurationMs mirror encryptedSegment's
 	// durationMs bounds.
 	minSegmentDurationMs = 1
@@ -232,6 +234,9 @@ func validateBlob(ref spaces.BlobRef, mime string, maxSize int64) error {
 // value is required data, so a bad one rejects the whole record instead of
 // being dropped. The limits come from the lexicon and hold for every scheme.
 func (m Media) validateEncrypted() error {
+	if m.Scheme == "" || len(m.Scheme) > maxSchemeBytes {
+		return fmt.Errorf("scheme of %d bytes is outside [1, %d]", len(m.Scheme), maxSchemeBytes)
+	}
 	if err := validateBlob(m.Init, octetStreamMime, maxInitBytes); err != nil {
 		return fmt.Errorf("init blob: %w", err)
 	}
@@ -328,7 +333,9 @@ func (m Media) MarshalJSON() ([]byte, error) {
 		}
 		var wrappedKey *atprotoBytes
 		if m.WrappedKey != nil {
-			wrappedKey = &atprotoBytes{base64.StdEncoding.EncodeToString(m.WrappedKey)}
+			// Standard base64 without padding: Go atproto tooling reads it
+			// unpadded and fails on padding.
+			wrappedKey = &atprotoBytes{base64.RawStdEncoding.EncodeToString(m.WrappedKey)}
 		}
 		return json.Marshal(struct {
 			Type       string          `json:"$type"`
@@ -364,23 +371,35 @@ func validPoster(ref spaces.BlobRef, kind string) bool {
 	return ref.Size > 0 && ref.Size <= maxPosterBytes
 }
 
-// decodeSegments decodes the encrypted segment list. A malformed list decodes
-// as no segments; Validate then rejects the record because the list, the blobs
-// and durationMs are required data.
+// decodeSegments decodes the encrypted segment list. A malformed list, or one
+// longer than the lexicon allows, decodes as no segments; Validate then rejects
+// the record because the list, the blobs and durationMs are required data. The
+// list is read one entry at a time and abandoned past maxSegments, so an
+// oversized untrusted list never becomes a slice of that size.
 func decodeSegments(raw json.RawMessage) []Segment {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
-	var items []struct {
-		Blob       json.RawMessage `json:"blob"`
-		DurationMs int64           `json:"durationMs"`
-	}
-	if err := json.Unmarshal(raw, &items); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('[') {
 		return nil
 	}
-	segments := make([]Segment, len(items))
-	for i, item := range items {
-		segments[i] = Segment{Blob: decodeBlobRef(item.Blob), DurationMs: item.DurationMs}
+	segments := []Segment{}
+	for dec.More() {
+		if len(segments) == maxSegments {
+			return nil
+		}
+		var item struct {
+			Blob       json.RawMessage `json:"blob"`
+			DurationMs int64           `json:"durationMs"`
+		}
+		if err := dec.Decode(&item); err != nil {
+			return nil
+		}
+		segments = append(segments, Segment{Blob: decodeBlobRef(item.Blob), DurationMs: item.DurationMs})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil
 	}
 	return segments
 }
@@ -397,8 +416,9 @@ func decodeString(raw json.RawMessage) string {
 	return value
 }
 
-// decodeBytes decodes an atproto `bytes` value, {"$bytes": "<standard base64>"}.
-// A value that is not that shape, does not decode as padded standard base64 or
+// decodeBytes decodes an atproto `bytes` value, {"$bytes": "<standard base64>"},
+// padded or not (the atproto data model uses RFC 4648 §4 base64, and writers
+// differ on padding). A value that is not that shape, is not standard base64 or
 // exceeds the lexicon's maxLength is dropped, since the wrap is a placeholder
 // and the record is still readable without it.
 func decodeBytes(raw json.RawMessage) []byte {
@@ -412,6 +432,9 @@ func decodeBytes(raw json.RawMessage) []byte {
 		return nil
 	}
 	decoded, err := base64.StdEncoding.DecodeString(*wrapper.Bytes)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(*wrapper.Bytes)
+	}
 	if err != nil || len(decoded) > maxWrappedKeyBytes {
 		return nil
 	}

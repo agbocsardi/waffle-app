@@ -71,8 +71,10 @@ to 1 MB, and an encrypted poster that is not a valid CID, not
 `application/octet-stream`, or sized outside 1 byte to 1.1 MB. The placeholder
 key fields are also dropped when unusable rather than failing the record: a
 `keyRef` over 512 bytes, or a `wrappedKey` that is not a `{"$bytes": "<base64>"}`
-object, does not decode as padded standard base64, or decodes to more than 512
-bytes.
+object, is not standard base64 (RFC 4648 §4, padded or not), or decodes to more
+than 512 bytes. The core writes `$bytes` unpadded: Go atproto tooling reads it
+unpadded and fails on padding. An encrypted media's `scheme` must be 1 to 256
+bytes, and a `segments` list longer than 1000 is refused while it is read.
 
 Encrypted media of another scheme, and unknown media, are accepted: they are
 valid records this build cannot play. `Media.Playable()` is true for plain media

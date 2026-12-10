@@ -263,7 +263,8 @@ func TestVideoRecordEncryptedRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(again, &reMarshal); err != nil {
 		t.Fatalf("re-decode: %v", err)
 	}
-	if reMarshal.Media.WrappedKey.Bytes != wrapped {
+	// The input was padded; the core writes atproto bytes unpadded.
+	if reMarshal.Media.WrappedKey.Bytes != strings.TrimRight(wrapped, "=") {
 		t.Fatalf("wrappedKey = %q, want $bytes %q", reMarshal.Media.WrappedKey.Bytes, wrapped)
 	}
 }
@@ -327,6 +328,9 @@ func TestVideoRecordRejectsInvalidEncryptedMedia(t *testing.T) {
 		"missing segments":    `{"$type":"` + TypeEncryptedMedia + `","scheme":"` + media.Scheme + `","init":` + init + `}`,
 		"empty segments":      encryptedMediaJSON(t, media.Scheme, init, `[]`, ""),
 		"too many segments":   encryptedMediaJSON(t, media.Scheme, init, encryptedSegmentsJSON(t, maxSegments+1), ""),
+		"missing scheme":      `{"$type":"` + TypeEncryptedMedia + `","init":` + init + `,"segments":[` + seg + `]}`,
+		"empty scheme":        encryptedMediaJSON(t, "", init, `[`+seg+`]`, ""),
+		"overlong scheme":     encryptedMediaJSON(t, strings.Repeat("s", maxSchemeBytes+1), init, `[`+seg+`]`, ""),
 		"segments not array":  encryptedMediaJSON(t, media.Scheme, init, `{}`, ""),
 		"segment wrong mime":  encryptedMediaJSON(t, media.Scheme, init, `[`+badSegment(cidOf(t, "segment"), VideoMimeType, 2048, 6000)+`]`, ""),
 		"segment zero size":   encryptedMediaJSON(t, media.Scheme, init, `[`+badSegment(cidOf(t, "segment"), octetStream, 0, 6000)+`]`, ""),
@@ -420,7 +424,8 @@ func TestVideoRecordDecodesWrappedKey(t *testing.T) {
 		"valid":           {`{"$bytes":"` + encoded + `"}`, key},
 		"empty":           {`{"$bytes":""}`, []byte{}},
 		"bad base64":      {`{"$bytes":"!!!!"}`, nil},
-		"unpadded base64": {`{"$bytes":"` + strings.TrimRight(encoded, "=") + `"}`, nil},
+		"unpadded base64": {`{"$bytes":"` + strings.TrimRight(encoded, "=") + `"}`, key},
+		"url-safe base64": {`{"$bytes":"-_-_"}`, nil},
 		"missing member":  {`{}`, nil},
 		"not an object":   {`"` + encoded + `"`, nil},
 		"not a string":    {`{"$bytes":42}`, nil},
@@ -655,5 +660,27 @@ func TestVideoRecordDropsPosterOutsideLexicon(t *testing.T) {
 		if record.Media.Poster == nil {
 			t.Errorf("%s at the limit: poster dropped", mime)
 		}
+	}
+}
+
+func TestVideoRecordWrappedKeyMarshalsUnpadded(t *testing.T) {
+	// atproto bytes are standard base64; Go atproto tooling reads it unpadded
+	// and fails on padding, so the core writes it unpadded.
+	key := []byte{1, 2, 3, 4}
+	out, err := json.Marshal(Media{Kind: MediaKindEncrypted, WrappedKey: key})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(out), `"$bytes":"AQIDBA"`) {
+		t.Fatalf("Marshal = %s, want unpadded AQIDBA", out)
+	}
+}
+
+func TestDecodeSegmentsStopsPastLimit(t *testing.T) {
+	// An oversized list from an untrusted record is refused without building
+	// a Segment per entry.
+	raw := json.RawMessage("[" + strings.TrimSuffix(strings.Repeat(`{"durationMs":1},`, maxSegments+50), ",") + "]")
+	if got := decodeSegments(raw); got != nil {
+		t.Fatalf("decodeSegments kept %d segments past the limit", len(got))
 	}
 }
