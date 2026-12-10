@@ -30,6 +30,11 @@ type VideoInfo struct {
 	AspectWidth  int64
 	AspectHeight int64
 	Alt          string
+	// SegmentCount is the number of encrypted segments; zero for other media.
+	SegmentCount int64
+	// Playable reports whether this build can play the media: plain media with
+	// a valid video blob, or encrypted media of the scheme the core implements.
+	Playable bool
 }
 
 // Version reports the bundled core version.
@@ -43,8 +48,8 @@ func CIDForRaw(data []byte) (string, error) {
 }
 
 // ParseVideoRecord decodes an app.waffle.temp.video record from untrusted
-// repository data and flattens it for the apps. Media the core cannot play yet
-// is returned with MediaKind set and no blob references, not as an error.
+// repository data and flattens it for the apps. Media the core cannot play is
+// returned with MediaKind set and Playable false, not as an error.
 func ParseVideoRecord(raw []byte) (*VideoInfo, error) {
 	var record waffle.VideoRecord
 	if err := json.Unmarshal(raw, &record); err != nil {
@@ -54,10 +59,12 @@ func ParseVideoRecord(raw []byte) (*VideoInfo, error) {
 		return nil, fmt.Errorf("mobile: %w", err)
 	}
 	info := &VideoInfo{
-		CreatedAt:  record.CreatedAt,
-		MediaKind:  record.Media.Kind,
-		DurationMs: record.DurationMs,
-		Alt:        record.Alt,
+		CreatedAt:    record.CreatedAt,
+		MediaKind:    record.Media.Kind,
+		DurationMs:   record.DurationMs,
+		Alt:          record.Alt,
+		SegmentCount: int64(len(record.Media.Segments)),
+		Playable:     record.Media.Playable(),
 	}
 	if record.AspectRatio != nil {
 		info.AspectWidth = record.AspectRatio.Width
