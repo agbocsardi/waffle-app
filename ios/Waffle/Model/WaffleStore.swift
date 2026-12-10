@@ -418,6 +418,16 @@ final class WaffleStore {
                 ? "Couldn't load your friends."
                 : "Couldn't refresh. Showing what we had."
         }
+        prefetchThumbnails()
+    }
+
+    /// Starts on the frames Today and Friends are about to draw.
+    private func prefetchThumbnails() {
+        var urls = conversations.compactMap { $0.latest?.fileURL }
+        if let today {
+            urls += today.newWaffles.map(\.fileURL) + today.recent.map(\.fileURL)
+        }
+        ThumbnailCache.shared.prefetch(urls)
     }
 
     // MARK: - Screens
