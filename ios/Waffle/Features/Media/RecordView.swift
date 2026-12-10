@@ -61,6 +61,14 @@ struct RecordView: View {
                 if let message = message(for: model) {
                     unavailable(message, model: model)
                 } else {
+                    // A failed take says so above the shutter, not instead of it.
+                    if let problem = model.problem {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.85))
+                            .multilineTextAlignment(.center)
+                            .padding(.bottom, 12)
+                    }
                     timer(model)
                         .padding(.bottom, 24)
                     controls(model)
@@ -162,8 +170,7 @@ struct RecordView: View {
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
-            switch model.status {
-            case .deniedCamera, .deniedMicrophone:
+            if model.status == .deniedCamera || model.status == .deniedMicrophone {
                 Button("Open Settings") {
                     guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                     UIApplication.shared.open(url)
@@ -171,7 +178,7 @@ struct RecordView: View {
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .tint(.white)
-            case .noCamera:
+            } else if model.status == .noCamera {
                 #if DEBUG
                 Button("Use a demo clip") {
                     useDemoClip(model)
@@ -180,8 +187,6 @@ struct RecordView: View {
                 .buttonBorderShape(.capsule)
                 .tint(Theme.honey)
                 #endif
-            case .preparing, .ready:
-                EmptyView()
             }
             Spacer()
         }
@@ -227,10 +232,8 @@ struct RecordView: View {
 
     private func message(for model: CameraModel) -> String? {
         switch model.status {
-        case .preparing:
+        case .preparing, .ready:
             return nil
-        case .ready:
-            return model.problem
         case .noCamera:
             return "No camera on this device"
         case .deniedCamera:
