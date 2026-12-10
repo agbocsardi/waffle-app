@@ -135,7 +135,7 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 	charlie := testCreateSession(t, ctx, httpClient, defaultSnowglobePDS_B, charlieID, charliePW)
 
 	// 1. Alice creates a private Space and adds Bob.
-	spaceURI, err := client.CreateSpace(ctx, alice, "app.waffle.conversation")
+	spaceURI, err := client.CreateSpace(ctx, alice, "app.waffle.temp.conversation")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -169,15 +169,19 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 		t.Fatalf("PDS returned size %d, want %d", blobRef.Size, len(fixture))
 	}
 
-	type videoRecord struct {
-		Type      string  `json:"$type"`
-		CreatedAt string  `json:"createdAt"`
-		Video     BlobRef `json:"video"`
+	type plainMedia struct {
+		Type  string  `json:"$type"`
+		Video BlobRef `json:"video"`
 	}
-	recRef, err := client.CreateRecord(ctx, alice, spaceURI, "app.waffle.video", "", videoRecord{
-		Type:      "app.waffle.video",
+	type videoRecord struct {
+		Type      string     `json:"$type"`
+		CreatedAt string     `json:"createdAt"`
+		Media     plainMedia `json:"media"`
+	}
+	recRef, err := client.CreateRecord(ctx, alice, spaceURI, "app.waffle.temp.video", "", videoRecord{
+		Type:      "app.waffle.temp.video",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		Video:     blobRef,
+		Media:     plainMedia{Type: "app.waffle.temp.defs#plainMedia", Video: blobRef},
 	})
 	if err != nil {
 		t.Fatalf("CreateRecord: %v", err)
@@ -193,11 +197,11 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 	}
 
 	var gotRec videoRecord
-	if _, err := client.GetRecord(ctx, bobCred, alice.DID, "app.waffle.video", rkey, &gotRec); err != nil {
+	if _, err := client.GetRecord(ctx, bobCred, alice.DID, "app.waffle.temp.video", rkey, &gotRec); err != nil {
 		t.Fatalf("Bob GetRecord: %v", err)
 	}
-	if gotRec.Video.Ref.Link != expectedCID {
-		t.Fatalf("GetRecord blob CID = %q, want %q", gotRec.Video.Ref.Link, expectedCID)
+	if gotRec.Media.Video.Ref.Link != expectedCID {
+		t.Fatalf("GetRecord blob CID = %q, want %q", gotRec.Media.Video.Ref.Link, expectedCID)
 	}
 
 	// 4. Charlie (non-member on pds-b) must be denied at exchange with 400 UserNotAuthorized (ErrForbidden).
