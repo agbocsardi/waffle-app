@@ -10,6 +10,9 @@ struct FriendsView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let error = store.friendsError {
+                    failure(error)
+                }
                 ForEach(store.conversations) { conversation in
                     NavigationLink {
                         ConversationView(conversation: conversation, tab: $tab)
@@ -37,6 +40,27 @@ struct FriendsView: View {
         .sheet(isPresented: $showInvite) {
             InviteSheet()
         }
+    }
+
+    /// A line above the rows, not an alert: the Friends we already had stay, and
+    /// Retry is offered only when there is nothing else on screen.
+    @ViewBuilder
+    private func failure(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(Theme.sub)
+            if store.conversations.isEmpty {
+                Button("Retry") {
+                    Task { await store.retryFriends() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.ink)
+            }
+        }
+        .padding(.vertical, 2)
+        .listRowBackground(Theme.paper)
     }
 
     private func row(for conversation: Conversation) -> some View {

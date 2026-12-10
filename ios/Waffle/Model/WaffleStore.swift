@@ -77,8 +77,13 @@ actor WaffleCore {
         )
     }
 
-    func conversations() -> [Conversation] {
-        guard let client = try? opened(), let list = client.conversations() else { return [] }
+    /// Every conversation for Friends, or a failure: no conversations at all is
+    /// an answer, not the same thing as the core not answering.
+    func conversations() throws -> [Conversation] {
+        let client = try opened()
+        guard let list = client.conversations() else {
+            throw CoreError.unavailable("your friends")
+        }
         return (0..<list.len()).compactMap { index in
             list.get(index).map { conversation($0, client) }
         }
@@ -296,6 +301,10 @@ final class WaffleStore {
     /// has not come back yet, or as an empty day, which is still a read.
     private(set) var todayError: String?
 
+    /// Why Friends may be short of rows: the core could not read the
+    /// conversations. The rows already on screen stay; this only says so.
+    private(set) var friendsError: String?
+
     /// The viewer when no session has been signed in yet.
     private static let demoViewerDID = "did:demo:robin"
     private static let demoViewerHandle = "robin.bsky.social"
@@ -347,6 +356,14 @@ final class WaffleStore {
         await seed(viewerDID: viewerDID, viewerHandle: viewerHandle)
     }
 
+    /// Friends' Retry: the same read again, without re-seeding the day, so the
+    /// rows already on screen are never replaced by a fresh seed.
+    func retryFriends() async {
+        await lock.acquire()
+        await reload()
+        await lock.release()
+    }
+
     private func seed(viewerDID did: String, viewerHandle handle: String) async {
         await lock.acquire()
         await seedNow(viewerDID: did, viewerHandle: handle)
@@ -373,6 +390,9 @@ final class WaffleStore {
     }
 
     /// Re-reads the screens the app keeps up to date: Today and Friends.
+    ///
+    /// A failed read leaves that screen's last good rows in place and sets its
+    /// error, so an empty list keeps meaning "nothing here".
     private func reload() async {
         let now = Date.now
         let tz = zone.identifier
@@ -382,7 +402,14 @@ final class WaffleStore {
         } catch {
             todayError = "Couldn't load today."
         }
-        conversations = await core.conversations()
+        do {
+            conversations = try await core.conversations()
+            friendsError = nil
+        } catch {
+            friendsError = conversations.isEmpty
+                ? "Couldn't load your friends."
+                : "Couldn't refresh. Showing what we had."
+        }
     }
 
     // MARK: - Screens
