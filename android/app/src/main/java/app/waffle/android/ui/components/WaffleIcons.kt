@@ -89,3 +89,46 @@ val OpenInNewIcon: ImageVector by lazy {
         horizontalLineToRelative(5f)
     }
 }
+
+/// Two overlapping squares: copy the notes out of the player.
+val CopyIcon: ImageVector by lazy {
+    strokedIcon("Copy") {
+        moveTo(9f, 8f)
+        horizontalLineToRelative(11f)
+        arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = 1f, dy1 = 1f)
+        verticalLineToRelative(11f)
+        arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -1f, dy1 = 1f)
+        horizontalLineTo(9f)
+        arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = -1f, dy1 = -1f)
+        verticalLineTo(9f)
+        arcToRelative(1f, 1f, 0f, isMoreThanHalf = false, isPositiveArc = true, dx1 = 1f, dy1 = -1f)
+        moveTo(16f, 8f)
+        verticalLineTo(5f)
+        arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = -2f, dy1 = -2f)
+        horizontalLineTo(5f)
+        arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = -2f, dy1 = 2f)
+        verticalLineToRelative(9f)
+        arcToRelative(2f, 2f, 0f, isMoreThanHalf = false, isPositiveArc = false, dx1 = 2f, dy1 = 2f)
+        horizontalLineToRelative(2f)
+    }
+}
+
+/// Two arrows chasing each other: swap between the front and back cameras.
+val FlipCameraIcon: ImageVector by lazy {
+    strokedIcon("FlipCamera") {
+        moveTo(4f, 9f)
+        curveToRelative(1.2f, -3.6f, 4.6f, -6f, 8.2f, -6f)
+        curveToRelative(2.3f, 0f, 4.4f, 1f, 5.8f, 2.5f)
+        lineTo(20f, 8f)
+        moveTo(20f, 15f)
+        curveToRelative(-1.2f, 3.6f, -4.6f, 6f, -8.2f, 6f)
+        curveToRelative(-2.3f, 0f, -4.4f, -1f, -5.8f, -2.5f)
+        lineTo(4f, 16f)
+        moveTo(20f, 4f)
+        verticalLineToRelative(4f)
+        horizontalLineToRelative(-4f)
+        moveTo(4f, 20f)
+        verticalLineToRelative(-4f)
+        horizontalLineToRelative(4f)
+    }
+}

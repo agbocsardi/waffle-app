@@ -207,6 +207,15 @@ class SampleStore(private val preferences: Preferences) {
         return "${clockText(person.timeZone)} there"
     }
 
+    /// "8:10 am their time" for the player's header: when the sender recorded,
+    /// read in their own zone. Null when they keep my clock, because then the
+    /// number would only repeat what my phone already says.
+    fun recordedTimeText(waffle: Waffle): String? {
+        if (waffle.author.timeZone == zone) return null
+        val local = waffle.recordedAt.atZone(waffle.author.timeZone).toLocalTime()
+        return "${formatTime(local)} their time"
+    }
+
     /// "5:41 pm in Hong Kong" for a conversation header, or null in my own zone.
     fun localTimeInPlace(person: Person): String? {
         if (person.timeZone == zone) return null
@@ -272,8 +281,8 @@ class SampleStore(private val preferences: Preferences) {
     fun latest(conversationId: String): Waffle? =
         rows.filter { it.conversationId == conversationId }.maxByOrNull { it.recordedAt }
 
-    /// Marks waffles watched. The player calls this when it closes, so moving on
-    /// without watching the last one counts as seen too.
+    /// Marks waffles watched. The player calls this per waffle, as each one ends
+    /// or as the viewer moves past it (design/ui-build.md).
     fun markSeen(ids: Collection<String>) {
         if (ids.isEmpty()) return
         val wanted = ids.toSet()

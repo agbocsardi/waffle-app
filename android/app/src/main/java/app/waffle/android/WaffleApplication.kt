@@ -21,5 +21,8 @@ class WaffleApplication : Application() {
         super.onCreate()
         DevNetwork.install()
         DnsServers.install(this)
+        // The sample store lives only in memory, so any recording left on disk
+        // belongs to a process that is gone (killed mid-take or never sent).
+        Thread { java.io.File(filesDir, "recordings").deleteRecursively() }.start()
     }
 }

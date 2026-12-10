@@ -194,7 +194,22 @@ fun SignedInNav(
             PlayerScreen(
                 waffles = if (ids.isEmpty()) store.newWaffles else store.waffles(ids),
                 store = store,
+                pauseWhileTyping = preferences.pauseWhileTyping,
                 onClose = { navController.popBackStack() },
+                onRecord = { conversation ->
+                    navController.navigate(Routes.record(conversation.id)) {
+                        popUpTo(Routes.Today)
+                    }
+                },
+                onPlayConversation = { conversation ->
+                    // Replacing the player keeps one exit from a run of waffles
+                    // to the next: the sheet is a door, not a stack.
+                    navController.navigate(
+                        Routes.player(store.unseenIn(conversation.id).map { it.id }),
+                    ) {
+                        popUpTo(Routes.Player) { inclusive = true }
+                    }
+                },
             )
         }
         composable(
@@ -207,6 +222,14 @@ fun SignedInNav(
                     conversation = conversation,
                     store = store,
                     onClose = { navController.popBackStack() },
+                    onSent = {
+                        // However Record was reached, sending ends at Today,
+                        // where the conversation has just left Your turn.
+                        navController.navigate(Routes.Today) {
+                            popUpTo(Routes.Today)
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
         }
