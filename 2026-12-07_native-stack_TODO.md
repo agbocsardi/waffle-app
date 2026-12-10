@@ -121,3 +121,24 @@ the Record placeholder can send the bundled clip so the "Your turn → done →
 quiet day" flow is testable. Verified on the iPhone 18 Pro simulator in light
 and dark; `scripts/test-ios` green. Android 1a and the round 1b media work
 remain.
+
+### 2026-12-10 (night)
+
+UI round 1b on iOS: the player is real (layer playback, segment progress, tap
+left/right/tap to move, "8:10 am their time" only across zones, seen on end or
+on moving past), notes are stamped with the playback time of the waffle they
+were typed over and copied in place, "Pause while I type" works, and the After
+sheet carries them out (copy, share, Next chip, "Record yours" when it is my
+turn). Record is a real capture session (front camera, H.264 720p ≤ 30 fps,
+two-minute hard stop, serial queue) with Review looping the clip before Send;
+Send lands on Today. Camera, microphone and no-camera states are inline, and a
+simulator can post a bundled clip in DEBUG.
+
+Walked on the iPhone 18 Pro simulator with a throwaway XCUITest harness (no
+Simulator app on this Xcode install): Today → player → notes → After → copy
+(checked the simulator pasteboard) → Next → After → Record yours → no camera →
+demo clip → Review → Send → Today updated; pause by tap; pause while typing;
+Record from a Today row and from a conversation's Your turn tile; denied
+camera; close with notes; notes discarded. The simulator has no camera device,
+so capture itself, the flip button and the timer under real recording still
+need a phone. Android 1b remains.
