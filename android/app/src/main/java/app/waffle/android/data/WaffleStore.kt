@@ -211,14 +211,16 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     fun markSeen(ids: List<String>) {
         if (ids.isEmpty()) return
         scope.launch {
-            withContext(Dispatchers.IO) {
-                val client = client ?: return@withContext
+            // Seen state is a write like any other, so it and the read that shows
+            // it are one locked step.
+            val views = onCache { cache ->
                 val watched = StringList()
                 ids.forEach { watched.add(it) }
-                runCatching { client.markSeen(watched) }
+                runCatching { cache.markSeen(watched) }
                     .onFailure { Log.w(TAG, "could not mark seen", it) }
+                readViews(cache)
             }
-            reload()
+            publish(views)
         }
     }
 
@@ -232,10 +234,10 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
         aspectWidth: Long,
         aspectHeight: Long,
     ): Boolean {
-        val added = withContext(Dispatchers.IO) {
-            val client = client ?: return@withContext false
-            runCatching {
-                client.addLocalWaffle(
+        var added = false
+        val views = onCache { cache ->
+            added = runCatching {
+                cache.addLocalWaffle(
                     conversationID,
                     file.absolutePath,
                     nowMs(),
@@ -244,35 +246,47 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
                     aspectHeight,
                 )
             }.onFailure { Log.w(TAG, "could not add the recording", it) }.isSuccess
+            // The read that reports the send stays in the same locked step as the
+            // write, so a new-day reseed cannot come between them and drop it.
+            readViews(cache)
         }
-        if (!added) return false
-        reload()
-        return true
+        publish(views)
+        return added
     }
 
     // reload opens the client when it is not open yet, seeds the demo data on a
     // new viewer or day, then reads both screens from one cache.
-    private suspend fun reload() {
-        val loaded = withContext(Dispatchers.IO) {
+    private suspend fun reload() = publish(onCache { cache -> readViews(cache) })
+
+    // onCache is the one door to the cache: opening it, seeding it, changing it
+    // and reading it back all happen under the same mutex, so a send and a
+    // foreground reseed cannot interleave. Null means the cache could not be had.
+    private suspend fun <T> onCache(block: (WaffleClient) -> T): T? =
+        withContext(Dispatchers.IO) {
             mutex.withLock {
                 val cache = client ?: open() ?: return@withLock null
                 client = cache
                 seedIfNeeded(cache)
-                val view = runCatching { cache.today(nowMs(), zone.id) }
-                    .onFailure { Log.w(TAG, "could not read Today", it) }
-                    .getOrNull()
-                Loaded(
-                    today = view?.toModel(cache),
-                    conversations = cache.conversations()?.map { it.toModel(cache) }.orEmpty(),
-                )
+                block(cache)
             }
         }
+
+    // publish lands one locked read in the screens' state. A read that failed
+    // keeps the last good state rather than blanking it.
+    private fun publish(loaded: Loaded?) {
         if (loaded == null) return
-        // A read that failed keeps the screens' last good state rather than
-        // blanking them.
         loaded.today?.let { today = it }
         conversations = loaded.conversations
     }
+
+    // readViews is the read both tabs come from; call it with the lock held.
+    private fun readViews(cache: WaffleClient): Loaded = Loaded(
+        today = runCatching { cache.today(nowMs(), zone.id) }
+            .onFailure { Log.w(TAG, "could not read Today", it) }
+            .getOrNull()
+            ?.toModel(cache),
+        conversations = cache.conversations()?.map { it.toModel(cache) }.orEmpty(),
+    )
 
     private class Loaded(val today: TodayData?, val conversations: List<Conversation>)
 
