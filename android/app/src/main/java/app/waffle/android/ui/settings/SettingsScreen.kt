@@ -1,0 +1,296 @@
+package app.waffle.android.ui.settings
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDialog
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.waffle.android.sample.Person
+import app.waffle.android.sample.Preferences
+import app.waffle.android.sample.formatTime
+import app.waffle.android.ui.components.Avatar
+import java.net.URI
+
+// Settings is short on purpose: reminders that are stored but not sent yet,
+// playback, and the account (design/sketches/settings.html). The reminder time
+// is picked with the Material 3 clock, not typed.
+@Composable
+fun SettingsScreen(
+    preferences: Preferences,
+    me: Person,
+    pdsUrl: String?,
+    busy: Boolean,
+    notice: String?,
+    onOpenProfile: () -> Unit,
+    onSignOut: () -> Unit,
+    onBack: () -> Unit,
+) {
+    var showTimePicker by remember { mutableStateOf(false) }
+    val providerHost = remember(pdsUrl) {
+        pdsUrl?.let { runCatching { URI(it).host }.getOrNull() }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopAppBar(
+            title = { Text("Settings") },
+            navigationIcon = {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            },
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
+        ) {
+            SettingsGroup {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenProfile)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Avatar(me.name, me.photoPath, 44.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            me.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "@${me.handle.orEmpty()} · ${zoneLabel(preferences.timeZone.id)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                }
+            }
+
+            SectionHeader("Notifications")
+            SettingsGroup {
+                SwitchRow(
+                    title = "Waffle day reminder",
+                    subtitle = if (preferences.reminderEnabled) {
+                        "Reminds you when a waffle is due"
+                    } else {
+                        "Off"
+                    },
+                    checked = preferences.reminderEnabled,
+                    onCheckedChange = { preferences.reminderEnabled = it },
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = preferences.reminderEnabled) { showTimePicker = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Remind me at",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        formatTime(preferences.reminderTime),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (preferences.reminderEnabled) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.outline
+                        },
+                    )
+                }
+                SwitchRow(
+                    title = "New waffles",
+                    subtitle = null,
+                    checked = preferences.newWafflesEnabled,
+                    onCheckedChange = { preferences.newWafflesEnabled = it },
+                )
+            }
+
+            SectionHeader("Watching")
+            SettingsGroup {
+                SwitchRow(
+                    title = "Pause while I type",
+                    subtitle = "Only while you write a note on a waffle",
+                    checked = preferences.pauseWhileTyping,
+                    onCheckedChange = { preferences.pauseWhileTyping = it },
+                )
+            }
+
+            SectionHeader("Account")
+            SettingsGroup {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Signed in", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        providerHost ?: "Your provider",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 12.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "Sign out",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !busy, onClick = onSignOut)
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                )
+            }
+            if (busy) {
+                LinearProgressIndicator(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                )
+            }
+            notice?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 12.dp),
+                )
+            }
+        }
+    }
+
+    if (showTimePicker) {
+        ReminderTimeDialog(
+            preferences = preferences,
+            onDismiss = { showTimePicker = false },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReminderTimeDialog(preferences: Preferences, onDismiss: () -> Unit) {
+    val state = rememberTimePickerState(
+        initialHour = preferences.reminderTime.hour,
+        initialMinute = preferences.reminderTime.minute,
+    )
+    TimePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    preferences.reminderMinutes = state.hour * 60 + state.minute
+                    onDismiss()
+                },
+            ) { Text("Done") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+        title = { Text("Remind me at") },
+    ) {
+        TimePicker(state = state)
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 14.dp, top = 20.dp, bottom = 6.dp),
+    )
+}
+
+// SettingsItem is the Material 3 grouped list: one tonal block per section.
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.clip(RoundedCornerShape(22.dp)), content = content)
+    }
+}
+
+@Composable
+private fun SwitchRow(
+    title: String,
+    subtitle: String?,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/// "London" out of "Europe/London", for the line under a name.
+fun zoneLabel(id: String): String = id.substringAfterLast('/').replace('_', ' ')
