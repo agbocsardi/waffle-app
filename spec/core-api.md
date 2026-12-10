@@ -17,26 +17,28 @@ talks to PDSes and the group host directly. Status: **draft**; built in waves.
 ## Calls
 
 ```go
-// lifecycle
-NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, l Listener) (*WaffleClient, error)
-type Listener interface { SessionChanged(s *Session); DataChanged(scope string) }
-(c) Sync() error
+// lifecycle (wave 2a: cache only; session, sync and listener arrive in 2b)
+OpenWaffleClient(cacheDir string) (*WaffleClient, error)
+ImportSnapshot(snapshotJSON []byte) error
+NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, l Listener) (*WaffleClient, error) // wave 2b
+type Listener interface { SessionChanged(s *Session); DataChanged(scope string) } // wave 2b
+(c) Sync() error // wave 2b
 (c) Close()
 
 // Today
 (c) Today(nowMs int64, tz string) (*TodayView, error)
-  TodayView{ New WaffleList; YourTurn TurnList; Quiet *QuietDay; LastWeek WaffleList }
-  Turn{ Conversation; PeerSent bool; SentCount, Total int; PeerTZ string }
-  QuietDay{ NextDueDay int64; Due ConversationList }
-(c) NextReminders(nowMs int64, tz string, count int) Int64List
+  TodayView{ New *WaffleList; YourTurn *TurnList; Quiet bool; NextDueMs int64; NextDue *ConversationList; Recent *WaffleList }
+  Turn{ Conversation *Conversation; PeerSent bool; SentCount, Total int64 }
+(c) NextReminders(nowMs int64, tz string, count int) Int64List // wave 2b
 
 // Friends + conversation
-(c) Conversations() (ConversationList, error)
+(c) Conversations() *ConversationList
 (c) Conversation(id string, nowMs int64, tz string) (*ConversationDetail, error)
+(c) Person(did string) *Person
 
 // Player
-(c) Unseen(conversationID string) WaffleList
-(c) MarkSeen(waffleIDs StringList) error
+(c) Unseen(conversationID string, nowMs int64, tz string) (*WaffleList, error)
+(c) MarkSeen(ids *StringList) error
 (c) OpenMedia(waffleID string) (*MediaSource, error) // Size, ContentType, ReadAt
 (c) Poster(waffleID string) ([]byte, error)
 
@@ -56,6 +58,84 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Invite / Withdraw / Remove / Leave
 (c) Invitations() / Accept(id) / Decline(id)
 ```
+
+## Wave 2a: cache and views
+
+Shipped: `core/store` (the cache) and the read-only views in
+`core/mobile/client.go`. No network code; `ImportSnapshot` feeds the cache with
+a sample snapshot now and with a sync result in wave 2b.
+
+### Snapshot
+
+`cacheDir/cache.json` holds the snapshot plus the viewer's seen state, written
+atomically (temporary file in the same directory, fsync, rename), so it is never
+seen half-written:
+
+```json
+{
+  "snapshot": {
+    "version": 1,
+    "viewerDid": "did:plc:...",
+    "people": [{"did": "", "handle": "", "displayName": "", "timeZone": "", "avatarPath": ""}],
+    "conversations": [{"id": "", "kind": "direct", "title": "", "ownerDid": "", "memberDids": [], "days": [3], "since": "2025-01-01T00:00:00Z"}],
+    "videos": [{"id": "", "conversationId": "", "authorDid": "", "createdAt": "2025-01-01T00:00:00Z", "durationMs": 0, "aspectWidth": 0, "aspectHeight": 0, "mediaKind": "plain", "videoCid": "", "posterCid": "", "localPath": ""}]
+  },
+  "seen": ["<video id>"]
+}
+```
+
+`days` are weekday numbers (bit meaning as in Go: 0 Sunday), `since` and
+`createdAt` are RFC 3339, and `memberDids` includes the viewer. `seen` is the
+only part the core writes itself; it is local-only (see the provisional answers).
+
+### The cache is disposable
+
+Nothing in it is the source of truth. A missing file, a corrupt file, or a
+`version` this build does not read opens as an empty cache and is replaced by
+the next write; `OpenWaffleClient` fails only when the directory cannot be
+created. `Replace` keeps the seen state across a snapshot, rejects a snapshot
+from a newer format, and drops what the views cannot use: a person, conversation
+or video with no ID, a duplicate ID (the first entry wins), and a video whose
+conversation is not in the snapshot. A seen ID is kept even when its video is
+gone, since a later snapshot may bring it back. Writes are concurrency-safe.
+
+### Views
+
+Times cross as unix milliseconds, zones as IANA identifiers (an identifier Go
+cannot load is an error). The day state comes from the core rules
+(`waffle.Today`, `waffle.Rounds`, `waffle.CurrentRoundStart`); the views map it
+to flat gomobile structs and add nothing.
+
+| Type | Fields |
+| --- | --- |
+| `Waffle` | ID, ConversationID, AuthorDID, CreatedAtMs, DurationMs, AspectWidth, AspectHeight, MediaKind, VideoCID, PosterCID, LocalPath, Seen |
+| `Person` | DID, Handle, DisplayName, TimeZone, AvatarPath |
+| `Conversation` | ID, Kind, DisplayName, OwnerDID, Members (`*PersonList`, viewer excluded), DaysMask, SinceMs, Latest (`*Waffle`) |
+| `Turn` | Conversation, PeerSent, SentCount, Total |
+| `Round` | StartMs, Current, Waffles, MyTurnPending |
+| `ConversationDetail` | Conversation, Rounds |
+| `TodayView` | New, YourTurn, Quiet, NextDueMs, NextDue, Recent |
+
+- `DisplayName` applies the title rules in
+  [conversations.md](conversations.md): a 1:1 is the peer's handle, an untitled
+  group or a 1:1 with an unknown peer is `Untitled group`.
+- `DaysMask` is the effective schedule, bit 0 Sunday through bit 6 Saturday, so
+  a conversation with no days shows the core default, Wednesday.
+- `Latest` is the conversation's newest waffle by a current member.
+- `New` is newest first. `Recent` is the newest eight waffles from others of any
+  round, for the quiet day's rewatch row. `Quiet` is true when `New` and
+  `YourTurn` are both empty; `NextDueMs` is 0 and `NextDue` empty when nothing is
+  due in the coming week.
+- `Unseen` is other members' unseen waffles of the current round, oldest first,
+  which is play order.
+- `MyTurnPending` is set on the current round when the conversation is due today
+  and the viewer has not posted in that round.
+- A `createdAt` after now is clamped to now by the day rules, and a view fed by
+  them reports the clamped time.
+- A person's zone is kept verbatim because it comes from their profile; a view
+  that reads one treats an unparseable zone as UTC.
+- Lists are `Len()`/`Get(i)` wrappers and are never nil. `StringList` (with
+  `NewStringList`/`Add`) is input only.
 
 ## Build order
 
