@@ -99,6 +99,10 @@ data class TodayData(
     val recent: List<Waffle>,
 )
 
+/// How far a read of the cache has got. A failed open or seed cannot end on its
+/// own, so the screens have to tell it apart from a read still in flight.
+enum class LoadState { Loading, Loaded, Failed }
+
 /// WaffleStore is the app's one handle on the core's client: it opens the cache,
 /// seeds the demo data, and turns the core's views into the models above. It
 /// holds no rules of its own (AGENTS.md).
@@ -123,6 +127,11 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     var today: TodayData? by mutableStateOf(null)
         private set
     var conversations: List<Conversation> by mutableStateOf(emptyList())
+        private set
+
+    /// What the screens draw in place of data they do not have yet, or cannot
+    /// get at all.
+    var loadState: LoadState by mutableStateOf(LoadState.Loading)
         private set
 
     /// The viewer as the screens draw them: the profile's name and photo.
@@ -157,6 +166,7 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             seededFor = null
             today = null
             conversations = emptyList()
+            loadState = LoadState.Loading
             return
         }
         if (viewerDID == this.viewerDID && client != null) return
@@ -169,6 +179,14 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     /// today's waffles.
     fun refresh() {
         if (!signedIn) return
+        scope.launch { reload() }
+    }
+
+    /// retry is the Today screen's Retry: the same read as refresh, with the
+    /// spinner back while it runs.
+    fun retry() {
+        if (!signedIn) return
+        loadState = LoadState.Loading
         scope.launch { reload() }
     }
 
@@ -266,17 +284,24 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             mutex.withLock {
                 val cache = client ?: open() ?: return@withLock null
                 client = cache
-                seedIfNeeded(cache)
+                if (!seedIfNeeded(cache)) return@withLock null
                 block(cache)
             }
         }
 
     // publish lands one locked read in the screens' state. A read that failed
-    // keeps the last good state rather than blanking it.
+    // keeps the last good state rather than blanking it; only a first read with
+    // nothing to fall back on becomes a failure.
     private fun publish(loaded: Loaded?) {
-        if (loaded == null) return
+        if (loaded == null) {
+            // Nothing new to show: a cache that cannot be had leaves screens that
+            // already have data alone, and only a first read becomes a failure.
+            loadState = if (today == null) LoadState.Failed else LoadState.Loaded
+            return
+        }
         loaded.today?.let { today = it }
         conversations = loaded.conversations
+        loadState = if (today == null) LoadState.Failed else LoadState.Loaded
     }
 
     // readViews is the read both tabs come from; call it with the lock held.
@@ -296,13 +321,14 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
 
     // seedIfNeeded loads the demo data (spec/core-api.md, wave 3a) on launch and
     // whenever the calendar day has moved on in the viewer's zone.
-    private fun seedIfNeeded(client: WaffleClient) {
+    private fun seedIfNeeded(client: WaffleClient): Boolean {
         val key = Triple(viewerDID, LocalDate.now(zone), zone.id)
-        if (seededFor == key) return
-        runCatching {
+        if (seededFor == key) return true
+        return runCatching {
             client.loadSample(viewerDID, preferences.handle, nowMs(), zone.id)
         }.onSuccess { seededFor = key }
             .onFailure { Log.w(TAG, "could not seed the demo data", it) }
+            .isSuccess
     }
 
     private fun nowMs(): Long = System.currentTimeMillis()

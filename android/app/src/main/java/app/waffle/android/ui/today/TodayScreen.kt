@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.waffle.android.data.Conversation
+import app.waffle.android.data.LoadState
 import app.waffle.android.data.TodayData
 import app.waffle.android.data.Turn
 import app.waffle.android.data.Waffle
@@ -67,6 +68,12 @@ fun TodayScreen(
     onOpenConversation: (Conversation) -> Unit,
 ) {
     val today = store.today
+    if (store.loadState == LoadState.Failed) {
+        // A failed open or seed will not end by waiting, so say so and offer the
+        // one thing that can help, inline rather than on a dialog.
+        LoadFailed(onRetry = { store.retry() })
+        return
+    }
     if (today == null) {
         // The core reads the cache off the main thread, so the first frame has
         // nothing yet; it is one local read, not a wait.
@@ -116,6 +123,37 @@ fun TodayScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun LoadFailed(onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 30.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            "Couldn't load your waffles",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            "Something went wrong reading them from this phone.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        Button(
+            onClick = onRetry,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.padding(top = 18.dp),
+        ) {
+            Text("Retry")
         }
     }
 }
