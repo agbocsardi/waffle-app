@@ -35,7 +35,7 @@
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
-- [ ] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
+- [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
 - [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
 - [ ] Apps: replace `SampleStore` with the core client, seeded from a sample snapshot
 - [ ] Decide `spec/core-api.md` provisional answers
@@ -174,3 +174,5 @@ Record from a Today row and from a conversation's Your turn tile; denied
 camera; close with notes; notes discarded. The simulator has no camera device,
 so capture itself, the flip button and the timer under real recording still
 need a phone. Android 1b remains.
+Wave 2a merged (`core/store` cache, `core/mobile/client.go` views). Review:
+one nit (unused `personLocation` helper), removed by me; nothing waived.
