@@ -8,16 +8,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import app.waffle.android.auth.AuthUiState
 import app.waffle.android.auth.AuthViewModel
@@ -26,6 +23,7 @@ import app.waffle.android.data.Preferences
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.SignedInNav
 import app.waffle.android.ui.SignedOutNav
+import app.waffle.android.ui.components.LoadingIndicator
 import app.waffle.android.ui.theme.WaffleTheme
 
 class MainActivity : ComponentActivity() {
@@ -110,9 +108,7 @@ fun WaffleApp(
     LaunchedEffect(state.did) { store.start(state.did) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
-            !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
+            !state.loaded -> LoadingIndicator()
             state.did != null -> SignedInNav(
                 store = store,
                 preferences = preferences,

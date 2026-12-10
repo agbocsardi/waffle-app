@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
@@ -49,6 +48,7 @@ import app.waffle.android.data.nextDueText
 import app.waffle.android.data.turnSubtitle
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
+import app.waffle.android.ui.components.LoadingIndicator
 import app.waffle.android.ui.components.VideoThumbnail
 import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.theme.Honey
@@ -78,9 +78,7 @@ fun TodayScreen(
     if (today == null) {
         // The core reads the cache off the main thread, so the first frame has
         // nothing yet; it is one local read, not a wait.
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
+        LoadingIndicator()
         return
     }
     val scope = rememberCoroutineScope()
