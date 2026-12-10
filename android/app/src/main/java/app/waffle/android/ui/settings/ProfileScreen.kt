@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import app.waffle.android.sample.Preferences
 import app.waffle.android.sample.formatTime
 import app.waffle.android.ui.components.Avatar
+import app.waffle.android.ui.components.WafflePrimaryButton
+import app.waffle.android.ui.components.WaffleSecondaryButton
 import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +80,9 @@ fun ProfileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                // The last row is inside the scroll, so the gesture bar is
+                // padding on the content rather than a shrunken viewport.
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -209,8 +214,12 @@ private fun BlueskyImportCard(onUse: () -> Unit, onDismiss: () -> Unit) {
                 modifier = Modifier.padding(top = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Button(onClick = onUse, modifier = Modifier.weight(1f)) { Text("Use it") }
-                TextButton(onClick = onDismiss, modifier = Modifier.weight(1f)) { Text("Not now") }
+                WafflePrimaryButton(onClick = onUse, modifier = Modifier.weight(1f)) {
+                    Text("Use it")
+                }
+                WaffleSecondaryButton(onClick = onDismiss, modifier = Modifier.weight(1f)) {
+                    Text("Not now")
+                }
             }
         }
     }
