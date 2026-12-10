@@ -35,7 +35,9 @@ if [ -z "$(running_serial)" ]; then
   if ! "$avdmanager" list avd -c | grep -qx "$avd"; then
     # sdkmanager is idempotent; it skips packages that are already installed.
     yes | "$sdkmanager" "emulator" "$image" >/dev/null
-    echo no | "$avdmanager" create avd -n "$avd" -k "$image"
+    # A Pixel 8 profile (1080x2400, 420 dpi): the default 320x640 at 160 dpi
+    # snaps glyphs to whole pixels and makes text spacing look broken.
+    echo no | "$avdmanager" create avd -n "$avd" -k "$image" -d pixel_8
   fi
   "$ANDROID_HOME/emulator/emulator" -avd "$avd" -no-window -no-audio \
     -no-snapshot -gpu swiftshader_indirect >/tmp/start-android-emulator.log 2>&1 &
