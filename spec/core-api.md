@@ -132,7 +132,7 @@ to flat gomobile structs and add nothing.
   and the viewer has not posted in that round.
 - A `createdAt` after now is clamped to now by the day rules, and a view fed by
   them reports the clamped time.
-- A person's zone is kept verbatim because it comes from their profile; a view
+- A person's zone is kept verbatim because it comes from their profile; a future view
   that reads one treats an unparseable zone as UTC.
 - Lists are `Len()`/`Get(i)` wrappers and are never nil. `StringList` (with
   `NewStringList`/`Add`) is input only.

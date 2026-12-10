@@ -487,18 +487,6 @@ func TestPerson(t *testing.T) {
 	}
 }
 
-func TestPersonLocationFallsBackToUTC(t *testing.T) {
-	if got := personLocation(&Person{TimeZone: "Europe/London"}); got.String() != "Europe/London" {
-		t.Fatalf("personLocation = %q, want Europe/London", got)
-	}
-	if got := personLocation(&Person{TimeZone: "Not/AZone"}); got != time.UTC {
-		t.Fatalf("personLocation = %q, want UTC for a bad zone", got)
-	}
-	if got := personLocation(&Person{}); got != time.UTC {
-		t.Fatalf("personLocation = %q, want UTC for an empty zone", got)
-	}
-}
-
 func TestWaffleFields(t *testing.T) {
 	c := clientWithSnapshot(t)
 	view, err := c.Today(now.UnixMilli(), "Europe/London")

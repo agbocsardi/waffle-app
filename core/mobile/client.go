@@ -237,7 +237,8 @@ type Person struct {
 	Handle      string
 	DisplayName string
 	// TimeZone is the person's IANA zone, exactly as their profile gave it,
-	// which may not parse. Views read a zone that does not parse as UTC.
+	// which may not parse. No view reads it yet; one that does must treat an
+	// unparseable zone as UTC.
 	TimeZone   string
 	AvatarPath string
 }
@@ -669,17 +670,6 @@ func personView(person store.Person) *Person {
 		TimeZone:    person.TimeZone,
 		AvatarPath:  person.AvatarPath,
 	}
-}
-
-// personLocation is the zone a person's times are read in. A person's zone is
-// untrusted profile data, so a zone that does not parse reads as UTC instead of
-// failing a view.
-func personLocation(person *Person) *time.Location {
-	loc, err := time.LoadLocation(person.TimeZone)
-	if err != nil {
-		return time.UTC
-	}
-	return loc
 }
 
 func loadLocation(tz string) (*time.Location, error) {
