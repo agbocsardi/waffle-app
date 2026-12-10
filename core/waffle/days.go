@@ -236,6 +236,21 @@ func nextDue(convs []DayConversation, now time.Time, loc *time.Location) *NextDu
 	return nil
 }
 
+// EffectiveDays is the schedule the day rules apply: sorted, with out-of-range
+// weekdays dropped and DefaultDays standing in for a schedule with no usable
+// weekday. Callers show this schedule so a conversation with no days cannot be
+// displayed as due on nothing.
+func EffectiveDays(days []time.Weekday) []time.Weekday {
+	set := daySet(days)
+	out := make([]time.Weekday, 0, len(set))
+	for day := time.Sunday; day <= time.Saturday; day++ {
+		if _, ok := set[day]; ok {
+			out = append(out, day)
+		}
+	}
+	return out
+}
+
 // daySet is the weekdays a conversation is due on, with out-of-range weekdays
 // dropped and DefaultDays standing in for a schedule with no usable weekday.
 func daySet(days []time.Weekday) map[time.Weekday]struct{} {
