@@ -207,7 +207,7 @@ fun SignedInNav(
                     navController.navigate(
                         Routes.player(store.unseenIn(conversation.id).map { it.id }),
                     ) {
-                        popUpTo(Routes.Player)
+                        popUpTo(Routes.Player) { inclusive = true }
                     }
                 },
             )

@@ -86,10 +86,10 @@ class CameraController(
         }
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         val recorder = Recorder.Builder()
-            // 720p, and a device that cannot do it may fall back to a lower or,
-            // failing that, a higher quality, but never to a stretched picture.
+            // 720p at most (published video stays <= 720p); a device without
+            // it falls back to a lower quality, never a higher one.
             .setQualitySelector(
-                QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)),
+                QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityThan(Quality.HD)),
             )
             .build()
         val video = VideoCapture.Builder(recorder)

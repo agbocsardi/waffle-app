@@ -230,7 +230,9 @@ fun PlayerScreen(
     val field = rememberTextFieldState()
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    var typingFrom by remember { mutableStateOf<Long?>(null) }
+    // Where typing began: the waffle (index) and its playback position, so a
+    // clip that ends mid-sentence does not move the note to the next sender.
+    var typingFrom by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var pausedForTyping by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var showAfter by rememberSaveable { mutableStateOf(false) }
@@ -279,11 +281,12 @@ fun PlayerScreen(
     val submit = {
         val lines = field.text.toString().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         if (lines.isNotEmpty()) {
-            val stamp = formatDuration(Duration.ofMillis(typingFrom ?: state.positionMs))
-            val sender = items[state.index.coerceIn(items.indices)].author.name
+            val (index, position) = typingFrom ?: (state.index to state.positionMs)
+            val stamp = formatDuration(Duration.ofMillis(position))
+            val sender = items[index.coerceIn(items.indices)].author.name
             lines.forEach { notes += Note(stamp = stamp, text = it, sender = sender) }
             field.clearText()
-            typingFrom = state.positionMs
+            typingFrom = state.index to state.positionMs
         }
         // Done also means "back to watching": dropping focus closes the keyboard
         // and, with pausing while typing on, starts the picture again.
@@ -400,7 +403,7 @@ fun PlayerScreen(
                 canCopy = notes.isNotEmpty(),
                 onFocusChange = { focused ->
                     if (focused) {
-                        typingFrom = state.positionMs
+                        typingFrom = state.index to state.positionMs
                         if (pauseWhileTyping) {
                             state.pause()
                             pausedForTyping = true
