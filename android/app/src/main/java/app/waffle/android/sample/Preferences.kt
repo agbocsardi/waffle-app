@@ -131,8 +131,11 @@ class Preferences(context: Context) {
     // off the main thread.
     fun importPhoto(uri: Uri): Boolean {
         val dir = File(app.filesDir, "profile").apply { mkdirs() }
-        val target = File(dir, "photo.jpg")
-        val tmp = File(dir, "photo.jpg.tmp")
+        // A new name per import, so the avatar cache (keyed by path) and
+        // anything remembering the old path see the change.
+        val target = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        val tmp = File(dir, "${target.name}.tmp")
+        val previous = photoPath
         return try {
             val input = app.contentResolver.openInputStream(uri) ?: return false
             input.use { stream ->
@@ -146,6 +149,7 @@ class Preferences(context: Context) {
                 }
             }
             photoPath = target.absolutePath
+            previous?.takeIf { it != target.absolutePath }?.let { File(it).delete() }
             true
         } catch (e: Exception) {
             tmp.delete()

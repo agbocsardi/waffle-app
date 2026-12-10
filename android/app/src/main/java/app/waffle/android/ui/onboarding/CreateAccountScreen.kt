@@ -36,7 +36,7 @@ import app.waffle.android.ui.theme.WaffleTheme
 // The two sign-up pages the app can point at. They live here, in one object, so
 // checking or changing them is one edit (design/sketches/welcome.html).
 object ProviderSignUp {
-    const val EUROSKY = "https://eurosky.social"
+    const val EUROSKY = "https://portal.eurosky.tech/create-account"
     const val BLUESKY = "https://bsky.app"
 }
 
