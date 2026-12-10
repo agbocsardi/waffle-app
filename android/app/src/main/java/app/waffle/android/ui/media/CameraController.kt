@@ -64,6 +64,11 @@ class CameraController(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var active: Recording? = null
     private var disposed = false
+    /// Set when an HEVC take failed in the encoder; the camera is rebound with
+    /// the default codec (RecordScreen keys its bind on this).
+    var hevcRefused by mutableStateOf(false)
+        private set
+    private var boundHevc = false
 
     /// The CameraX recorder, asked for HEVC when the library can: the pinned
     /// version exposes the codec and a bitrate cap on `Recorder.Builder`, so a
@@ -118,8 +123,9 @@ class CameraController(
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         // A device (or an emulator) whose encoder refuses HEVC still records,
         // just in the library's default codec.
-        val recorder = runCatching { recorder(hevc = true) }
-            .recoverCatching { recorder(hevc = false) }
+        val recorder = runCatching { recorder(hevc = !hevcRefused) }
+            .onSuccess { boundHevc = !hevcRefused }
+            .recoverCatching { recorder(hevc = false).also { boundHevc = false } }
             .getOrNull()
         if (recorder == null) {
             problem = "This camera cannot record video."
@@ -216,6 +222,15 @@ class CameraController(
             event.error == VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED
         if (!usable || !file.exists() || file.length() == 0L) {
             file.delete()
+            // An encoder can list HEVC and still fail on the real stream; the
+            // next take then uses the default codec instead of failing again.
+            val encoderFailed = event.error == VideoRecordEvent.Finalize.ERROR_ENCODING_FAILED ||
+                event.error == VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA
+            if (boundHevc && encoderFailed) {
+                hevcRefused = true
+                problem = "That recording did not save. Try again."
+                return
+            }
             problem = "That recording did not save."
             return
         }

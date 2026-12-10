@@ -265,18 +265,13 @@ private fun TurnRow(
             Text(
                 conversation.title,
                 style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
+            // Both lines wrap rather than cut off: a long group name or
+            // "Already sent · 11:26 pm there" on a narrow phone stays readable.
             Text(
                 store.subtitle(conversation),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                // "Already sent · 11:26 pm there" is a long line on a narrow
-                // phone; two lines keep the local time readable rather than
-                // cutting it off.
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         WafflePrimaryButton(onClick = onRecord) {

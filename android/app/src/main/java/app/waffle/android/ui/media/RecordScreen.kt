@@ -195,7 +195,7 @@ private fun CameraStage(
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         }
     }
-    LaunchedEffect(controller, controller.lensFacing) {
+    LaunchedEffect(controller, controller.lensFacing, controller.hevcRefused) {
         controller.bind(previewView.surfaceProvider)
     }
     DisposableEffect(controller) {
