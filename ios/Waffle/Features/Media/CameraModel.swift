@@ -1,0 +1,344 @@
+import AVFoundation
+import Observation
+import SwiftUI
+
+/// What the camera can do right now.
+enum CameraStatus: Equatable, Sendable {
+    case preparing
+    case ready
+    case noCamera
+    case deniedCamera
+    case deniedMicrophone
+}
+
+/// The camera, the recording in progress, and the clip waiting for Review
+/// (`design/ui-build.md`, screen 12). The session itself lives in `CameraEngine`
+/// because `AVCaptureSession` must be driven off the main thread; this is only
+/// the main-actor view of it.
+@Observable
+@MainActor
+final class CameraModel {
+    /// Today promises a waffle of two minutes at most.
+    nonisolated static let maximumDuration: TimeInterval = 120
+
+    private(set) var status: CameraStatus = .preparing
+    private(set) var position: AVCaptureDevice.Position = .front
+    private(set) var isRecording = false
+    private(set) var elapsed: TimeInterval = 0
+    /// The finished clip, from the shutter or the DEBUG demo stand-in.
+    private(set) var recordedURL: URL?
+    /// Something went wrong and is worth saying on screen.
+    private(set) var problem: String?
+
+    private let engine = CameraEngine()
+    private var ticker: Task<Void, Never>?
+
+    var session: AVCaptureSession { engine.session }
+
+    /// Asks for the camera and the microphone, then opens the session.
+    func start() async {
+        guard await Self.requestAccess(.video) else {
+            status = .deniedCamera
+            return
+        }
+        guard await Self.requestAccess(.audio) else {
+            status = .deniedMicrophone
+            return
+        }
+        status = await engine.start(position: position)
+    }
+
+    func flip() async {
+        guard !isRecording else { return }
+        let next: AVCaptureDevice.Position = position == .front ? .back : .front
+        let opened = await engine.start(position: next)
+        guard opened == .ready else {
+            status = opened
+            return
+        }
+        position = next
+        status = .ready
+    }
+
+    func startRecording() {
+        guard status == .ready, !isRecording, recordedURL == nil else { return }
+        let url = Recordings.newMovieURL()
+        engine.onFinish = { [weak self] finished in
+            self?.finished(finished)
+        }
+        guard engine.startRecording(to: url) else {
+            problem = "The camera is not ready to record."
+            return
+        }
+        problem = nil
+        isRecording = true
+        elapsed = 0
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, self.isRecording else { return }
+                self.elapsed = min(Self.maximumDuration, self.engine.recordedSeconds)
+            }
+        }
+    }
+
+    func stopRecording() {
+        engine.stopRecording()
+    }
+
+    /// Retake: the clip is thrown away and the camera comes back.
+    func retake() {
+        if let recordedURL {
+            try? FileManager.default.removeItem(at: recordedURL)
+        }
+        recordedURL = nil
+        elapsed = 0
+        isRecording = false
+    }
+
+    /// A stand-in clip for a machine without a camera (DEBUG only, see
+    /// `RecordView`), so the review and send path can still be walked.
+    func useClip(_ url: URL) {
+        recordedURL = url
+        isRecording = false
+        elapsed = 0
+    }
+
+    func stop() {
+        ticker?.cancel()
+        ticker = nil
+        isRecording = false
+        engine.stop()
+    }
+
+    private func finished(_ url: URL?) {
+        isRecording = false
+        ticker?.cancel()
+        ticker = nil
+        if let url {
+            recordedURL = url
+        } else {
+            problem = "That recording did not save. Try again."
+        }
+    }
+
+    private static func requestAccess(_ media: AVMediaType) async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: media) {
+        case .authorized:
+            return true
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: media)
+        default:
+            return false
+        }
+    }
+}
+
+/// One capture session, configured and run on its own serial queue. Nothing
+/// here is touched from the main actor: the model hands work in and gets the
+/// finished clip back through `onFinish`.
+final class CameraEngine: NSObject, @unchecked Sendable {
+    let session = AVCaptureSession()
+
+    /// Called on the main actor with the clip, or nil when it did not save.
+    var onFinish: (@MainActor (URL?) -> Void)?
+
+    private let queue = DispatchQueue(label: "app.waffle.camera.session")
+    private let output = AVCaptureMovieFileOutput()
+    private var hasAudioInput = false
+
+    func start(position: AVCaptureDevice.Position) async -> CameraStatus {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let status = self.configure(position: position)
+                if status == .ready, !self.session.isRunning {
+                    self.session.startRunning()
+                }
+                continuation.resume(returning: status)
+            }
+        }
+    }
+
+    func stop() {
+        queue.async {
+            if self.output.isRecording {
+                self.output.stopRecording()
+            }
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+        }
+    }
+
+    func startRecording(to url: URL) -> Bool {
+        queue.sync {
+            guard !output.isRecording, output.connection(with: .video) != nil else {
+                return false
+            }
+            output.startRecording(to: url, recordingDelegate: self)
+            return true
+        }
+    }
+
+    func stopRecording() {
+        queue.async {
+            if self.output.isRecording {
+                self.output.stopRecording()
+            }
+        }
+    }
+
+    /// How much of the clip the shutter has taken, for the timer.
+    var recordedSeconds: TimeInterval {
+        queue.sync {
+            let seconds = CMTimeGetSeconds(output.recordedDuration)
+            return seconds.isFinite ? seconds : 0
+        }
+    }
+
+    // MARK: - Configuration
+
+    private func configure(position: AVCaptureDevice.Position) -> CameraStatus {
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+            ?? AVCaptureDevice.default(for: .video) else {
+            return .noCamera
+        }
+        guard let video = try? AVCaptureDeviceInput(device: device) else {
+            return .noCamera
+        }
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        for input in session.inputs {
+            session.removeInput(input)
+        }
+        session.sessionPreset = .hd1280x720
+
+        guard session.canAddInput(video) else { return .noCamera }
+        session.addInput(video)
+
+        if !hasAudioInput,
+           let microphone = AVCaptureDevice.default(for: .audio),
+           let audio = try? AVCaptureDeviceInput(device: microphone),
+           session.canAddInput(audio) {
+            session.addInput(audio)
+            hasAudioInput = true
+        }
+
+        if !session.outputs.contains(where: { $0 === output }) {
+            guard session.canAddOutput(output) else { return .noCamera }
+            session.addOutput(output)
+            output.movieFragmentInterval = .invalid
+            output.maxRecordedDuration = CMTime(
+                seconds: CameraModel.maximumDuration,
+                preferredTimescale: 600
+            )
+        }
+
+        if let connection = output.connection(with: .video) {
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+            // H.264 whatever codec the device would otherwise pick.
+            output.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
+        }
+
+        // ≤ 30 fps: a waffle is a minute or two, not a master.
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            let fastest = device.activeFormat.videoSupportedFrameRateRanges
+                .map(\.maxFrameRate)
+                .max() ?? 30
+            let step = CMTime(value: 1, timescale: CMTimeScale(min(30, fastest).rounded()))
+            device.activeVideoMinFrameDuration = step
+            device.activeVideoMaxFrameDuration = step
+        } catch {
+            // A device that will not take a frame-rate lock still records at its own rate.
+        }
+
+        return .ready
+    }
+}
+
+extension CameraEngine: AVCaptureFileOutputRecordingDelegate {
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
+        didFinishRecordingTo outputFileURL: URL,
+        from connections: [AVCaptureConnection],
+        error: (any Error)?
+    ) {
+        var saved = error == nil
+        if let error {
+            saved = (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? false
+        }
+        let url: URL? = saved ? outputFileURL : nil
+        Task { @MainActor in
+            self.onFinish?(url)
+        }
+    }
+}
+
+/// The camera picture, filled into its frame and never stretched.
+struct CameraPreview: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    func makeUIView(context: Context) -> CameraPreviewView {
+        let view = CameraPreviewView()
+        view.previewLayer.session = session
+        view.previewLayer.videoGravity = .resizeAspectFill
+        return view
+    }
+
+    func updateUIView(_ view: CameraPreviewView, context: Context) {
+        if view.previewLayer.session !== session {
+            view.previewLayer.session = session
+        }
+        if let connection = view.previewLayer.connection,
+           connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+    }
+}
+
+final class CameraPreviewView: UIView {
+    override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+
+    var previewLayer: AVCaptureVideoPreviewLayer {
+        // `layerClass` above guarantees it.
+        layer as! AVCaptureVideoPreviewLayer
+    }
+}
+
+/// Where a recording lives between the shutter and Send: the app's own
+/// Documents, so nothing is shared before the user sends it.
+enum Recordings {
+    static var directory: URL {
+        let directory = URL.documentsDirectory.appending(path: "recordings", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    static func newMovieURL() -> URL {
+        directory.appending(path: "\(UUID().uuidString).mp4")
+    }
+
+    /// The bundled demo clip, copied where a recording would be, so the rest of
+    /// the flow can be walked on a simulator that has no camera. Copied, not
+    /// linked: Retake deletes it.
+    @MainActor
+    static func demoMovieURL() -> URL? {
+        let source = SampleStore.demoClipURL("mum")
+        guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) else {
+            return nil
+        }
+        let destination = newMovieURL()
+        do {
+            try FileManager.default.copyItem(at: source, to: destination)
+            return destination
+        } catch {
+            return nil
+        }
+    }
+}

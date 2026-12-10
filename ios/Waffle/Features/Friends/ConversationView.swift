@@ -4,6 +4,8 @@ import SwiftUI
 /// group. Rewatch only; recording happens on Today.
 struct ConversationView: View {
     let conversation: Conversation
+    /// Handed down so a Send can land on Today, whichever tab recorded it.
+    @Binding var tab: AppTab
     @Environment(SampleStore.self) private var store
     @State private var presentation: MediaPresentation?
 
@@ -20,12 +22,16 @@ struct ConversationView: View {
         .background(Theme.paper)
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $presentation) { presentation in
-            switch presentation {
+        .fullScreenCover(item: $presentation) { presented in
+            switch presented {
             case .player(let waffles):
                 PlayerView(waffles: waffles)
             case .record(let conversation):
-                RecordView(conversation: conversation)
+                // Send drops the cover and returns to Today, where it lands.
+                RecordView(conversation: conversation, onSent: {
+                    presentation = nil
+                    tab = .today
+                })
             }
         }
     }
