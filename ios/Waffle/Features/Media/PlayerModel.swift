@@ -97,6 +97,8 @@ final class PlayerModel {
     /// The right third: the next waffle, and leaving this one counts as watching
     /// it. On the last waffle it ends the sitting.
     func next() {
+        // A line typed but not sent belongs to the waffle it was typed over.
+        submitNote()
         guard index + 1 < waffles.count else {
             finish()
             return
@@ -107,6 +109,7 @@ final class PlayerModel {
 
     /// The left third: back to the previous waffle, or to the start of the first.
     func previous() {
+        submitNote()
         guard index > 0 else {
             player.seek(to: .zero)
             currentTime = 0
@@ -195,6 +198,8 @@ final class PlayerModel {
     }
 
     private func itemDidEnd() {
+        // The clip ending is the player moving on: keep what was typed.
+        submitNote()
         markSeen(waffles[index])
         guard index + 1 < waffles.count else {
             isPlaying = false

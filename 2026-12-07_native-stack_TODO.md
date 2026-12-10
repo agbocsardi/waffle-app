@@ -33,6 +33,7 @@
 - [x] UI round 1a (Android): onboarding, Today + quiet day, Friends, conversation, invite sheet, Settings, Profile on sample data (`design/ui-build.md`)
 - [x] UI round 1a (iOS): the same screens in SwiftUI
 - [x] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
+- [ ] Apply the 2.5 Mbps cap to HEVC takes when segmenting (the iOS movie output cannot set it)
 - [ ] Try real capture on a physical iPhone and Android phone (flip, sound, 2:00 stop, 720p H.264)
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
@@ -199,3 +200,31 @@ per-blob limit matters. No hard length cut-off; 2:00 is a target. Written up in
 Encryption details and playback are a proposal for the media spike to prove.
 Wave 3a merged (lookup, `AddLocalWaffle`, `LoadSample`); review clean. The two
 SampleStore seeds had drifted in 8 places; the core seed follows the brief, then Swift.
+
+### 2026-12-10 (UI round 1c, iOS)
+
+Polish round on iOS, per `design/ui-build.md` "Polish (round 1c)" and screen 12:
+one button style with depth (gradient, top highlight, soft shadow, spring press,
+light haptic) used by every custom button; large titles tracked -0.5; the player
+and the camera screens got the sketch's shade (light top, black 55% bottom) and
+the same recipient chip and close X on Record and Review (the X discards the
+take); group stacks read with both initials; the After sheet sizes to its
+content and drops the whole notes section when nothing was typed; a line typed
+but not sent is submitted when the waffle ends, the player moves on, or the
+player closes. Today rows wrap instead of truncating, and Profile's automatic
+time zone row is no longer a link.
+
+iOS recording follows `spec/media.md`: HEVC when the hardware offers it (H.264
+otherwise), 720p, ≤ 30 fps, 2.5 Mbps cap and a 2 s keyframe interval when the
+movie file output takes the compression keys, 64 kbps AAC when it takes the
+audio bitrate. 2:00 is now only a colour change on the timer; the single hard
+stop is 6000 s, and reaching it counts as a finished clip.
+
+Walked on the iPhone 17 simulator: Today (row wrapping, stacked avatars, button
+depth), player with notes and the shade, After with and without notes (fitted
+sheet), Record (no-camera state, demo clip), Review (close X, chip, Retake/Send),
+Profile (automatic row not a link, tap target back when off), Welcome, Sign in,
+Create an account. Capture itself, the timer's honey at 2:00 and the encoder
+settings still need a phone: the simulator has no camera. Android 1c remains.
+Also unrun on a phone: the HEVC/average-bitrate/keyframe/audio settings, which
+are chosen at runtime from `supportedOutputSettingsKeys`.

@@ -25,12 +25,15 @@ struct WaffleTile: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(label ?? waffle.author.name)
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
                 if let subtitle {
-                    Text(subtitle).font(.caption2).opacity(0.85)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .opacity(0.85)
+                        .lineLimit(2)
                 }
             }
             .foregroundStyle(.white)
-            .lineLimit(1)
             .shadow(color: .black.opacity(0.35), radius: 4, y: 1)
             .padding(10)
         }

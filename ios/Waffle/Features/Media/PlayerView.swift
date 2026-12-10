@@ -26,6 +26,7 @@ struct PlayerView: View {
 
             if let model {
                 video(model)
+                VideoShade()
                 overlay(model)
             }
 
@@ -42,11 +43,12 @@ struct PlayerView: View {
         }
         .onDisappear { model?.stop() }
         .onChange(of: model?.hasReachedEnd) { _, ended in
-            guard ended == true else { return }
+            guard ended == true, let model else { return }
+            // A line typed but not sent when the last waffle ends is a note too.
+            model.submitNote()
             // The sheet is about the notes, not about typing more of them.
             typing = false
-            afterChoice = .close
-            showAfter = true
+            endSitting(model)
         }
         .sheet(isPresented: $showAfter, onDismiss: afterDismissed) {
             if let model {
@@ -68,13 +70,16 @@ struct PlayerView: View {
             PlayerSurface(player: model.player, fills: model.isPortrait)
                 .contentShape(Rectangle())
                 .onTapGesture(coordinateSpace: .local) { location in
-                    typing = false
                     let third = proxy.size.width / 3
                     if location.x < third {
+                        // Moving on hands the field's line to the notes first.
                         model.previous()
+                        typing = false
                     } else if location.x > third * 2 {
                         model.next()
+                        typing = false
                     } else {
+                        typing = false
                         model.togglePlayback()
                     }
                 }
@@ -130,15 +135,7 @@ struct PlayerView: View {
 
             Spacer(minLength: 8)
 
-            Button(action: close) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(.black.opacity(0.25), in: .circle)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close")
+            VideoCloseButton(action: close)
         }
     }
 
@@ -208,7 +205,7 @@ struct PlayerView: View {
                 .foregroundStyle(.white)
                 .background(.white.opacity(0.18), in: .capsule)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressableButtonStyle())
             .disabled(model.notes.isEmpty)
             .opacity(model.notes.isEmpty ? 0.5 : 1)
             .accessibilityLabel("Copy notes")
@@ -233,14 +230,35 @@ struct PlayerView: View {
     // MARK: - Actions
 
     private func close() {
-        // Closing with notes open shows them first; they go when the player does.
-        if model?.notes.isEmpty == false {
-            model?.pause()
-            afterChoice = .close
-            showAfter = true
-        } else {
+        guard let model else {
             dismiss()
+            return
         }
+        // A line typed but not sent is a note, so it reaches the After sheet.
+        model.submitNote()
+        typing = false
+        guard !model.notes.isEmpty else {
+            dismiss()
+            return
+        }
+        model.pause()
+        afterChoice = .close
+        showAfter = true
+    }
+
+    /// After the last waffle, or on closing with notes: the sheet when it has
+    /// something to offer, otherwise straight out.
+    private func endSitting(_ model: PlayerModel) {
+        let hasNext = !store.newWaffles.isEmpty
+        let myTurn = store.conversation(id: model.waffles.first?.conversationID ?? "")
+            .map { conversation in store.yourTurn.contains { $0.id == conversation.id } } ?? false
+        guard !model.notes.isEmpty || hasNext || myTurn else {
+            dismiss()
+            return
+        }
+        model.pause()
+        afterChoice = .close
+        showAfter = true
     }
 
     private func afterDismissed() {

@@ -18,8 +18,12 @@ enum CameraStatus: Equatable, Sendable {
 @Observable
 @MainActor
 final class CameraModel {
-    /// Today promises a waffle of two minutes at most.
-    nonisolated static let maximumDuration: TimeInterval = 120
+    /// The length a waffle aims for: the timer turns honey here and recording
+    /// carries on (`spec/media.md`, "Recording").
+    nonisolated static let targetDuration: TimeInterval = 120
+    /// The only hard stop: the lexicon's 1000 segments of about 6 s, roughly
+    /// 100 minutes (`spec/media.md`). No normal waffle reaches it.
+    nonisolated static let maximumDuration: TimeInterval = 6000
 
     private(set) var status: CameraStatus = .preparing
     private(set) var position: AVCaptureDevice.Position = .front
@@ -251,13 +255,7 @@ final class CameraEngine: NSObject, @unchecked Sendable {
             )
         }
 
-        if let connection = output.connection(with: .video) {
-            if connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
-            }
-            // H.264 whatever codec the device would otherwise pick.
-            output.setOutputSettings([AVVideoCodecKey: AVVideoCodecType.h264], for: connection)
-        }
+        configureEncoding()
 
         // ≤ 30 fps: a waffle is a minute or two, not a master.
         do {
@@ -275,6 +273,47 @@ final class CameraEngine: NSObject, @unchecked Sendable {
 
         return .ready
     }
+
+    /// Video as `spec/media.md` asks: HEVC when the hardware has it, capped at
+    /// 2.5 Mbps with a keyframe every 2 s, and 64 kbps AAC. Each key is only
+    /// handed over when the movie file output says it takes it.
+    private func configureEncoding() {
+        if let connection = output.connection(with: .video) {
+            if connection.isVideoRotationAngleSupported(90) {
+                connection.videoRotationAngle = 90
+            }
+
+            let codec: AVVideoCodecType =
+                output.availableVideoCodecTypes.contains(.hevc) ? .hevc : .h264
+            let keys = output.supportedOutputSettingsKeys(for: connection)
+            var settings: [String: Any] = [:]
+            if keys.contains(AVVideoCodecKey) {
+                settings[AVVideoCodecKey] = codec
+            }
+            // The movie file output documents its compression properties as
+            // H.264 only, and an unsupported nested key raises an exception
+            // Swift cannot catch. With HEVC the encoder picks its own rate;
+            // the 2.5 Mbps cap is applied when the take is segmented for upload.
+            if codec == .h264, keys.contains(AVVideoCompressionPropertiesKey) {
+                settings[AVVideoCompressionPropertiesKey] = [
+                    AVVideoAverageBitRateKey: 2_500_000,
+                    AVVideoMaxKeyFrameIntervalDurationKey: 2.0,
+                ]
+            }
+            if !settings.isEmpty {
+                output.setOutputSettings(settings, for: connection)
+            }
+        }
+
+        if let connection = output.connection(with: .audio) {
+            let keys = output.supportedOutputSettingsKeys(for: connection)
+            if keys.contains(AVEncoderBitRateKey) {
+                var settings = output.outputSettings(for: connection)
+                settings[AVEncoderBitRateKey] = 64_000
+                output.setOutputSettings(settings, for: connection)
+            }
+        }
+    }
 }
 
 extension CameraEngine: AVCaptureFileOutputRecordingDelegate {
@@ -285,8 +324,15 @@ extension CameraEngine: AVCaptureFileOutputRecordingDelegate {
         error: (any Error)?
     ) {
         var saved = error == nil
-        if let error {
-            saved = (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? false
+        if let error = error as NSError? {
+            // The hard stop at the maximum length is a finished waffle, not a
+            // failure: it is the recorder's own limit, not the camera's.
+            if error.domain == AVFoundationErrorDomain,
+               error.code == AVError.maximumDurationReached.rawValue {
+                saved = true
+            } else {
+                saved = error.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool ?? false
+            }
         }
         let url: URL? = saved ? outputFileURL : nil
         Task { @MainActor in
