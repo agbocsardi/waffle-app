@@ -28,7 +28,7 @@ const (
 
 	// MediaKindLocal is a waffle that only exists on this device: the viewer
 	// just recorded it and it has not been published yet. It is not one of the
-	// record's media kinds (spec/core-api.md, "local media").
+	// record's media kinds; see "Wave 3a" in spec/core-api.md.
 	MediaKindLocal = "local"
 )
 

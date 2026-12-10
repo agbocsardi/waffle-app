@@ -38,8 +38,8 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Person(did string) *Person
 
 // Player
-(c) Waffle(id string) *Waffle                              // nil when unknown
-(c) Waffles(ids *StringList) *WaffleList                   // in the order given
+(c) Waffle(id string) *Waffle                            // nil when unknown
+(c) Waffles(ids *StringList) *WaffleList                 // in the order given
 (c) Unseen(conversationID string, nowMs int64, tz string) (*WaffleList, error)
 (c) MarkSeen(ids *StringList) error
 (c) MediaInfo(waffleID string) (*MediaInfo, error)        // segment count, start times, durations (media.md)
