@@ -1,6 +1,7 @@
 package app.waffle.android.auth
 
 import android.content.Context
+import app.waffle.android.WaffleApplication
 import app.waffle.core.mobile.Mobile
 import app.waffle.core.mobile.OAuthClient
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,7 @@ class LoadedSession(val record: SessionRecord?, val notice: String?)
 // (spec §7), and a sign-in attempt owns exactly one key.
 class AuthRepository(context: Context) {
     private val store = SessionStore(context.filesDir)
+    private val coreSetup = context.applicationContext as? WaffleApplication
     private val mutex = Mutex()
     private var client: OAuthClient? = null
 
@@ -125,10 +127,13 @@ class AuthRepository(context: Context) {
         client = null
     }
 
-    private fun client(): OAuthClient = client ?: Mobile.newOAuthClient(
-        OAuthConfig.CLIENT_ID,
-        OAuthConfig.REDIRECT_URI,
-    ).also { client = it }
+    // The core reads the dev network and DNS servers when it builds a client,
+    // and the app installs them off the main thread at launch, so the first
+    // client waits for that setup (WaffleApplication).
+    private fun client(): OAuthClient = client ?: run {
+        coreSetup?.awaitCoreSetup()
+        Mobile.newOAuthClient(OAuthConfig.CLIENT_ID, OAuthConfig.REDIRECT_URI)
+    }.also { client = it }
 
     private fun nowSeconds(): Long = System.currentTimeMillis() / 1000
 

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- The window is painted in the app's own paper colour (Theme.kt
+         background) from the first frame, so a launch shows one continuous
+         surface instead of the platform's dark window flashing before Compose
+         draws. The system splash screen takes the same colour. -->
+    <style name="Theme.Waffle" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/waffle_background</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/waffle_background</item>
+    </style>
+
+    <color name="waffle_background">#FFFFF8F3</color>
+</resources>

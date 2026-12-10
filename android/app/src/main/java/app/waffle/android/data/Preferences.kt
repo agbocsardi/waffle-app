@@ -18,7 +18,7 @@ import java.time.ZoneId
 // recompose on a change; SharedPreferences itself has no observable read.
 class Preferences(context: Context) {
     private val app = context.applicationContext
-    private val prefs = app.getSharedPreferences("waffle.preferences", Context.MODE_PRIVATE)
+    private val prefs = app.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
     var reminderEnabled: Boolean
         get() = reminderEnabledState.value
@@ -157,17 +157,19 @@ class Preferences(context: Context) {
         }
     }
 
-    private companion object {
-        const val KEY_REMINDER_ENABLED = "reminder.enabled"
-        const val KEY_REMINDER_MINUTES = "reminder.minutes"
-        const val KEY_NEW_WAFFLES = "newWaffles.enabled"
-        const val KEY_PAUSE_WHILE_TYPING = "playback.pauseWhileTyping"
-        const val KEY_DISPLAY_NAME = "profile.displayName"
-        const val KEY_HANDLE = "profile.handle"
-        const val KEY_PHOTO_PATH = "profile.photoPath"
-        const val KEY_AUTO_TIME_ZONE = "profile.autoTimeZone"
-        const val KEY_TIME_ZONE_ID = "profile.timeZoneId"
-        const val KEY_BLUESKY_DISMISSED = "profile.blueskyImportDismissed"
-        const val DEFAULT_REMINDER_MINUTES = 9 * 60
+    companion object {
+        /// The settings file; WaffleApplication starts loading it at launch.
+        const val FILE_NAME = "waffle.preferences"
+        private const val KEY_REMINDER_ENABLED = "reminder.enabled"
+        private const val KEY_REMINDER_MINUTES = "reminder.minutes"
+        private const val KEY_NEW_WAFFLES = "newWaffles.enabled"
+        private const val KEY_PAUSE_WHILE_TYPING = "playback.pauseWhileTyping"
+        private const val KEY_DISPLAY_NAME = "profile.displayName"
+        private const val KEY_HANDLE = "profile.handle"
+        private const val KEY_PHOTO_PATH = "profile.photoPath"
+        private const val KEY_AUTO_TIME_ZONE = "profile.autoTimeZone"
+        private const val KEY_TIME_ZONE_ID = "profile.timeZoneId"
+        private const val KEY_BLUESKY_DISMISSED = "profile.blueskyImportDismissed"
+        private const val DEFAULT_REMINDER_MINUTES = 9 * 60
     }
 }

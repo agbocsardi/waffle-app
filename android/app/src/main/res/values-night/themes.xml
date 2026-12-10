@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <style name="Theme.Waffle" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/waffle_background</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/waffle_background</item>
+    </style>
+
+    <color name="waffle_background">#FF17120C</color>
+</resources>
