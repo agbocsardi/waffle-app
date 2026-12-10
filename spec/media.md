@@ -150,10 +150,11 @@ and decrypted all 22 blobs.
 | Upload, all 22 blobs (40 MiB) | 2.5 s |
 | Read + decrypt, one 2 MiB segment | 620 ms – 1.0 s |
 | Read + decrypt, all 22 blobs (40 MiB) | 16.3 s |
-| `Range: bytes=0-1023` on a segment | not honoured: `200` with the whole 2 097 168-byte blob, no `Content-Range` |
-| Unreferenced blob after waiting | a 2 MiB segment left unreferenced for 5 min was still readable and decrypted once a record referenced it |
+| `Range: bytes=0-1023` on a segment | not honoured by the Snowglobe PDS tested that day: `200` with the whole 2 097 168-byte blob, no `Content-Range`. Other PDS versions may differ; the segment design does not depend on it |
+| Unreferenced blob after waiting | a 2 MiB segment left unreferenced for 5 min could still be attached to a new record, then read and decrypted. Reading it while unreferenced was not tested |
 
 - [x] 3 — 22 sealed blobs then the record uploaded and read back as a
-  cross-PDS member; an unreferenced blob survived at least 5 minutes.
+  cross-PDS member; an uploaded blob could still be attached to a record after
+  5 minutes unreferenced (a lower bound, not the PDS's actual clean-up time).
 - [x] 4 — one record's 20 segment blobs were all read back and decrypted to
   their original bytes; no per-record blob limit was hit.
