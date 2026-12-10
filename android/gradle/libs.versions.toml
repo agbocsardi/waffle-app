@@ -30,6 +30,9 @@ androidx-navigation-compose = { module = "androidx.navigation:navigation-compose
 # Playback: ExoPlayer for the waffles, media3-ui-compose for the surface only. The
 # library's own controls are never used, the screens draw their own chrome.
 androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
+# HLS is how a waffle plays: the app builds a local playlist over the core's
+# decrypted segments and a data source answers it (spec/media.md, Playback).
+androidx-media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
 androidx-media3-ui-compose = { module = "androidx.media3:media3-ui-compose", version.ref = "media3" }
 # CameraX records the waffle. Preview is drawn by PreviewView (camera-view); the
 # rest are the pipeline behind VideoCapture.

@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.waffle.android.BuildConfig
 import app.waffle.android.data.Person
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.formatTime
@@ -56,6 +57,7 @@ fun SettingsScreen(
     busy: Boolean,
     notice: String?,
     onOpenProfile: () -> Unit,
+    onOpenEncryptedPlaybackTest: () -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -162,6 +164,31 @@ fun SettingsScreen(
                     checked = preferences.pauseWhileTyping,
                     onCheckedChange = { preferences.pauseWhileTyping = it },
                 )
+            }
+
+            if (BuildConfig.DEBUG) {
+                // A developer screen, so it is not in a release build's Settings
+                // at all: the encrypted-media spike's measuring rig.
+                SectionHeader("Developer")
+                SettingsGroup {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onOpenEncryptedPlaybackTest)
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Encrypted playback test", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Plays the bundled encrypted demo and times its seeks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                    }
+                }
             }
 
             SectionHeader("Account")

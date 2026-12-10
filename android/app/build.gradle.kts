@@ -29,6 +29,11 @@ android {
         // the APK instead of being copied into the source tree
         // (design/ui-build.md). They land at the asset root ("anna.mp4").
         getByName("main").assets.srcDir(rootProject.file("../fixtures/videos/demo"))
+        // The encrypted demo waffle (record.json plus one sealed file per blob)
+        // is mounted the same way, at "record.json" and "blobs/<cid>". Only the
+        // sealed fixture ships; the app decrypts into memory at play time
+        // (spec/media.md, the spike).
+        getByName("main").assets.srcDir(rootProject.file("../fixtures/media/demo-encrypted"))
     }
 
     buildTypes {
@@ -78,6 +83,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
     implementation(libs.androidx.media3.ui.compose)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

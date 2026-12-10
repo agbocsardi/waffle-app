@@ -23,6 +23,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import app.waffle.android.BuildConfig
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.components.FriendsIcon
@@ -32,6 +33,7 @@ import app.waffle.android.ui.friends.FriendsScreen
 import app.waffle.android.ui.friends.InviteSheet
 import app.waffle.android.ui.media.PlayerScreen
 import app.waffle.android.ui.media.RecordScreen
+import app.waffle.android.ui.media.spike.EncryptedPlaybackScreen
 import app.waffle.android.ui.onboarding.AccountsExplainerSheet
 import app.waffle.android.ui.onboarding.CreateAccountScreen
 import app.waffle.android.ui.onboarding.SignInScreen
@@ -55,6 +57,9 @@ object Routes {
     const val Profile = "profile"
     const val Player = "player?ids={ids}"
     const val Record = "record/{id}"
+    // The encrypted-media spike's measuring screen, reachable from Settings'
+    // Developer section in a debug build only.
+    const val EncryptedPlaybackTest = "developer/encryptedPlayback"
 
     fun conversation(id: String): String = "conversation/$id"
 
@@ -171,6 +176,9 @@ fun SignedInNav(
                 busy = busy,
                 notice = notice,
                 onOpenProfile = { navController.navigate(Routes.Profile) },
+                onOpenEncryptedPlaybackTest = {
+                    navController.navigate(Routes.EncryptedPlaybackTest)
+                },
                 onSignOut = onSignOut,
                 onBack = { navController.popBackStack() },
             )
@@ -180,6 +188,11 @@ fun SignedInNav(
                 preferences = preferences,
                 onBack = { navController.popBackStack() },
             )
+        }
+        if (BuildConfig.DEBUG) {
+            composable(Routes.EncryptedPlaybackTest) {
+                EncryptedPlaybackScreen(onClose = { navController.popBackStack() })
+            }
         }
         composable(
             route = Routes.Player,
