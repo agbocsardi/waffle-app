@@ -12,6 +12,9 @@ enum PlayerAfterAction: Equatable {
 /// After: the notes just typed, copyable and shareable, the next conversation
 /// waiting, and the chance to reply. Nothing here autoplays, and the notes go
 /// when the player closes (`design/sketches/main-loop.html`, "After").
+///
+/// The sheet is only as tall as what it holds: there is no notes section at all
+/// when nothing was typed.
 struct AfterSheet: View {
     let waffles: [Waffle]
     let notes: [PlayerModel.Note]
@@ -19,6 +22,7 @@ struct AfterSheet: View {
 
     @Environment(SampleStore.self) private var store
     @State private var copied = false
+    @State private var contentHeight: CGFloat = 0
 
     private var conversation: Conversation? {
         waffles.first.flatMap { store.conversation(id: $0.conversationID) }
@@ -29,31 +33,47 @@ struct AfterSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let next = store.newWaffles.first {
                     nextChip(next)
-                        .padding(.top, 4)
                         .padding(.bottom, 14)
                 }
-                Text(title)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                noteCard
-                    .padding(.top, 10)
-                actions
-                    .padding(.top, 12)
+                if !notes.isEmpty {
+                    Text(title)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
+                    noteCard
+                        .padding(.top, 10)
+                    actions
+                        .padding(.top, 12)
+                }
                 if isMyTurn {
-                    Divider()
-                        .overlay(Theme.line)
-                        .padding(.vertical, 18)
+                    if !notes.isEmpty {
+                        Divider()
+                            .overlay(Theme.line)
+                            .padding(.vertical, 18)
+                    }
                     recordButton
                 }
             }
             .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 28)
+            .padding(.top, 20)
+            .padding(.bottom, 24)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { height in
+                contentHeight = height
+            }
         }
+        .scrollBounceBehavior(.basedOnSize)
         .background(Theme.paper)
-        .presentationDetents([.medium, .large])
+        // Only as tall as what it holds: the sheet adds the home-indicator inset
+        // below this, so nothing is left empty under the buttons.
+        .presentationDetents([.height(detentHeight)])
         .presentationDragIndicator(.visible)
         .presentationBackground(Theme.paper)
+    }
+
+    private var detentHeight: CGFloat {
+        guard contentHeight > 0 else { return 200 }
+        return min(contentHeight, 620)
     }
 
     // MARK: - Pieces
@@ -69,20 +89,15 @@ struct AfterSheet: View {
                     .clipShape(.rect(cornerRadius: 6))
                 Text(nextLabel(waffle))
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.sub)
+                    .opacity(0.6)
             }
             .padding(.leading, 5)
             .padding(.trailing, 12)
             .padding(.vertical, 5)
-            .background(Theme.card, in: .capsule)
-            .overlay {
-                Capsule().strokeBorder(Theme.line)
-            }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WaffleButtonStyle(kind: .card, cornerRadius: 20))
     }
 
     private var title: String {
@@ -92,21 +107,15 @@ struct AfterSheet: View {
 
     private var noteCard: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if notes.isEmpty {
-                Text("No notes this time.")
-                    .font(.callout)
-                    .foregroundStyle(Theme.sub)
-            } else {
-                ForEach(notes) { note in
-                    (
-                        Text(Formats.duration(note.seconds))
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.sub)
-                        + Text("  " + note.text)
-                            .font(.system(size: 14))
-                            .foregroundStyle(Theme.ink)
-                    )
-                }
+            ForEach(notes) { note in
+                (
+                    Text(Formats.duration(note.seconds))
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.sub)
+                    + Text("  " + note.text)
+                        .font(.system(size: 14))
+                        .foregroundStyle(Theme.ink)
+                )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -129,19 +138,14 @@ struct AfterSheet: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 46)
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
-            .tint(Theme.ink)
-            .disabled(notes.isEmpty)
+            .buttonStyle(WaffleButtonStyle(kind: .primary))
 
             ShareLink(item: plainText) {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.ink)
                     .frame(width: 46, height: 46)
-                    .background(Theme.line.opacity(0.7), in: .circle)
             }
-            .disabled(notes.isEmpty)
+            .buttonStyle(WaffleButtonStyle(kind: .secondary))
             .accessibilityLabel("Share notes")
         }
     }
@@ -159,9 +163,7 @@ struct AfterSheet: View {
             .frame(maxWidth: .infinity)
             .frame(height: 46)
         }
-        .buttonStyle(.borderedProminent)
-        .buttonBorderShape(.roundedRectangle(radius: 23))
-        .tint(Theme.rec)
+        .buttonStyle(WaffleButtonStyle(kind: .record))
     }
 
     // MARK: - Text
