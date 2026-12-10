@@ -2,7 +2,7 @@
 
 A Waffle conversation is an AT Protocol space of type `app.waffle.conversation`
 (see [records.md](records.md)). This spec fixes the rules both apps share,
-implemented once in `core/waffle` (`conversations.go`, `feed.go`,
+implemented once in `core/waffle` (`conversations.go`, `days.go`, `feed.go`,
 `grouphandle.go`). Apps must call the core instead of reimplementing them.
 
 ## Kinds and roles
@@ -81,6 +81,46 @@ A video counts as unread for a viewer when all hold:
   resolution, so a video in the same second as last-seen is not unread. (The web
   prototype compared the first 19 characters of stored UTC strings; comparing
   instants gives the same result for UTC and stays correct for other offsets.)
+
+## Waffle days
+
+A conversation is due on one or more weekdays. The day rules live in
+`core/waffle/days.go` and are pure: the caller passes the clock and the viewer's
+time zone, and nothing reads storage, the network or the system clock. Whose
+zone decides a day is provisional (the viewer's, per
+[core-api.md](core-api.md)); the rules themselves do not depend on that choice.
+
+- A conversation with no days is due on `DefaultDays`, Wednesday.
+- A conversation is **due today** when today's weekday in the viewer's zone is
+  one of its days. Duplicated weekdays are ignored, and a weekday value outside
+  Sunday to Saturday is ignored; a schedule left with no usable weekday falls
+  back to `DefaultDays`.
+- A **round** runs from one due day's local midnight to the next due day's
+  local midnight. The **current round** starts at the local midnight of the most
+  recent due day on or before today. Midnight is a wall-clock time in the
+  viewer's zone, so a round that spans a daylight-saving change is 23 or 25
+  hours long rather than always 24.
+- **Rounds** buckets a conversation's videos by the round they fall in, newest
+  round first, and videos newest first with equal times ordered by ID
+  descending. Only current members' videos count, and only videos of that
+  conversation. A round with no videos is omitted unless it is the current one,
+  which is always present so the app can show an empty round.
+- A video created after the caller's `now` is treated as created at `now`: its
+  created time is client-declared and therefore untrusted.
+- **New** is the unseen videos by other current members in their conversation's
+  current round, newest first across all conversations.
+- **Your turn** is the conversations due today with no video from the viewer in
+  the current round, in input order. It reports how many members sent in the
+  round (`SentCount`, distinct authors) out of all members including the viewer
+  (`Total`), and for a 1:1 whether the peer sent (`PeerSent`), which is always
+  false for a group.
+- **Next due** is reported only when New and Your turn are both empty: the first
+  day one to seven days after today, at local midnight, on which at least one
+  conversation is due, with those conversations in input order. It is absent
+  when nothing is due in that window.
+
+A conversation leaves your turn once the viewer has a video in the current
+round; a peer or group member sending does not remove it.
 
 ## Group handles
 
