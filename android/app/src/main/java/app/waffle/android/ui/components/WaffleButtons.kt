@@ -32,7 +32,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.CacheDrawScope
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -197,7 +198,12 @@ private fun WaffleButton(
             Box(
                 Modifier
                     .matchParentSize()
-                    .drawBehind { drawSoftShadow(shape, style.shade) },
+                    .drawWithCache {
+                        // The blurred path and its paint are built once per
+                        // size and shape, not on every frame the list scrolls.
+                        val shadow = softShadow(shape, style.shade)
+                        onDrawBehind { drawSoftShadow(shadow) }
+                    },
             )
         }
         Row(
@@ -247,10 +253,12 @@ private fun WaffleButton(
     }
 }
 
-/// drawSoftShadow paints the button's silhouette, blurred, a couple of pixels
-/// down: a soft shadow in the button's own colour rather than the platform's
-/// grey elevation slab (design/ui-build.md, "Polish (round 1c)").
-private fun DrawScope.drawSoftShadow(shape: Shape, shade: Color) {
+/// The button's silhouette and the paint that blurs it: a soft shadow in the
+/// button's own colour rather than the platform's grey elevation slab
+/// (design/ui-build.md, "Polish (round 1c)").
+private class SoftShadow(val path: android.graphics.Path, val paint: Paint, val drop: Float)
+
+private fun CacheDrawScope.softShadow(shape: Shape, shade: Color): SoftShadow {
     val outline = shape.createOutline(size, layoutDirection, this)
     val path = when (outline) {
         is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
@@ -263,10 +271,15 @@ private fun DrawScope.drawSoftShadow(shape: Shape, shade: Color) {
         alpha = 48
         maskFilter = BlurMaskFilter(8.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
     }
+    return SoftShadow(path.asAndroidPath(), paint, 2.dp.toPx())
+}
+
+/// drawSoftShadow paints the silhouette, blurred, a couple of pixels down.
+private fun DrawScope.drawSoftShadow(shadow: SoftShadow) {
     drawIntoCanvas { canvas ->
         canvas.save()
-        canvas.translate(0f, 2.dp.toPx())
-        canvas.nativeCanvas.drawPath(path.asAndroidPath(), paint)
+        canvas.translate(0f, shadow.drop)
+        canvas.nativeCanvas.drawPath(shadow.path, shadow.paint)
         canvas.restore()
     }
 }

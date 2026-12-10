@@ -230,9 +230,11 @@ private fun CameraStage(
             return@LaunchedEffect
         }
         val startedAt = SystemClock.elapsedRealtime()
+        // The timer shows whole seconds, so it wakes once a second, on the
+        // second, instead of ten times a second for a digit that has not moved.
         while (true) {
             elapsed = (SystemClock.elapsedRealtime() - startedAt).coerceAtMost(MAX_RECORDING_MS)
-            delay(100L)
+            delay(1000L - elapsed % 1000L)
         }
     }
 
@@ -293,7 +295,9 @@ private fun CameraStage(
                     textAlign = TextAlign.Center,
                 )
             }
-            Timer(elapsed)
+            // Read inside the timer, so a tick redraws the digits alone and not
+            // the camera stage around them.
+            Timer { elapsed }
             Box(Modifier.fillMaxWidth()) {
                 Shutter(
                     recording = controller.recording,
@@ -359,7 +363,8 @@ internal fun ConversationChip(
 // The elapsed time only: 2:00 is the target, so passing it changes the colour
 // and nothing else (design/ui-build.md, screen 12).
 @Composable
-private fun Timer(elapsed: Long) {
+private fun Timer(elapsedMs: () -> Long) {
+    val elapsed = elapsedMs()
     Text(
         clock(elapsed),
         color = if (elapsed >= TARGET_RECORDING_MS) Honey else Color.White,
