@@ -1,0 +1,267 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Waffle sketches: archive and Android</title><style>
+.wrap{--paper:#F7F5F2;--ink:#1D1C1A;--sub:#8C877F;--line:#E8E4DD;--honey:#E39B2D;--rec:#E5483B;--card:#fff;
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:36px 12px;justify-items:center;padding:8px 0 4px}
+.shot{width:300px}
+.cap{font-size:13px;line-height:1.45;color:var(--muted-foreground,#6f6a63);margin:14px 4px 0}
+.cap b{color:var(--foreground,#1d1c1a);font-weight:600}
+.phone{width:300px;height:620px;border-radius:46px;padding:7px;background:#141414;box-shadow:0 1px 0 rgba(255,255,255,.08) inset,0 12px 30px rgba(0,0,0,.18)}
+.screen{position:relative;height:100%;border-radius:39px;overflow:hidden;background:var(--paper);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.island{position:absolute;top:9px;left:50%;transform:translateX(-50%);width:84px;height:24px;border-radius:14px;background:#000;z-index:9}
+.sb{height:44px;display:flex;align-items:center;justify-content:space-between;padding:4px 26px 0;font-size:13px;font-weight:600;position:relative;z-index:5}
+.sb i{display:inline-flex;gap:4px;align-items:center}
+.sb i::before{content:"";width:16px;height:9px;border-radius:2px;background:currentColor;opacity:.9}
+.sb i::after{content:"";width:20px;height:10px;border-radius:3px;border:1.5px solid currentColor;box-sizing:border-box;opacity:.9}
+.dark{background:#0d0d0d;color:#fff}
+.head{padding:6px 20px 0;display:flex;justify-content:space-between;align-items:flex-end}
+.eyebrow{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--sub);font-weight:600}
+.title{font-size:31px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+.me{width:30px;height:30px;border-radius:50%;background:#D9CFC2;margin-bottom:6px}
+.label{display:flex;justify-content:space-between;align-items:baseline;padding:17px 20px 9px;font-size:15px;font-weight:600}
+.label span{font-size:12px;color:var(--sub);font-weight:500}
+.thumbs{display:flex;gap:10px;padding:0 20px;overflow:hidden}
+.thumb{position:relative;flex:none;width:100px;height:142px;border-radius:18px;overflow:hidden}
+.thumb.new{box-shadow:0 0 0 2px var(--paper),0 0 0 4px var(--honey)}
+.thumb .who{position:absolute;left:10px;bottom:9px;color:#fff;font-size:12px;font-weight:600;line-height:1.25;text-shadow:0 1px 6px rgba(0,0,0,.35)}
+.thumb .who small{display:block;font-weight:500;opacity:.85;font-size:11px}
+.thumb .dur{position:absolute;right:9px;top:9px;color:#fff;font-size:10px;font-weight:600;background:rgba(0,0,0,.28);padding:2px 6px;border-radius:8px}
+/* fake video frames */
+.v{position:absolute;inset:0}
+.v1{background:radial-gradient(circle at 25% 20%,#F6C98A 0,transparent 55%),radial-gradient(circle at 80% 85%,#7F9DB9 0,transparent 55%),#4A5868}
+.v2{background:radial-gradient(circle at 75% 25%,#BFD8B0 0,transparent 55%),radial-gradient(circle at 20% 80%,#E8A9A0 0,transparent 55%),#5C6B57}
+.v3{background:radial-gradient(circle at 50% 15%,#F2E2C4 0,transparent 60%),radial-gradient(circle at 90% 90%,#B48DB8 0,transparent 55%),#6A5A70}
+.v4{background:radial-gradient(circle at 30% 30%,#9EC3D9 0,transparent 55%),radial-gradient(circle at 75% 80%,#E9C59B 0,transparent 55%),#3F5466}
+.p{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:76%;height:64%;filter:blur(1.5px)}
+.p::before{content:"";position:absolute;left:28%;top:0;width:44%;aspect-ratio:1;border-radius:50%;background:rgba(28,20,14,.42)}
+.p::after{content:"";position:absolute;left:0;right:0;bottom:0;height:52%;border-radius:50% 50% 0 0/70% 70% 0 0;background:rgba(28,20,14,.42)}
+.list{padding:0 20px}
+.item{display:flex;align-items:center;gap:12px;padding:11px 0;border-top:1px solid var(--line)}
+.item:first-child{border-top:0}
+.av{flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:600;color:#fff}
+.stack{flex:none;width:40px;height:40px;position:relative}
+.stack .av{width:28px;height:28px;font-size:11px;position:absolute;border:2px solid var(--paper)}
+.stack .av:first-child{left:0;top:0}.stack .av:last-child{right:-2px;bottom:-2px}
+.txt{flex:1;min-width:0}
+.name{font-size:15px;font-weight:600;line-height:1.25}
+.sub{font-size:12.5px;color:var(--sub);line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rec{display:inline-flex;align-items:center;gap:6px;background:var(--ink);color:#fff;font-size:12.5px;font-weight:600;padding:7px 12px 7px 10px;border-radius:16px}
+.rec::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--rec)}
+.check{font-size:12.5px;color:var(--sub);font-weight:500}
+.tabbar{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:4px;padding:5px;border-radius:26px;background:rgba(255,255,255,.94);box-shadow:0 0 0 1px rgba(0,0,0,.05),0 6px 18px rgba(0,0,0,.08)}
+.tab{display:flex;flex-direction:column;align-items:center;gap:2px;width:78px;padding:6px 0 5px;border-radius:21px;font-size:10px;font-weight:600;color:var(--sub)}
+.tab.on{color:var(--ink);background:#EFEBE5}
+.tab svg{width:21px;height:21px}
+.home{position:absolute;bottom:7px;left:50%;transform:translateX(-50%);width:108px;height:4px;border-radius:3px;background:var(--ink);opacity:.85;z-index:9}
+.dark .home,.onvideo .home{background:#fff}
+/* player */
+.full{position:absolute;inset:0}
+.full .p{width:86%;height:62%}
+.shade{position:absolute;inset:0;background:linear-gradient(rgba(0,0,0,.35),transparent 22%,transparent 50%,rgba(0,0,0,.55))}
+.seg{position:absolute;top:50px;left:14px;right:14px;display:flex;gap:4px;z-index:4}
+.seg b{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.35);overflow:hidden}
+.seg b::after{content:"";display:block;height:100%;background:#fff;width:var(--w,0)}
+.ptop{position:absolute;top:62px;left:16px;right:16px;display:flex;align-items:center;gap:9px;color:#fff;z-index:4}
+.ptop .av{width:30px;height:30px;font-size:12px}
+.ptop .n{font-size:14px;font-weight:600;line-height:1.2}.ptop .n small{display:block;font-size:11.5px;font-weight:500;opacity:.75}
+.x{margin-left:auto;width:30px;height:30px;border-radius:50%;background:rgba(0,0,0,.25);display:grid;place-items:center}
+.notes{position:absolute;left:14px;right:14px;bottom:34px;z-index:4;display:flex;flex-direction:column;gap:6px;align-items:flex-start}
+.note{font-size:13.5px;line-height:1.3;color:#fff;background:rgba(0,0,0,.34);padding:7px 11px;border-radius:15px;max-width:88%}
+.note em{font-style:normal;font-size:11px;font-weight:600;opacity:.65;margin-right:6px;font-variant-numeric:tabular-nums}
+.field{align-self:stretch;margin-top:4px;display:flex;align-items:center;gap:8px;padding:10px 8px 10px 14px;border-radius:22px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.22);color:#fff;font-size:14px}
+.field span{flex:1}
+.caret{display:inline-block;width:2px;height:16px;background:var(--honey);vertical-align:-3px;margin-left:1px}
+.ic{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.18)}
+/* sheet */
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.45);backdrop-filter:blur(6px)}
+.next{position:absolute;top:58px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;color:#fff;font-size:12.5px;font-weight:600;background:rgba(255,255,255,.16);padding:5px 12px 5px 5px;border-radius:20px;white-space:nowrap}
+.next .mini{width:22px;height:30px;border-radius:6px;position:relative;overflow:hidden}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:var(--paper);color:var(--ink);border-radius:30px 30px 0 0;padding:10px 20px 34px}
+.grab{width:36px;height:5px;border-radius:3px;background:#D8D3CB;margin:0 auto 14px}
+.quote{background:var(--card);border-radius:16px;padding:12px 14px;font-size:14px;line-height:1.5;box-shadow:0 0 0 1px var(--line)}
+.quote div{padding:2px 0}
+.quote em{font-style:normal;color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums;margin-right:8px}
+.btns{display:flex;gap:8px;margin-top:12px}
+.btn{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;height:46px;border-radius:23px;font-size:15px;font-weight:600}
+.btn.pri{background:var(--ink);color:#fff}
+.btn.sec{background:#EBE6DF;color:var(--ink)}
+.btn.sq{flex:none;width:46px}
+.btn.red{background:var(--rec);color:#fff}
+.hr{height:1px;background:var(--line);margin:18px 0 14px}
+.small{font-size:12.5px;color:var(--sub)}
+/* camera */
+.cam .chip{position:absolute;top:56px;left:50%;transform:translateX(-50%);z-index:4;display:flex;align-items:center;gap:5px;color:#fff;font-size:13.5px;font-weight:600;background:rgba(0,0,0,.3);padding:7px 13px;border-radius:18px;white-space:nowrap}
+.cam .xl{position:absolute;top:56px;left:16px;z-index:4}
+.shutter{position:absolute;bottom:52px;left:50%;transform:translateX(-50%);width:74px;height:74px;border-radius:50%;border:4px solid #fff;box-sizing:border-box;display:grid;place-items:center;z-index:4}
+.shutter::after{content:"";width:58px;height:58px;border-radius:50%;background:var(--rec)}
+.timer{position:absolute;bottom:140px;left:0;right:0;text-align:center;color:#fff;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;z-index:4}
+.timer small{opacity:.65;font-weight:500}
+.flip{position:absolute;bottom:68px;right:44px;z-index:4;width:42px;height:42px;border-radius:50%;background:rgba(0,0,0,.28);display:grid;place-items:center}
+.svgw{stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.svgi{stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+
+/* waffle glyph */
+.waffle{display:grid;grid-template-columns:repeat(3,18px);gap:5px;padding:10px;border-radius:18px;background:#F3E3C8;width:max-content;margin:0 auto}
+.waffle b{height:18px;border-radius:5px;background:var(--honey);opacity:.85}
+.waffle b:nth-child(2n){opacity:.45}
+.navb{display:flex;align-items:center;justify-content:space-between;padding:2px 16px 0;font-size:15px;color:var(--ink)}
+.navb .back{display:flex;align-items:center;gap:2px;font-weight:500}
+.wk{padding:0 20px}
+.wk .eyebrow{padding:16px 0 8px}
+.pair{display:flex;gap:10px}
+.pair .thumb{flex:1;width:auto;height:150px}
+.mine{border:1.5px dashed #CFC8BD;display:grid;place-items:center;align-content:center;gap:8px;font-size:12.5px;color:var(--sub);font-weight:500;box-sizing:border-box}
+.mine::before{content:"";width:12px;height:12px;border-radius:50%;background:var(--rec)}
+.lt{flex:none;width:34px;height:46px;border-radius:9px;position:relative;overflow:hidden}
+.lt .p{width:90%}
+.plus{width:32px;height:32px;border-radius:50%;background:#EBE6DF;display:grid;place-items:center;margin-bottom:6px}
+/* android */
+.and .screen{border-radius:34px;background:#FFF8F3;font-family:Roboto,"Google Sans","Product Sans",system-ui,sans-serif}
+.and{border-radius:40px}
+.punch{position:absolute;top:13px;left:50%;transform:translateX(-50%);width:14px;height:14px;border-radius:50%;background:#000;z-index:9}
+.and .sb{padding:4px 22px 0;font-weight:500}
+.and .title{font-weight:500;font-size:30px;letter-spacing:-.01em}
+.and .eyebrow{text-transform:none;letter-spacing:0;font-size:13px;font-weight:500;color:#7A6A58}
+.car{display:flex;gap:8px;padding:0 16px}
+.car .thumb{height:128px;border-radius:26px}
+.car .thumb.new{box-shadow:none}
+.car .thumb .who{left:14px;bottom:12px}
+.dot{position:absolute;top:12px;left:12px;width:10px;height:10px;border-radius:50%;background:#FFB95C;box-shadow:0 0 0 2px rgba(0,0,0,.15)}
+.grp{padding:0 16px;display:flex;flex-direction:column;gap:3px}
+.grp .item{background:#F7ECE1;border:0;padding:8px 10px;gap:10px;border-radius:6px}
+.grp .item:first-child{border-radius:22px 22px 6px 6px}
+.grp .item:last-child{border-radius:6px 6px 22px 22px}
+.grp .av{border-color:#F7ECE1}
+.mbtn{background:#855400;color:#fff;font-size:13px;font-weight:500;padding:8px 13px;border-radius:20px;display:inline-flex;align-items:center;gap:6px}
+.mbtn::before{content:"";width:8px;height:8px;border-radius:50%;background:#FFB4A8}
+.mnav{position:absolute;left:0;right:0;bottom:0;height:86px;background:#F7ECE1;display:flex;justify-content:space-around;padding-top:12px;box-sizing:border-box}
+.mtab{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:12px;font-weight:500;color:#51443A}
+.mtab .pill{width:56px;height:32px;border-radius:16px;display:grid;place-items:center}
+.mtab.on .pill{background:#FFDDB5;color:#2A1800}
+.mtab.on{color:#2A1800;font-weight:600}
+.mtab svg{width:22px;height:22px}
+.gest{position:absolute;bottom:8px;left:50%;transform:translateX(-50%);width:100px;height:4px;border-radius:2px;background:#1D1B18;opacity:.7}
+
+/* settings (iOS grouped) */
+.set{background:#F2EFEA}
+.set .head{padding-top:2px}
+.done{font-size:15px;font-weight:600;color:var(--honey);margin-bottom:8px}
+.gl{padding:0 16px}
+.gh{font-size:12px;color:var(--sub);text-transform:uppercase;letter-spacing:.04em;padding:16px 14px 6px}
+.gf{font-size:12px;color:var(--sub);padding:6px 14px 0;line-height:1.4}
+.g{background:#fff;border-radius:14px;overflow:hidden}
+.r{display:flex;align-items:center;gap:10px;min-height:42px;padding:0 14px;font-size:14.5px;position:relative}
+.r+.r::before{content:"";position:absolute;top:0;left:14px;right:0;height:1px;background:var(--line)}
+.r .val{margin-left:auto;color:var(--sub);font-size:14px}
+.r .chev{margin-left:auto;color:#C4BEB5}
+.r .val+.chev{margin-left:4px}
+.r.red{color:var(--rec)}
+.tg{margin-left:auto;width:42px;height:25px;border-radius:13px;background:#E4E0DA;position:relative;flex:none}
+.tg::after{content:"";position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+.tg.on{background:var(--honey)}.tg.on::after{left:19px}
+.pc{display:flex;align-items:center;gap:12px;padding:12px 14px}
+.pc .av{width:50px;height:50px;font-size:18px}
+.imp{background:#fff;border-radius:16px;padding:12px 14px;margin:8px 16px 0;box-shadow:0 0 0 1px var(--line)}
+.imp .row{display:flex;align-items:center;gap:10px}
+.imp .av{width:34px;height:34px;font-size:13px}
+.ib{display:flex;gap:8px;margin-top:10px}
+.ib div{flex:1;height:34px;border-radius:17px;display:grid;place-items:center;font-size:13.5px;font-weight:600}
+/* android settings */
+.mh{font-size:13px;font-weight:600;color:#855400;padding:14px 30px 6px}
+.ms{margin-left:auto;width:50px;height:30px;border-radius:15px;background:#E9DFD4;border:2px solid #84746A;box-sizing:border-box;position:relative;flex:none}
+.ms::after{content:"";position:absolute;top:5px;left:5px;width:16px;height:16px;border-radius:50%;background:#84746A}
+.ms.on{background:#855400;border-color:#855400}.ms.on::after{top:2px;left:22px;width:22px;height:22px;background:#fff}
+.and .grp .item{min-height:40px}
+body{max-width:760px;margin:32px auto;padding:0 16px;font-family:system-ui,sans-serif}</style></head><body>
+<div class="wrap">
+
+<!-- FRIENDS -->
+<div class="shot"><div class="phone"><div class="screen">
+  <div class="island"></div>
+  <div class="sb"><span>9:41</span><i></i></div>
+  <div class="head"><div><div class="title">Friends</div></div><div class="plus"><svg width="16" height="16" viewBox="0 0 24 24" class="svgi"><path d="M12 5v14M5 12h14"/></svg></div></div>
+  <div class="list" style="margin-top:10px">
+    <div class="item"><div class="av" style="background:#C97B63">A</div><div class="txt"><div class="name">Anna</div><div class="sub">Wednesdays · 48 weeks</div></div><div class="lt v1"><div class="p"></div></div></div>
+    <div class="item"><div class="stack"><div class="av" style="background:#6E8BB0">L</div><div class="av" style="background:#B08BB5">S</div></div><div class="txt"><div class="name">Climbing crew</div><div class="sub">Wednesdays · 5 people</div></div><div class="lt v2"><div class="p"></div></div></div>
+    <div class="item"><div class="av" style="background:#7C9A7E">M</div><div class="txt"><div class="name">Mia</div><div class="sub">Wed &amp; Sun · 12 weeks</div></div><div class="lt v3"><div class="p"></div></div></div>
+    <div class="item"><div class="av" style="background:#9A8574">M</div><div class="txt"><div class="name">Mum &amp; Dad</div><div class="sub">Sundays · 30 weeks</div></div><div class="lt v4"><div class="p"></div></div></div>
+    <div class="item"><div class="av" style="background:#CFC8BD">J</div><div class="txt"><div class="name">jo.bsky.social</div><div class="sub">Invite sent</div></div></div>
+  </div>
+  <div class="tabbar">
+    <div class="tab"><svg viewBox="0 0 24 24" class="svgi"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg>Today</div>
+    <div class="tab on"><svg viewBox="0 0 24 24" class="svgi"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.3.2 3.9 1.8 4.5 4.5"/></svg>Friends</div>
+  </div>
+  <div class="home"></div>
+</div></div>
+<p class="cap"><b>Friends.</b> The archive, one row per conversation. <b>+</b> invites by handle and starts a 1:1 or a group.</p></div>
+
+<!-- CONVERSATION -->
+<div class="shot"><div class="phone"><div class="screen">
+  <div class="island"></div>
+  <div class="sb"><span>9:41</span><i></i></div>
+  <div class="navb"><div class="back"><svg width="18" height="18" viewBox="0 0 24 24" class="svgi"><path d="M15 5l-7 7 7 7"/></svg>Friends</div>
+    <svg width="20" height="20" viewBox="0 0 24 24" class="svgi"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></div>
+  <div style="text-align:center;padding:6px 0 2px"><div class="av" style="background:#C97B63;width:52px;height:52px;margin:0 auto 6px;font-size:18px">A</div><div class="name" style="font-size:17px">Anna</div><div class="small">Every Wednesday · 5:41 pm in Hong Kong</div></div>
+  <div class="wk">
+    <div class="eyebrow">This week</div>
+    <div class="pair"><div class="thumb"><div class="v v1"><div class="p"></div></div><div class="who">Anna</div></div><div class="thumb mine">Your turn</div></div>
+    <div class="eyebrow">3 December</div>
+    <div class="pair"><div class="thumb"><div class="v v3"><div class="p"></div></div><div class="who">Anna</div></div><div class="thumb"><div class="v v4"><div class="p"></div></div><div class="who">You</div></div></div>
+    <div class="eyebrow">26 November</div>
+    <div class="pair"><div class="thumb"><div class="v v2"><div class="p"></div></div></div><div class="thumb"><div class="v v1"><div class="p"></div></div></div></div>
+  </div>
+  <div class="home"></div>
+</div></div>
+<p class="cap"><b>A conversation.</b> Weeks side by side: theirs and yours. Rewatch only; the doing happens on Today.</p></div>
+
+<!-- QUIET DAY -->
+<div class="shot"><div class="phone"><div class="screen">
+  <div class="island"></div>
+  <div class="sb"><span>9:41</span><i></i></div>
+  <div class="head"><div><div class="eyebrow">11 December</div><div class="title">Thursday</div></div><div class="me"></div></div>
+  <div style="text-align:center;padding:58px 30px 0">
+    <div class="waffle"><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+    <div class="name" style="font-size:19px;margin-top:20px">All caught up</div>
+    <div class="small" style="font-size:14px;line-height:1.45;margin-top:6px">Next waffles on Sunday<br>with Mia and Mum &amp; Dad.</div>
+  </div>
+  <div class="label" style="margin-top:40px">Last week <span>Rewatch</span></div>
+  <div class="thumbs">
+    <div class="thumb" style="width:62px;height:88px;border-radius:13px"><div class="v v3"><div class="p"></div></div></div>
+    <div class="thumb" style="width:62px;height:88px;border-radius:13px"><div class="v v2"><div class="p"></div></div></div>
+    <div class="thumb" style="width:62px;height:88px;border-radius:13px"><div class="v v4"><div class="p"></div></div></div>
+    <div class="thumb" style="width:62px;height:88px;border-radius:13px"><div class="v v1"><div class="p"></div></div></div>
+  </div>
+  <div class="tabbar">
+    <div class="tab on"><svg viewBox="0 0 24 24" class="svgi"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg>Today</div>
+    <div class="tab"><svg viewBox="0 0 24 24" class="svgi"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.3.2 3.9 1.8 4.5 4.5"/></svg>Friends</div>
+  </div>
+  <div class="home"></div>
+</div></div>
+<p class="cap"><b>A quiet day.</b> No guilt, no streaks. Just when the next one is.</p></div>
+
+<!-- ANDROID TODAY -->
+<div class="shot"><div class="phone and"><div class="screen">
+  <div class="punch"></div>
+  <div class="sb"><span>9:41</span><i></i></div>
+  <div class="head" style="padding:10px 18px 0"><div><div class="eyebrow">10 December</div><div class="title">Wednesday</div></div><div class="me"></div></div>
+  <div class="label" style="padding:12px 18px 8px">New</div>
+  <div class="car">
+    <div class="thumb new" style="width:150px"><div class="v v1"><div class="p"></div></div><div class="dot"></div><div class="who">Anna</div></div>
+    <div class="thumb new" style="width:84px"><div class="v v2"><div class="p"></div></div><div class="dot"></div><div class="who">Leo</div></div>
+    <div class="thumb" style="width:34px"><div class="v v3"></div></div>
+  </div>
+  <div class="label" style="padding:14px 18px 8px">Your turn</div>
+  <div class="grp">
+    <div class="item"><div class="av" style="background:#C97B63">A</div><div class="txt"><div class="name">Anna</div><div class="sub">5:41 pm there</div></div><div class="mbtn">Record</div></div>
+    <div class="item"><div class="stack"><div class="av" style="background:#6E8BB0">L</div><div class="av" style="background:#B08BB5">S</div></div><div class="txt"><div class="name">Climbing crew</div><div class="sub">2 of 5 in</div></div><div class="mbtn">Record</div></div>
+    <div class="item"><div class="av" style="background:#7C9A7E">M</div><div class="txt"><div class="name">Mia</div><div class="sub">Nobody yet today</div></div><div class="mbtn">Record</div></div>
+  </div>
+  <div class="mnav">
+    <div class="mtab on"><div class="pill"><svg viewBox="0 0 24 24" class="svgi"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg></div>Today</div>
+    <div class="mtab"><div class="pill"><svg viewBox="0 0 24 24" class="svgi"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.8-3.2 3.2-5 6-5s5.2 1.8 6 5"/><circle cx="17" cy="9" r="2.5"/><path d="M16.5 14c2.3.2 3.9 1.8 4.5 4.5"/></svg></div>Friends</div>
+  </div>
+  <div class="gest"></div>
+</div></div>
+<p class="cap"><b>Same screen, Android.</b> Material 3 Expressive: carousel, grouped list, tonal colours from the wallpaper, pill nav. Same layout, native parts.</p></div>
+
+</div>
+</body></html>

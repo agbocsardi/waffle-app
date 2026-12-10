@@ -27,6 +27,7 @@
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
 - [ ] CI running `scripts/test-*`
+- [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
 ## Log
 
@@ -96,3 +97,10 @@ video with plain|encrypted media union, reaction sketch, defs, permission set),
 lint-clean with `goat lex lint` (it caught blob perms in a permission set).
 `spec/lexicon.md` records decisions (temp namespace, E2EE from day one, waffle =
 video), the rules, Germ DM options for replies, and open questions Q1–Q8.
+
+### 2026-12-10
+
+First UI sketches in `design/sketches/` (Today, player with notes, record,
+Friends, conversation, quiet day, settings, profile; iOS and Android). The
+decisions are in `design/README.md`: no autoplay, throwaway notes, one recording
+for one conversation, time zone on profiles. Copy and logo are still to be done.
