@@ -1,18 +1,16 @@
 package app.waffle.android.ui.media
 
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -31,16 +29,23 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.compose.PlayerSurface
+import app.waffle.android.sample.Conversation
+import app.waffle.android.sample.SampleStore
+import app.waffle.android.ui.components.WafflePrimaryButton
+import app.waffle.android.ui.components.WaffleSecondaryButton
 import java.io.File
 import java.time.Duration
 
 // Review is the last look before a waffle leaves: it loops what the camera just
-// recorded, and the only two things on screen are Retake and Send
-// (design/ui-build.md).
+// recorded, says who it is for, and the only two things to do are Retake and
+// Send (design/ui-build.md, screen 12).
 @Composable
 fun ReviewScreen(
     file: File,
+    store: SampleStore,
+    conversation: Conversation,
     onRetake: () -> Unit,
+    onDiscard: () -> Unit,
     onSend: (Duration) -> Unit,
 ) {
     val context = LocalContext.current
@@ -85,7 +90,21 @@ fun ReviewScreen(
         // FIT, not zoom: this is my own recording, and a review that crops the
         // edges hides what I am about to send.
         PlayerSurface(player, Modifier.fillMaxSize())
-        // A floor for the buttons: white on white was unreadable on a bright clip.
+        // Shades at both ends: the recipient and the close X need a floor at the
+        // top, and white buttons need one at the bottom over a bright clip.
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 0.5f),
+                        1f to Color.Transparent,
+                    ),
+                )
+                .statusBarsPadding()
+                .padding(top = 8.dp, bottom = 40.dp),
+        )
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -97,26 +116,38 @@ fun ReviewScreen(
                     ),
                 ),
         )
+        CloseDisc(
+            onClick = onDiscard,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .statusBarsPadding()
+                .padding(start = 12.dp, top = 8.dp),
+        )
+        ConversationChip(
+            store = store,
+            conversation = conversation,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(start = 56.dp, end = 56.dp, top = 12.dp),
+        )
         Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(
+            WaffleSecondaryButton(
                 onClick = onRetake,
+                onDark = true,
                 modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
             ) {
                 Text("Retake")
             }
-            Button(
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color.Black,
-                ),
+            WafflePrimaryButton(
+                onDark = true,
                 onClick = {
                     // The real length, so the thumbnail's badge and the player's
                     // bar agree with the file.

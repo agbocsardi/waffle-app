@@ -10,7 +10,6 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -27,14 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -61,6 +55,9 @@ import app.waffle.android.BuildConfig
 import app.waffle.android.sample.Conversation
 import app.waffle.android.sample.SampleStore
 import app.waffle.android.ui.components.FlipCameraIcon
+import app.waffle.android.ui.components.WafflePrimaryButton
+import app.waffle.android.ui.components.WaffleSecondaryButton
+import app.waffle.android.ui.theme.Honey
 import app.waffle.android.ui.theme.Rec
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -93,9 +90,18 @@ fun RecordScreen(
     if (file != null) {
         ReviewScreen(
             file = file,
+            store = store,
+            conversation = conversation,
             onRetake = {
                 recorded.value = null
                 file.delete()
+            },
+            onDiscard = {
+                // Closing the review throws the take away, the same way leaving
+                // the camera does.
+                recorded.value = null
+                file.delete()
+                onClose()
             },
             onSend = { duration ->
                 // Handing the file to the store keeps it; the screen no longer
@@ -158,7 +164,8 @@ private fun CameraStage(
                 "the video can go without sound.",
             onClose = onClose,
         ) {
-            OutlinedButton(
+            WaffleSecondaryButton(
+                onDark = true,
                 onClick = {
                     context.startActivity(
                         Intent(
@@ -167,8 +174,6 @@ private fun CameraStage(
                         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 },
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
             ) {
                 Text("Open settings")
             }
@@ -243,20 +248,7 @@ private fun CameraStage(
                 .statusBarsPadding()
                 .padding(8.dp),
         ) {
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .size(34.dp)
-                    .background(Color.Black.copy(alpha = 0.25f), CircleShape),
-            ) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = "Close",
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            CloseDisc(onClick = onClose, modifier = Modifier.align(Alignment.CenterStart))
             ConversationChip(
                 store = store,
                 conversation = conversation,
@@ -319,7 +311,7 @@ private fun CameraStage(
 /// sure about who will get this, not to change it. One recording goes to one
 /// conversation (design/README.md).
 @Composable
-private fun ConversationChip(
+internal fun ConversationChip(
     store: SampleStore,
     conversation: Conversation,
     modifier: Modifier = Modifier,
@@ -334,6 +326,8 @@ private fun ConversationChip(
         label,
         color = Color.White,
         style = MaterialTheme.typography.labelLarge,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .background(Color.Black.copy(alpha = 0.4f))
@@ -341,21 +335,15 @@ private fun ConversationChip(
     )
 }
 
+// The elapsed time only: 2:00 is the target, so passing it changes the colour
+// and nothing else (design/ui-build.md, screen 12).
 @Composable
 private fun Timer(elapsed: Long) {
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(
-            clock(elapsed),
-            color = Color.White,
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        Text(
-            " / ${clock(MAX_RECORDING_MS)}",
-            color = Color.White.copy(alpha = 0.6f),
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
-        )
-    }
+    Text(
+        clock(elapsed),
+        color = if (elapsed >= TARGET_RECORDING_MS) Honey else Color.White,
+        style = MaterialTheme.typography.headlineSmall,
+    )
 }
 
 private fun clock(millis: Long): String {
@@ -399,11 +387,8 @@ private fun NoCameraMessage(
         // Debug builds only, and only here: without a lens the walk through
         // Record -> Review -> Send would stop at this screen on a simulator.
         if (BuildConfig.DEBUG) {
-            Button(
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color.Black,
-                ),
+            WafflePrimaryButton(
+                onDark = true,
                 onClick = {
                     scope.launch {
                         val file = newRecordingFile(context)
@@ -437,15 +422,13 @@ private fun StageMessage(
             .fillMaxSize()
             .background(Color.Black),
     ) {
-        IconButton(
+        CloseDisc(
             onClick = onClose,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
                 .padding(8.dp),
-        ) {
-            Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
-        }
+        )
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
