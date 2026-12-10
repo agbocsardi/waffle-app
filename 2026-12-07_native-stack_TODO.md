@@ -40,7 +40,7 @@
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
 - [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
-- [ ] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
+- [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
 - [ ] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
@@ -197,3 +197,5 @@ Checked PDS blob limits: Bluesky advertises 300 MB; Eurosky, Northsky
 per-blob limit matters. No hard length cut-off; 2:00 is a target. Written up in
 `spec/media.md`; lexicon `encryptedMedia` rewritten (lint-clean with goat).
 Encryption details and playback are a proposal for the media spike to prove.
+Wave 3a merged (lookup, `AddLocalWaffle`, `LoadSample`); review clean. The two
+SampleStore seeds had drifted in 8 places; the core seed follows the brief, then Swift.
