@@ -317,3 +317,13 @@ rather than a stop; the hard stop is the 100-minute segment budget. Verified on
 the API 36 emulator: a pulled take is `hevc`/`hvc1`, Main profile, AAC-LC. The
 emulator's software HEVC encoder drops takes at 30 fps, which is why the cap is
 24.
+
+### 2026-12-10 (wave 3b merged)
+
+Both apps now read the core client; `SampleStore` is gone everywhere. iOS took
+three review rounds: app-side 1:1 naming (fixed in the core instead, `33a16fa`:
+display name, handle fallback), swallowed failures (inline Today Retry, Review
+"Couldn't save", Friends caption), a re-seed/send race (one lock per whole core
+operation) and stale rows after an account switch (fixed by me, `7a0fb7f`).
+Nothing waived. Not verified on a phone: Send clearing Your turn after a real
+capture, and the Today Retry state. Next: wave 2b (network sync) and the media spike.
