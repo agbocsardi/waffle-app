@@ -18,7 +18,8 @@
 - [ ] Real-account sign-in on a physical phone (user)
 - [x] Draft lexicons under `app.waffle.temp.*` (`lexicons/`, `spec/lexicon.md`), lint-clean
 - [ ] Lexicon open questions Q1–Q8 (`spec/lexicon.md` §5): group keys, plaintext metadata, device keys, kind, sizes
-- [ ] Port `core/waffle` to the `temp` video shape (media union) and switch apps to the permission-set scope
+- [x] Port `core/waffle` to the `temp` video shape (media union)
+- [ ] Switch apps to the permission-set scope
 - [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
@@ -33,8 +34,10 @@
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
-- [ ] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
-- [ ] Core API wave 2: `WaffleClient` read path (Sync, Conversations, Today, OpenMedia plain)
+- [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
+- [ ] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
+- [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
+- [ ] Apps: replace `SampleStore` with the core client, seeded from a sample snapshot
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -143,3 +146,10 @@ including the photo picker, the time picker and the time zone sheet. Next: round
 Sketched the core API the UI needs (`spec/core-api.md`), with provisional
 answers to its open questions so work can start. Wave 1 delegated: day rules
 (A) and the temp video record port (B); DeepSeek implementers, GPT-6 Luna reviewers.
+
+Wave 1 merged. A (day rules, `core/waffle/days.go`): review clean. B (temp
+video record): review found blob size and poster mime unchecked, and
+`spec/conversations.md` on old NSIDs; fixed by me (`125f980`), none waived.
+Wave 2 split: the spaces API has no "list my spaces" call and the prototype
+tracked membership in its server DB, so network sync waits on discovery (2b);
+2a builds the cache and views behind a snapshot so the apps can switch first.
