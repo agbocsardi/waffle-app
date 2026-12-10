@@ -6,9 +6,24 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -47,6 +62,29 @@ internal fun clipUri(localPath: String): Uri {
 /// backend yet, a waffle is a file on this phone until the process dies.
 internal fun newRecordingFile(context: Context): File =
     File(File(context.filesDir, "recordings").apply { mkdirs() }, "waffle-${System.currentTimeMillis()}.mp4")
+
+/// The close X the black screens share: a 36dp disc, so it sits inside the safe
+/// area instead of hanging off the edge, on a dim plate that reads over any
+/// picture (design/ui-build.md, "Polish (round 1c)").
+@Composable
+internal fun CloseDisc(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.35f), CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Filled.Close,
+            contentDescription = "Close",
+            tint = Color.White,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
 
 /// Copy text out of a media screen. Android 13+ shows its own confirmation, so
 /// the app never adds a toast on top of it.
