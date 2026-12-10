@@ -148,7 +148,7 @@ func TestVideoRecordRejectsWrongVideoMime(t *testing.T) {
 }
 
 func TestVideoRecordEncryptedMedia(t *testing.T) {
-	media := `{"$type":"` + TypeEncryptedMedia + `","scheme":"app.waffle.temp.defs#schemeChunkedAesGcmV1",` +
+	media := `{"$type":"` + TypeEncryptedMedia + `","scheme":"app.waffle.temp.defs#schemeSegmentedAesGcmV1",` +
 		`"video":` + blobJSON(cidOf(t, "ciphertext"), "application/octet-stream", 2048) + `}`
 	raw := []byte(`{"$type":"` + CollectionVideo + `","createdAt":"2026-01-01T00:00:00Z","media":` + media + `}`)
 

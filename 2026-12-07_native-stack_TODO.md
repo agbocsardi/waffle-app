@@ -23,7 +23,9 @@
 - [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
-- [ ] Encrypted media spike: format + AVPlayer resource loader + Media3 DataSource seeking on real devices, `spec/encrypted-media.md`
+- [x] Media format decided: HEVC + AAC, HLS-style encrypted segments (`spec/media.md`, lexicon `encryptedMedia`)
+- [ ] Media spike (`spec/media.md` § "The spike must prove"): HEVC fMP4 segments from both encoders, decrypted local-playlist playback with ~1 s seek on real phones, blob upload + orphan window on Snowglobe
+- [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (iOS `CameraModel.maximumDuration` hard-stops at 120 s today)
 - [ ] Group key management, `spec/group-keys.md`
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
@@ -185,3 +187,12 @@ notes, After sheet, record, review, send. GPT-6 Luna reviewed each round; all
 findings were fixed, except Android's clamping of seeded demo times into the
 current round, waived because it only affects sample data. Real capture has run only on the Android emulator's
 virtual camera; iOS capture is unrun (no simulator camera).
+
+Media format decided with the user: HEVC + AAC (AV1 dropped), 720p or less.
+Checked PDS blob limits: Bluesky advertises 300 MB; Eurosky, Northsky
+(reference PDS) and Blacksky do not advertise one, so it may be as low as
+5 MB. Hence HLS-style storage: an encrypted init + ~6 s encrypted segment blobs
+(~2 MB each), listed in the record, so seeking fetches one blob and no
+per-blob limit matters. No hard length cut-off; 2:00 is a target. Written up in
+`spec/media.md`; lexicon `encryptedMedia` rewritten (lint-clean with goat).
+Encryption details and playback are a proposal for the media spike to prove.

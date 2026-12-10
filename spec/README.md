@@ -11,4 +11,4 @@ these. Change a spec before changing behaviour on any platform.
 | [lexicon.md](lexicon.md) | Draft `app.waffle.temp.*` schemas in `lexicons/`; design notes and open questions |
 | [core-api.md](core-api.md) | Draft; wave 1 in progress |
 | group-keys.md | To write: group key management |
-| encrypted-media.md | To write: chunked encrypted video format with seeking |
+| [media.md](media.md) | Decided: HEVC + AAC, HLS-style encrypted segments; encryption and playback details pending the media spike |

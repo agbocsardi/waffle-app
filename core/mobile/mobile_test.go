@@ -126,7 +126,7 @@ func TestParseVideoRecordDropsInvalidPoster(t *testing.T) {
 
 func TestParseVideoRecordEncryptedMedia(t *testing.T) {
 	raw := []byte(`{"$type":"app.waffle.temp.video","createdAt":"2026-01-01T00:00:00Z","media":` +
-		`{"$type":"app.waffle.temp.defs#encryptedMedia","scheme":"app.waffle.temp.defs#schemeChunkedAesGcmV1",` +
+		`{"$type":"app.waffle.temp.defs#encryptedMedia","scheme":"app.waffle.temp.defs#schemeSegmentedAesGcmV1",` +
 		`"video":` + blobJSON(cidOf(t, "ciphertext"), "application/octet-stream", 2048) + `}}`)
 	info, err := ParseVideoRecord(raw)
 	if err != nil {

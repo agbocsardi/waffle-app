@@ -19,6 +19,7 @@ re-reading the research.
 | Encryption | Yes, end-to-end, designed in from day one | Spaces give access control, not confidentiality: PDSes and authorised apps can read space data. Adding encryption later would force a `videoV2`. |
 | Media field | An open union of `plainMedia` and `encryptedMedia` | Lets us ship plain first (or keep it for tests) and add or replace encryption schemes without breaking the record. |
 | Reactions/replies | Sketch only (`reaction`), replies undecided | See §4. |
+| Media format (2026-12-10) | HEVC + AAC, stored like HLS: an encrypted init blob plus ~6 s encrypted segment blobs, listed in the record | Seeking fetches one small blob, no per-blob PDS limit matters, no hard length cut-off. See [media.md](media.md). |
 
 ## 2. Rules we follow (from the atproto docs)
 
@@ -78,16 +79,20 @@ These are the constraints that make lexicon mistakes expensive. Sources at the e
 
 ### `app.waffle.temp.defs`
 
-- `plainMedia`: `video` blob (`video/mp4`, H.264 ≤ 720p, ≤ 30 fps) plus optional
-  `poster` (`image/jpeg`/`image/webp`).
-- `encryptedMedia`: **placeholder shape.** `scheme` (a `knownValues` string,
-  pointing at a token), `video`/`poster` ciphertext blobs
-  (`application/octet-stream`), `keyRef`, `wrappedKey`, `chunkSize`. The real
-  fields come out of `spec/encrypted-media.md`. Changing them is free while we
-  are in `.temp.`.
-- `schemeChunkedAesGcmV1` token: names the placeholder scheme (fixed-size
-  chunks, AES-256-GCM, per-video content key wrapped under a group key), chosen
-  so a player can seek by fetching byte ranges.
+- `plainMedia`: `video` blob (`video/mp4`, HEVC ≤ 720p, ≤ 30 fps) plus optional
+  `poster` (`image/jpeg`/`image/webp`). Development and tests only; the apps
+  publish `encryptedMedia`.
+- `encryptedMedia`: the video stored like an HLS stream ([media.md](media.md)).
+  `scheme`, `init` (encrypted fMP4 init blob, ≤ 200 kB), `segments` (1–1000
+  `#encryptedSegment`, in play order), optional `poster` (≤ 1.1 MB). All blobs
+  `application/octet-stream`. `keyRef`/`wrappedKey` are still placeholders until
+  `spec/group-keys.md` (Q1).
+- `encryptedSegment`: `blob` (≤ 5 MB) and `durationMs` (1 ms–60 s), both
+  required. Start times are summed by the core, never stored.
+- `schemeSegmentedAesGcmV1` token: each blob sealed separately with AES-256-GCM
+  under a fresh per-video content key, bound to its position. Replaces the
+  earlier single-blob `schemeChunkedAesGcmV1` placeholder, which needed byte-range
+  reads to seek.
 
 ### `app.waffle.temp.reaction` (record, sketch)
 
@@ -153,7 +158,9 @@ encryption anyway (Q1), since then the group state exists already.
 - **Q2. What metadata stays plaintext?** Today `createdAt`, `durationMs`,
   `aspectRatio`, `alt` and reaction emoji are visible to the PDS and authorised
   apps. Options: move cosmetic metadata (and `alt`) inside an encrypted envelope
-  blob, keeping only `createdAt` in clear for ordering.
+  blob, keeping only `createdAt` in clear for ordering. Segment count and
+  durations are also in clear, and reveal the length about as well as
+  `durationMs` does.
 - **Q3. Encrypt reactions?** Same trade-off as Q2, at much higher volume.
 - **Q4. Device keys.** Encryption needs per-device keys published somewhere
   (a declaration record?), which means another collection, probably a public
@@ -166,16 +173,19 @@ encryption anyway (Q1), since then the group state exists already.
   (`com.atproto.personalspace.policy`) record per conversation, or local only.
 - **Q7. Deleting a waffle** is deleting the record; with encryption, also make
   sure the ciphertext blob is unreferenced. Nothing to model.
-- **Q8. Size limits.** `plainMedia.video` is capped at 100 MB, encrypted at
-  110 MB (chunk overhead). These are size constraints: they cannot change after
-  publishing, so settle them from real encoder output before going stable.
+- **Q8. Size limits.** Mostly settled by segmenting: a segment is ≤ 5 MB
+  (about 2 MB at the 2.5 Mbps cap), below every PDS per-blob limit seen (5 MB
+  to 300 MB), and a video is ≤ 1000 segments. `plainMedia.video` stays at
+  100 MB for development. Size constraints cannot change after publishing, so
+  confirm them from real encoder output in the media spike.
 
 ## 6. Path to stable
 
 1. Buy the domain; decide the final authority (e.g. `app.<domain>` or
    `<tld>.<name>`). Every `app.waffle.temp` NSID gets renamed once.
-2. Settle Q1, Q2, Q4, Q5 and Q8; write `spec/encrypted-media.md` and
-   `spec/group-keys.md`; replace the `encryptedMedia` placeholder.
+2. Settle Q1, Q2, Q4, Q5 and Q8; prove [media.md](media.md) in the media
+   spike; write `spec/group-keys.md` and replace the `keyRef`/`wrappedKey`
+   placeholders.
 3. Port the core (`core/waffle`) and both apps to the final shapes; switch the
    apps' OAuth scope to the permission set plus blob scope.
 4. Run `goat lex lint`, then `goat lex breaking` against the published versions

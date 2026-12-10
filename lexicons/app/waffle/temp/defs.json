@@ -5,74 +5,129 @@
   "defs": {
     "plainMedia": {
       "type": "object",
-      "description": "Unencrypted media, readable by anyone with access to the space.",
-      "required": ["video"],
+      "description": "Unencrypted media, readable by anyone with access to the space. For development and tests only; apps publish encryptedMedia.",
+      "required": [
+        "video"
+      ],
       "properties": {
         "video": {
           "type": "blob",
-          "description": "The video file: H.264 at most 720p, at most 30 fps, AAC audio.",
-          "accept": ["video/mp4"],
+          "description": "The video file: HEVC at most 720p, at most 30 fps, AAC audio.",
+          "accept": [
+            "video/mp4"
+          ],
           "maxSize": 100000000
         },
         "poster": {
           "type": "blob",
           "description": "Still frame shown before playback.",
-          "accept": ["image/jpeg", "image/webp"],
+          "accept": [
+            "image/jpeg",
+            "image/webp"
+          ],
           "maxSize": 1000000
         }
       }
     },
     "encryptedMedia": {
       "type": "object",
-      "description": "End-to-end encrypted media. The blobs are ciphertext; the format and key handling are specified in spec/encrypted-media.md. Shape is a placeholder until that spec exists.",
-      "required": ["scheme", "video"],
+      "description": "End-to-end encrypted media, stored like an HLS stream: an init blob and an ordered list of short segments, each its own encrypted blob, so players can seek by fetching one segment. Format in spec/media.md.",
+      "required": [
+        "scheme",
+        "init",
+        "segments"
+      ],
       "properties": {
         "scheme": {
           "type": "string",
           "description": "Encryption scheme and version, which decides how the remaining fields are interpreted.",
-          "knownValues": ["app.waffle.temp.defs#schemeChunkedAesGcmV1"],
+          "knownValues": [
+            "app.waffle.temp.defs#schemeSegmentedAesGcmV1"
+          ],
           "maxLength": 256
         },
-        "video": {
+        "init": {
           "type": "blob",
-          "description": "Encrypted video ciphertext.",
-          "accept": ["application/octet-stream"],
-          "maxSize": 110000000
+          "description": "Encrypted fragmented-MP4 init (codec setup), needed before any segment plays.",
+          "accept": [
+            "application/octet-stream"
+          ],
+          "maxSize": 200000
+        },
+        "segments": {
+          "type": "array",
+          "description": "Encrypted fragmented-MP4 segments in play order, about 6 seconds each. A segment's start time is the sum of the durations before it.",
+          "items": {
+            "type": "ref",
+            "ref": "#encryptedSegment"
+          },
+          "minLength": 1,
+          "maxLength": 1000
         },
         "poster": {
           "type": "blob",
-          "description": "Encrypted poster ciphertext.",
-          "accept": ["application/octet-stream"],
+          "description": "Encrypted still frame shown before playback.",
+          "accept": [
+            "application/octet-stream"
+          ],
           "maxSize": 1100000
         },
         "keyRef": {
           "type": "string",
-          "description": "Opaque reference to the group key (epoch) the content key is wrapped under. Meaning depends on scheme.",
+          "description": "Placeholder: opaque reference to the group key (epoch) the content key is wrapped under. Meaning depends on scheme; defined by spec/group-keys.md.",
           "maxLength": 512
         },
         "wrappedKey": {
           "type": "bytes",
-          "description": "Per-video content key, wrapped under the group key named by keyRef.",
+          "description": "Placeholder: per-video content key, wrapped under the group key named by keyRef.",
           "maxLength": 512
-        },
-        "chunkSize": {
-          "type": "integer",
-          "description": "Plaintext bytes per encrypted chunk, so players can seek by fetching byte ranges.",
-          "minimum": 1
         }
       }
     },
-    "schemeChunkedAesGcmV1": {
+    "encryptedSegment": {
+      "type": "object",
+      "description": "One encrypted segment of a video.",
+      "required": [
+        "blob",
+        "durationMs"
+      ],
+      "properties": {
+        "blob": {
+          "type": "blob",
+          "description": "The sealed segment.",
+          "accept": [
+            "application/octet-stream"
+          ],
+          "maxSize": 5000000
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Playback length of the segment in milliseconds.",
+          "minimum": 1,
+          "maximum": 60000
+        }
+      }
+    },
+    "schemeSegmentedAesGcmV1": {
       "type": "token",
-      "description": "Placeholder scheme: video split into fixed-size chunks, each sealed with AES-256-GCM under a per-video content key. To be defined in spec/encrypted-media.md."
+      "description": "Each blob (init, segments, poster) sealed separately with AES-256-GCM under a fresh per-video content key, bound to its position. Defined in spec/media.md."
     },
     "aspectRatio": {
       "type": "object",
       "description": "Width and height of the video, for laying out the player before it loads. Same shape as app.bsky.embed.defs#aspectRatio.",
-      "required": ["width", "height"],
+      "required": [
+        "width",
+        "height"
+      ],
       "properties": {
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 }
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
       }
     }
   }

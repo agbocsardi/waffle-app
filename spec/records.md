@@ -29,9 +29,9 @@ video is playable:
 
 - `#plainMedia` — unencrypted media. `video` is a blob with mime `video/mp4` and
   an optional `poster` blob (`image/jpeg` or `image/webp`). Kind `plain`.
-- `#encryptedMedia` — end-to-end encrypted media. Recognised by its `$type` and
-  not decoded further until `spec/encrypted-media.md` fixes its shape. Kind
-  `encrypted`, carrying no blob references.
+- `#encryptedMedia` — end-to-end encrypted media, an init blob plus segment
+  blobs ([media.md](media.md)). Recognised by its `$type`; the core does not
+  decode its fields yet. Kind `encrypted`, carrying no blob references.
 - any other or missing `$type` — kind `unknown`, carrying no blob references.
   New schemes can appear without breaking readers.
 

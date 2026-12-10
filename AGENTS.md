@@ -33,7 +33,8 @@
 - No `alert()`-style interruptions for normal feedback; use inline status.
 - Never trap users in a conversation; clear home and back navigation.
 - Never ask users to copy internal IDs; invite by handle, share links natively.
-- Preserve video aspect ratio. Published video stays H.264 ≤ 720p, ≤ 30 fps.
+- Preserve video aspect ratio. Published video is HEVC + AAC, ≤ 720p, ≤ 30 fps,
+  stored as encrypted HLS-style segments (`spec/media.md`). No hard length cut-off.
 
 ## Tooling
 

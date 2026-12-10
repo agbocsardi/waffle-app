@@ -1,0 +1,116 @@
+# Waffle media
+
+How a waffle is recorded, stored and played. Decided 2026-12-10. The parts
+marked **(spike)** are a proposal the encrypted-media spike must prove on real
+phones before they are final.
+
+## Goals
+
+- As good a picture as possible in as small a file as possible.
+- Playback starts within a second or two and can jump anywhere, back or forth,
+  soon after it starts.
+- No hard cut-off on length, and no worrying about any PDS's blob size limit.
+
+## Recording
+
+| | |
+| --- | --- |
+| Video | HEVC (H.265), Main profile, `hvc1` tag |
+| Size | 720p or less: long side ≤ 1280, short side ≤ 720; aspect ratio kept |
+| Frame rate | ≤ 30 fps |
+| Quality | the platform's hardware encoder aims for constant quality, capped at 2.5 Mbps |
+| Audio | AAC-LC, 64 kbps |
+| Length | aim for 2 minutes; no cut-off at 2:00 (see below) |
+
+**Length.** The recorder shows 2:00 as a target: after it the timer changes
+colour and recording continues. The only hard limit is the lexicon's segment
+count (1000 segments of about 6 s, roughly 100 minutes), which no normal waffle
+reaches; the recorder stops there.
+
+## Segments, like HLS
+
+A waffle is not one file. It is stored the way HLS streams are: a small **init**
+file (codec setup) and a list of **segments** of about 6 seconds each, every one
+its own blob on the author's PDS.
+
+- Fragmented MP4 (CMAF): the init is `ftyp`+`moov`; each segment is
+  `moof`+`mdat` and starts on a keyframe.
+- A keyframe every 2 seconds; segments are cut at the first keyframe after
+  6 seconds. The last segment is shorter.
+- At the bitrate cap a segment is about 2 MB, so every blob stays far below any
+  PDS's per-blob limit (the lowest seen is 5 MB). Length is bounded by the
+  account's storage, not by a blob limit.
+
+**Why.** Seeking needs no special server support: to jump to 1:30 the player
+looks up the segment covering 1:30 in the record, fetches that one blob,
+decrypts it and plays. Uploads retry segment by segment. Uploading while still
+recording is possible later.
+
+## The record is the playlist
+
+`app.waffle.temp.video` with `media` = `app.waffle.temp.defs#encryptedMedia`:
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `scheme` | yes | `app.waffle.temp.defs#schemeSegmentedAesGcmV1` |
+| `init` | yes | encrypted init blob |
+| `segments` | yes | ordered list of `{ blob, durationMs }`, 1 to 1000 entries |
+| `poster` | no | encrypted still frame (JPEG) |
+| `keyRef`, `wrappedKey` | for now | how readers get the content key; placeholder until `spec/group-keys.md` |
+
+A segment's start time is the sum of the durations before it; it is computed by
+the core, never stored, so the record cannot disagree with itself. Blob
+references are content hashes (CIDs), so no segment can be swapped.
+
+All blobs are `application/octet-stream`: init ≤ 200 kB, segment ≤ 5 MB, poster
+≤ 1.1 MB. Segment durations are 1 ms to 60 s.
+
+`plainMedia` (one unencrypted `video/mp4`) stays for development and tests only.
+The apps never publish it.
+
+## Encryption (spike)
+
+- Each waffle gets a fresh random 256-bit content key.
+- Every blob (init, each segment, poster) is sealed separately with AES-256-GCM
+  under that key. The ciphertext is the sealed bytes plus the 16-byte tag, so
+  encryption adds 16 bytes per blob and compresses nothing; video is compressed
+  before it is encrypted.
+- Nonce (12 bytes): byte 0 is the blob kind (1 init, 2 segment, 3 poster), bytes
+  4 to 11 the segment index big-endian, the rest zero. Unique because the key is
+  never reused.
+- Associated data binds each blob to its place: scheme name, blob kind, segment
+  index and the total segment count. Reordered, dropped or truncated segments
+  fail to decrypt.
+- The content key reaches readers through the group key (`keyRef`,
+  `wrappedKey`), which `spec/group-keys.md` will define.
+
+## Upload
+
+1. Record into segments.
+2. Encrypt each blob.
+3. Upload the init, segments and poster with `uploadBlob`, each retried on its
+   own, in the background.
+4. Write the record once every blob is uploaded.
+
+A PDS deletes blobs no record references after some time, so step 4 must
+follow soon after the last upload (spike: measure that window).
+
+## Playback
+
+- The core reads the record, computes segment start times, fetches and decrypts
+  blobs, and hands the app plain fMP4 bytes.
+- The app builds a local HLS media playlist (`EXT-X-MAP` for the init, one
+  `EXTINF` per segment) and plays it with the system player: AVPlayer through a
+  custom resource loader on iOS, Media3 with a custom data source on Android.
+- New waffles are fetched in the background when they arrive, so most play from
+  local storage. Opening one before then streams segment by segment.
+
+## The spike must prove
+
+1. Both hardware encoders write HEVC fMP4 segments as above (AVAssetWriter
+   segment output; Media3 Transformer or muxer).
+2. Both players play the decrypted segments from a local playlist and seek to
+   any point within about a second.
+3. Upload of ~20 blobs then the record works on Snowglobe spaces, and how long
+   an unreferenced blob survives.
+4. Space blob reads have no limits on blob count per record.

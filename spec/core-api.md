@@ -39,7 +39,9 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 // Player
 (c) Unseen(conversationID string, nowMs int64, tz string) (*WaffleList, error)
 (c) MarkSeen(ids *StringList) error
-(c) OpenMedia(waffleID string) (*MediaSource, error) // Size, ContentType, ReadAt
+(c) MediaInfo(waffleID string) (*MediaInfo, error)        // segment count, start times, durations (media.md)
+(c) MediaInit(waffleID string) ([]byte, error)            // decrypted fMP4 init
+(c) MediaSegment(waffleID string, index int) ([]byte, error) // decrypted fMP4 segment
 (c) Poster(waffleID string) ([]byte, error)
 
 // Send (the app runs the background transfer)
@@ -140,9 +142,9 @@ to flat gomobile structs and add nothing.
 ## Build order
 
 1. Day rules (pure, `core/waffle`) and the `app.waffle.temp.video` record port.
-2. Read path on plain media: `Sync`, `Conversations`, `Today`, `OpenMedia`.
+2. Read path on plain media: `Sync`, `Conversations`, `Today`, media reads.
 3. Send. 4. Profile. 5. Conversation management. 6. Encryption behind
-   `OpenMedia` / `PrepareSend`.
+   the media reads / `PrepareSend`.
 
 ## Provisional answers (to decide later)
 
