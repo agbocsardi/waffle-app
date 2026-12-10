@@ -24,6 +24,7 @@
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
 - [x] Media format decided: HEVC + AAC, HLS-style encrypted segments (`spec/media.md`, lexicon `encryptedMedia`)
+- [ ] Media spike, no-phone parts: (1) core segment crypto + `encryptedMedia` decode; (2) Snowglobe upload of ~20 blobs + record, orphan-blob window; (3) simulator/emulator playback of encrypted HEVC segments with seeking
 - [ ] Media spike (`spec/media.md` § "The spike must prove"): HEVC fMP4 segments from both encoders, decrypted local-playlist playback with ~1 s seek on real phones, blob upload + orphan window on Snowglobe
 - [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (Android done: CameraX HEVC, 2.5 Mbps cap, 24 fps cap, 100-minute hard stop; iOS `CameraModel.maximumDuration` still hard-stops at 120 s)
 - [ ] Group key management, `spec/group-keys.md`
