@@ -15,15 +15,19 @@ struct ReviewView: View {
     var onSend: () -> Void
     var onClose: () -> Void
 
-    @State private var player = AVQueuePlayer()
+    /// Made once, in `task`: a `@State` default would build a new player on
+    /// every redraw of the screen that shows this one, only to throw it away.
+    @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            PlayerSurface(player: player, fills: true)
-                .ignoresSafeArea()
+            if let player {
+                PlayerSurface(player: player, fills: true)
+                    .ignoresSafeArea()
+            }
 
             VideoShade()
 
@@ -81,12 +85,14 @@ struct ReviewView: View {
         }
         .task(id: url) {
             MediaAudio.prepareForPlayback()
+            let player = self.player ?? AVQueuePlayer()
             player.removeAllItems()
             looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            self.player = player
             player.play()
         }
         .onDisappear {
-            player.pause()
+            player?.pause()
         }
     }
 }

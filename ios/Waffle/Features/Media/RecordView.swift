@@ -84,7 +84,7 @@ struct RecordView: View {
                             .multilineTextAlignment(.center)
                             .padding(.bottom, 12)
                     }
-                    timer(model)
+                    RecordTimer(model: model)
                         .padding(.bottom, 24)
                     controls(model)
                 }
@@ -98,22 +98,13 @@ struct RecordView: View {
         RecipientChip(text: chipText)
     }
 
-    /// Elapsed only, "m:ss": 2:00 is a target, not a limit, so the line turns
-    /// honey there and keeps counting (`spec/media.md`, "Recording").
-    private func timer(_ model: CameraModel) -> some View {
-        Text(Formats.duration(model.elapsed))
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(model.elapsed >= CameraModel.targetDuration ? Theme.honey : .white)
-            .monospacedDigit()
-    }
-
     private func controls(_ model: CameraModel) -> some View {
         ZStack {
             Button {
                 if model.isRecording {
                     model.stopRecording()
                 } else {
-                    model.startRecording()
+                    Task { await model.startRecording() }
                 }
             } label: {
                 ZStack {
@@ -262,5 +253,19 @@ struct RecordView: View {
         case .deniedMicrophone:
             return "Waffle needs the microphone. Turn it on in Settings."
         }
+    }
+}
+
+/// Elapsed only, "m:ss": 2:00 is a target, not a limit, so the line turns honey
+/// there and keeps counting (`spec/media.md`, "Recording"). Its own view, so the
+/// 10 Hz count redraws only this line, not the camera screen around it.
+private struct RecordTimer: View {
+    let model: CameraModel
+
+    var body: some View {
+        Text(Formats.duration(model.elapsed))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(model.elapsed >= CameraModel.targetDuration ? Theme.honey : .white)
+            .monospacedDigit()
     }
 }

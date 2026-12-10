@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import Synchronization
 import SwiftUI
 
 /// What the camera can do right now.
@@ -28,13 +29,20 @@ final class CameraModel {
     private(set) var status: CameraStatus = .preparing
     private(set) var position: AVCaptureDevice.Position = .front
     private(set) var isRecording = false
+    /// The shutter was pressed and the camera has not answered yet.
+    private var isStartingRecording = false
+    /// When the file output reported the first frame written; nil until then.
+    private var recordingStarted: ContinuousClock.Instant?
     private(set) var elapsed: TimeInterval = 0
     /// The finished clip, from the shutter or the DEBUG demo stand-in.
     private(set) var recordedURL: URL?
     /// Something went wrong and is worth saying on screen.
     private(set) var problem: String?
 
-    private let engine = CameraEngine()
+    /// One session for the whole app: it stays configured between recordings
+    /// (and is configured ahead of the first, see `CameraEngine.prewarm`), so
+    /// opening Record only has to start it running.
+    private let engine = CameraEngine.shared
     private var ticker: Task<Void, Never>?
     private var isDiscarded = false
 
@@ -65,24 +73,39 @@ final class CameraModel {
         status = .ready
     }
 
-    func startRecording() {
-        guard status == .ready, !isRecording, recordedURL == nil else { return }
+    /// Starts the take. The camera queue may still be starting the session, so
+    /// this waits for it off the main thread instead of blocking the UI.
+    func startRecording() async {
+        guard status == .ready, !isRecording, !isStartingRecording, recordedURL == nil else { return }
+        isStartingRecording = true
+        defer { isStartingRecording = false }
         let url = Recordings.newMovieURL()
-        engine.onFinish = { [weak self] finished in
-            self?.finished(finished)
-        }
-        guard engine.startRecording(to: url) else {
+        let started = await engine.startRecording(
+            to: url,
+            onStart: { [weak self] in
+                self?.recordingStarted = .now
+            },
+            onFinish: { [weak self] finished in
+                self?.finished(finished)
+            }
+        )
+        guard started else {
             problem = "The camera is not ready to record."
             return
         }
         problem = nil
         isRecording = true
         elapsed = 0
+        recordingStarted = nil
+        // The timer is cosmetic: it counts from the first written frame on the
+        // main thread rather than asking the camera queue ten times a second.
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let self, self.isRecording else { return }
-                self.elapsed = min(Self.maximumDuration, self.engine.recordedSeconds)
+                guard let start = self.recordingStarted else { continue }
+                let seconds = (ContinuousClock.now - start) / .seconds(1)
+                self.elapsed = min(Self.maximumDuration, seconds)
             }
         }
     }
@@ -155,14 +178,36 @@ final class CameraModel {
 /// here is touched from the main actor: the model hands work in and gets the
 /// finished clip back through `onFinish`.
 final class CameraEngine: NSObject, @unchecked Sendable {
+    static let shared = CameraEngine()
+
     let session = AVCaptureSession()
 
-    /// Called on the main actor with the clip, or nil when it did not save.
-    var onFinish: (@MainActor (URL?) -> Void)?
+    private struct Handlers {
+        var onStart: @MainActor () -> Void
+        /// Called with the clip, or nil when it did not save.
+        var onFinish: @MainActor (URL?) -> Void
+    }
+
+    /// Per take, by file, so a take finishing late after Record was closed and
+    /// opened again can never reach the new screen.
+    private let handlers = Mutex<[URL: Handlers]>([:])
 
     private let queue = DispatchQueue(label: "app.waffle.camera.session")
     private let output = AVCaptureMovieFileOutput()
     private var hasAudioInput = false
+    /// The camera the session is set up with; nil until a configuration worked.
+    private var configuredPosition: AVCaptureDevice.Position?
+
+    /// Configures the session ahead of the first Record, without running it
+    /// (so no camera light), when both permissions are already granted. Asking
+    /// for permission stays Record's job.
+    func prewarm() {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        queue.async {
+            _ = self.configure(position: .front)
+        }
+    }
 
     func start(position: AVCaptureDevice.Position) async -> CameraStatus {
         await withCheckedContinuation { continuation in
@@ -187,13 +232,21 @@ final class CameraEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    func startRecording(to url: URL) -> Bool {
-        queue.sync {
-            guard !output.isRecording, output.connection(with: .video) != nil else {
-                return false
+    func startRecording(
+        to url: URL,
+        onStart: @escaping @MainActor () -> Void,
+        onFinish: @escaping @MainActor (URL?) -> Void
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                guard !self.output.isRecording, self.output.connection(with: .video) != nil else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                self.handlers.withLock { $0[url] = Handlers(onStart: onStart, onFinish: onFinish) }
+                self.output.startRecording(to: url, recordingDelegate: self)
+                continuation.resume(returning: true)
             }
-            output.startRecording(to: url, recordingDelegate: self)
-            return true
         }
     }
 
@@ -205,17 +258,15 @@ final class CameraEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    /// How much of the clip the shutter has taken, for the timer.
-    var recordedSeconds: TimeInterval {
-        queue.sync {
-            let seconds = CMTimeGetSeconds(output.recordedDuration)
-            return seconds.isFinite ? seconds : 0
-        }
-    }
-
     // MARK: - Configuration
 
     private func configure(position: AVCaptureDevice.Position) -> CameraStatus {
+        // Already set up for this camera (prewarmed, or the last Record): the
+        // session only needs to run.
+        if configuredPosition == position {
+            return .ready
+        }
+        configuredPosition = nil
         guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
             ?? AVCaptureDevice.default(for: .video) else {
             return .noCamera
@@ -271,6 +322,7 @@ final class CameraEngine: NSObject, @unchecked Sendable {
             // A device that will not take a frame-rate lock still records at its own rate.
         }
 
+        configuredPosition = position
         return .ready
     }
 
@@ -319,6 +371,17 @@ final class CameraEngine: NSObject, @unchecked Sendable {
 extension CameraEngine: AVCaptureFileOutputRecordingDelegate {
     func fileOutput(
         _ output: AVCaptureFileOutput,
+        didStartRecordingTo fileURL: URL,
+        from connections: [AVCaptureConnection]
+    ) {
+        guard let onStart = handlers.withLock({ $0[fileURL]?.onStart }) else { return }
+        Task { @MainActor in
+            onStart()
+        }
+    }
+
+    func fileOutput(
+        _ output: AVCaptureFileOutput,
         didFinishRecordingTo outputFileURL: URL,
         from connections: [AVCaptureConnection],
         error: (any Error)?
@@ -335,8 +398,11 @@ extension CameraEngine: AVCaptureFileOutputRecordingDelegate {
             }
         }
         let url: URL? = saved ? outputFileURL : nil
+        guard let onFinish = handlers.withLock({ $0.removeValue(forKey: outputFileURL)?.onFinish }) else {
+            return
+        }
         Task { @MainActor in
-            self.onFinish?(url)
+            onFinish(url)
         }
     }
 }
@@ -357,6 +423,7 @@ struct CameraPreview: UIViewRepresentable {
             view.previewLayer.session = session
         }
         if let connection = view.previewLayer.connection,
+           connection.videoRotationAngle != 90,
            connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
