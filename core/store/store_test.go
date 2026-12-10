@@ -379,7 +379,7 @@ func TestAddVideoPersistsAndKeepsSeenState(t *testing.T) {
 
 func TestAddVideoRejectsUnusableVideos(t *testing.T) {
 	cases := map[string]Video{
-		"no id":               {ConversationID: "c1", AuthorDID: "did:plc:me"},
+		"no id":                {ConversationID: "c1", AuthorDID: "did:plc:me"},
 		"unknown conversation": {ID: "v2", ConversationID: "missing", AuthorDID: "did:plc:me"},
 		"duplicate id":         {ID: "v1", ConversationID: "c1", AuthorDID: "did:plc:me"},
 	}
