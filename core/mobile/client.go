@@ -1,9 +1,11 @@
 package mobile
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/agbocsardi/waffle-app/core/store"
@@ -202,6 +204,75 @@ func (c *WaffleClient) MarkSeen(ids *StringList) error {
 	return c.store.MarkSeen(ids.items)
 }
 
+// Waffle returns one waffle by ID, or nil when the cache does not know it.
+func (c *WaffleClient) Waffle(id string) *Waffle {
+	view := c.snapshotView()
+	video, ok := view.videos[id]
+	if !ok {
+		return nil
+	}
+	return view.waffle(video)
+}
+
+// Waffles returns the waffles of ids in the order given, skipping IDs the cache
+// does not know. It is how the player turns its playlist into waffles.
+func (c *WaffleClient) Waffles(ids *StringList) *WaffleList {
+	view := c.snapshotView()
+	out := NewWaffleList()
+	for i := 0; i < ids.Len(); i++ {
+		if video, ok := view.videos[ids.Get(i)]; ok {
+			out.add(view.waffle(video))
+		}
+	}
+	return out
+}
+
+// AddLocalWaffle adds a waffle the viewer just recorded on this device, stored
+// at localPath in the app's files, and returns it. Its author is the viewer, its
+// media kind is "local" and its ID is fresh, so it is the viewer's own waffle
+// everywhere the views read one: it leaves Your turn straight away.
+//
+// Temporary until PrepareSend: the recording has no record and no blob, so the
+// cache entry and the file are the only copies. A duration or aspect ratio
+// outside the ranges the record rules keep is stored as zero, since both are
+// cosmetic.
+func (c *WaffleClient) AddLocalWaffle(conversationID, localPath string, createdAtMs, durationMs, aspectWidth, aspectHeight int64) (*Waffle, error) {
+	view := c.snapshotView()
+	if _, ok := view.convs[conversationID]; !ok {
+		return nil, fmt.Errorf("mobile: unknown conversation %q", conversationID)
+	}
+	if _, ok := view.members[conversationID][view.snap.ViewerDID]; !ok {
+		return nil, fmt.Errorf("mobile: the viewer is not a member of %q", conversationID)
+	}
+	if strings.TrimSpace(localPath) == "" {
+		return nil, fmt.Errorf("mobile: AddLocalWaffle needs the file's path")
+	}
+	if createdAtMs <= 0 {
+		return nil, fmt.Errorf("mobile: AddLocalWaffle needs a created time, got %d", createdAtMs)
+	}
+
+	width, height := waffle.CleanAspect(aspectWidth, aspectHeight)
+	video := store.Video{
+		ID:             "local:" + rand.Text(),
+		ConversationID: conversationID,
+		AuthorDID:      view.snap.ViewerDID,
+		CreatedAt:      time.UnixMilli(createdAtMs).UTC(),
+		DurationMs:     waffle.CleanDurationMs(durationMs),
+		AspectWidth:    width,
+		AspectHeight:   height,
+		MediaKind:      store.MediaKindLocal,
+		LocalPath:      localPath,
+	}
+	if err := c.store.AddVideo(video); err != nil {
+		return nil, err
+	}
+	// The viewer's own recording is never a new waffle to watch.
+	if err := c.store.MarkSeen([]string{video.ID}); err != nil {
+		return nil, err
+	}
+	return view.waffle(video), nil
+}
+
 // Person returns a person by DID, or nil when the snapshot does not know them.
 func (c *WaffleClient) Person(did string) *Person {
 	view := c.snapshotView()
@@ -221,8 +292,9 @@ type Waffle struct {
 	DurationMs     int64
 	AspectWidth    int64
 	AspectHeight   int64
-	// MediaKind is "plain", "encrypted" or "unknown". Only plain media has blob
-	// references and can be played.
+	// MediaKind is "plain", "encrypted", "unknown" or "local". Only plain
+	// media has blob references and can be played; local media is a recording
+	// that lives on this device only (see AddLocalWaffle).
 	MediaKind string
 	VideoCID  string
 	PosterCID string
