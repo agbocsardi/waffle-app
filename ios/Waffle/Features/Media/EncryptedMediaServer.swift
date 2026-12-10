@@ -236,7 +236,7 @@ final class EncryptedMediaServer: @unchecked Sendable {
         guard let start = Int(bounds[0]), start < count else { return nil }
         guard !bounds[1].isEmpty else { return start..<count }
         guard let last = Int(bounds[1]), last >= start else { return nil }
-        return start..<min(last + 1, count)
+        return start..<(min(last, count - 1) + 1)
     }
 }
 
