@@ -4,7 +4,7 @@ import SwiftUI
 struct FriendsView: View {
     /// Handed down so a Send from a conversation can land on Today.
     @Binding var tab: AppTab
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @State private var showInvite = false
 
     var body: some View {
@@ -51,7 +51,7 @@ struct FriendsView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
-            if let latest = store.latestWaffle(in: conversation) {
+            if let latest = conversation.latest {
                 VideoThumbnail(url: latest.fileURL)
                     .frame(width: 34, height: 46)
                     .clipShape(.rect(cornerRadius: 9))

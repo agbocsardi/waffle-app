@@ -92,7 +92,7 @@ private struct MosaicLogo: View {
         case .pale:
             Rectangle().fill(Theme.honeySoft)
         case .clip(let name):
-            VideoThumbnail(url: SampleStore.demoClipURL(name))
+            VideoThumbnail(url: MediaClip.demoClip(named: name))
         }
     }
 }

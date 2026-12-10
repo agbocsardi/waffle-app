@@ -1,0 +1,472 @@
+import AVFoundation
+import Foundation
+import Observation
+import WaffleCore
+
+/// The core client, off the main actor.
+///
+/// Every call reads the cache and returns plain values, so no Go object ever
+/// reaches the UI. The client is created lazily on the actor, so opening the
+/// cache does not touch the main actor either.
+actor WaffleCore {
+    private let cacheDir: URL
+    private var client: MobileWaffleClient?
+    /// People the current snapshot has been asked about, so one screen does not
+    /// ask the core for the same author twice.
+    private var people: [String: Person] = [:]
+
+    init(cacheDir: URL) {
+        self.cacheDir = cacheDir
+    }
+
+    private func opened() throws -> MobileWaffleClient {
+        if let client {
+            return client
+        }
+        var error: NSError?
+        guard let created = MobileOpenWaffleClient(cacheDir.path(percentEncoded: false), &error) else {
+            throw error ?? CoreError.unavailable("the cache")
+        }
+        client = created
+        return created
+    }
+
+    func loadSample(viewerDID: String, viewerHandle: String, now: Date, tz: String) throws {
+        let client = try opened()
+        people.removeAll()
+        _ = try client.loadSample(viewerDID, viewerHandle: viewerHandle, nowMs: ms(now), tz: tz)
+    }
+
+    func today(now: Date, tz: String) throws -> TodayData {
+        let client = try opened()
+        let view = try client.today(ms(now), tz: tz)
+
+        var turns: [Turn] = []
+        if let list = view.yourTurn {
+            for index in 0..<list.len() {
+                guard let turn = list.get(index), let raw = turn.conversation else { continue }
+                turns.append(
+                    Turn(
+                        conversation: conversation(raw, client),
+                        peerSent: turn.peerSent,
+                        sentCount: Int(turn.sentCount),
+                        total: Int(turn.total)
+                    )
+                )
+            }
+        }
+
+        var nextDue: NextDue?
+        if view.nextDueMs > 0 {
+            var due: [Conversation] = []
+            if let list = view.nextDue {
+                for index in 0..<list.len() {
+                    guard let raw = list.get(index) else { continue }
+                    due.append(conversation(raw, client))
+                }
+            }
+            nextDue = NextDue(date: date(view.nextDueMs), conversations: due)
+        }
+
+        return TodayData(
+            newWaffles: waffles(view.new, client),
+            yourTurn: turns,
+            quiet: view.quiet,
+            nextDue: nextDue,
+            recent: waffles(view.recent, client)
+        )
+    }
+
+    func conversations() -> [Conversation] {
+        guard let client = try? opened(), let list = client.conversations() else { return [] }
+        return (0..<list.len()).compactMap { index in
+            list.get(index).map { conversation($0, client) }
+        }
+    }
+
+    func conversation(id: String, now: Date, tz: String) throws -> ConversationDetailData {
+        let client = try opened()
+        let detail = try client.conversation(id, nowMs: ms(now), tz: tz)
+        guard let raw = detail.conversation else {
+            throw CoreError.unavailable("conversation \(id)")
+        }
+        var rounds: [Round] = []
+        if let list = detail.rounds {
+            for index in 0..<list.len() {
+                guard let round = list.get(index) else { continue }
+                rounds.append(
+                    Round(
+                        start: date(round.startMs),
+                        current: round.current,
+                        waffles: waffles(round.waffles, client),
+                        myTurnPending: round.myTurnPending
+                    )
+                )
+            }
+        }
+        return ConversationDetailData(conversation: conversation(raw, client), rounds: rounds)
+    }
+
+    /// Other members' unseen waffles of the current round, in play order.
+    func unseen(conversationID: String, now: Date, tz: String) throws -> [Waffle] {
+        let client = try opened()
+        let list = try client.unseen(conversationID, nowMs: ms(now), tz: tz)
+        return waffles(list, client)
+    }
+
+    func markSeen(ids: [String]) throws {
+        let client = try opened()
+        let list = MobileNewStringList()
+        for id in ids {
+            list?.add(id)
+        }
+        _ = try client.markSeen(list)
+    }
+
+    func addLocalWaffle(
+        conversationID: String,
+        localPath: String,
+        now: Date,
+        durationMs: Int64,
+        aspectWidth: Int64,
+        aspectHeight: Int64
+    ) throws -> Waffle? {
+        let client = try opened()
+        let added = try client.addLocalWaffle(
+            conversationID,
+            localPath: localPath,
+            createdAtMs: ms(now),
+            durationMs: durationMs,
+            aspectWidth: aspectWidth,
+            aspectHeight: aspectHeight
+        )
+        return waffle(added, client)
+    }
+
+    func person(_ did: String) -> Person? {
+        guard let client = try? opened(), let raw = client.person(did) else { return nil }
+        let mapped = Self.person(raw)
+        people[did] = mapped
+        return mapped
+    }
+
+    // MARK: - Mapping
+
+    private func person(_ did: String, _ client: MobileWaffleClient) -> Person {
+        if let cached = people[did] {
+            return cached
+        }
+        let mapped = client.person(did).map(Self.person)
+            ?? Person(id: did, name: did, handle: "", timeZoneID: "", colorHex: Self.color(for: did))
+        people[did] = mapped
+        return mapped
+    }
+
+    private static func person(_ raw: MobilePerson) -> Person {
+        Person(
+            id: raw.did,
+            name: raw.displayName.isEmpty ? raw.handle : raw.displayName,
+            handle: raw.handle,
+            timeZoneID: raw.timeZone,
+            colorHex: color(for: raw.did)
+        )
+    }
+
+    private func conversation(_ raw: MobileConversation, _ client: MobileWaffleClient) -> Conversation {
+        var members: [Person] = []
+        if let list = raw.members {
+            for index in 0..<list.len() {
+                guard let member = list.get(index) else { continue }
+                members.append(person(member.did, client))
+            }
+        }
+        let kind = Conversation.Kind(rawValue: raw.kind) ?? .group
+        return Conversation(
+            id: raw.id_,
+            kind: kind,
+            // The core titles a 1:1 with the peer's handle; the screens show
+            // the peer's name, like the sketch.
+            title: kind == .direct ? (members.first?.name ?? raw.displayName) : raw.displayName,
+            members: members,
+            daysMask: raw.daysMask,
+            since: date(raw.sinceMs),
+            latest: raw.latest.map { waffle($0, client) }
+        )
+    }
+
+    private func waffle(_ raw: MobileWaffle, _ client: MobileWaffleClient) -> Waffle {
+        Waffle(
+            id: raw.id_,
+            conversationID: raw.conversationID,
+            author: person(raw.authorDID, client),
+            recordedAt: date(raw.createdAtMs),
+            duration: TimeInterval(raw.durationMs) / 1000,
+            fileURL: MediaClip.url(for: raw.localPath),
+            seen: raw.seen
+        )
+    }
+
+    private func waffles(_ list: MobileWaffleList?, _ client: MobileWaffleClient) -> [Waffle] {
+        guard let list else { return [] }
+        return (0..<list.len()).compactMap { index in
+            list.get(index).map { waffle($0, client) }
+        }
+    }
+
+    private func ms(_ date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
+    }
+
+    private func date(_ milliseconds: Int64) -> Date {
+        Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
+    }
+
+    /// A stable avatar colour per person, from the DID, so the same face keeps
+    /// the same colour across launches.
+    private static func color(for did: String) -> UInt32 {
+        let palette: [UInt32] = [
+            0xC97B63, 0x6E8BB0, 0xB08BB5, 0x8A9A74,
+            0x7E9AB0, 0x7C9A7E, 0x9A8574, 0xCFC8BD, 0xD2A24C,
+        ]
+        var hash: UInt64 = 5381
+        for byte in did.utf8 {
+            hash = hash &* 33 &+ UInt64(byte)
+        }
+        return palette[Int(hash % UInt64(palette.count))]
+    }
+}
+
+enum CoreError: Error, LocalizedError {
+    case unavailable(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .unavailable(what):
+            "The core could not answer \(what)."
+        }
+    }
+}
+
+/// The app's view of the core's cache: the screens' data, kept off the main
+/// actor, plus the wording built from it.
+///
+/// It holds no rules. Due today, rounds, new, your turn and seen all come from
+/// `WaffleCore`; this class only seeds the demo data and republishes the answers
+/// after something changes.
+@Observable
+@MainActor
+final class WaffleStore {
+    let preferences: Preferences
+    private let core: WaffleCore
+
+    private(set) var me = Person(id: "", name: "", handle: "", timeZoneID: "", colorHex: 0xD2A24C)
+    private(set) var today: TodayData?
+    private(set) var conversations: [Conversation] = []
+
+    /// The viewer when no session has been signed in yet.
+    private static let demoViewerDID = "did:demo:robin"
+    private static let demoViewerHandle = "robin.bsky.social"
+
+    private var viewerDID = ""
+    private var viewerHandle = ""
+    private var seededDay: Date?
+    private var seededZone: String?
+
+    init(preferences: Preferences) {
+        self.preferences = preferences
+        let cacheDir = URL.applicationSupportDirectory.appending(
+            path: "waffle-cache",
+            directoryHint: .isDirectory
+        )
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        core = WaffleCore(cacheDir: cacheDir)
+    }
+
+    /// My time zone, which every rule is asked for in.
+    private var zone: TimeZone { preferences.effectiveTimeZone }
+
+    /// Loads the cache and seeds the demo data for the signed-in account, or for
+    /// the demo one when nobody is signed in.
+    func start(viewerDID: String?, viewerHandle: String?) async {
+        let did = viewerDID ?? Self.demoViewerDID
+        guard did != self.viewerDID else { return }
+        let handle = viewerHandle ?? (viewerDID == nil ? Self.demoViewerHandle : "")
+        await seed(viewerDID: did, viewerHandle: handle)
+    }
+
+    /// Returning to the foreground: the demo data is built from the current day
+    /// in my zone, so a new day or a changed zone needs a re-seed. Seen state
+    /// survives because the demo's waffle IDs are deterministic.
+    func refreshDayIfNeeded() async {
+        guard let seededDay, let seededZone, !viewerDID.isEmpty else { return }
+        guard dayStart(.now) != seededDay || zone.identifier != seededZone else { return }
+        await seed(viewerDID: viewerDID, viewerHandle: viewerHandle)
+    }
+
+    private func seed(viewerDID did: String, viewerHandle handle: String) async {
+        let now = Date.now
+        let tz = zone.identifier
+        do {
+            try await core.loadSample(viewerDID: did, viewerHandle: handle, now: now, tz: tz)
+        } catch {
+            return
+        }
+        viewerDID = did
+        viewerHandle = handle
+        seededDay = dayStart(now)
+        seededZone = tz
+        me = await core.person(did)
+            ?? Person(id: did, name: "", handle: handle, timeZoneID: tz, colorHex: 0xD2A24C)
+        await reload()
+    }
+
+    /// Re-reads the screens the app keeps up to date: Today and Friends.
+    private func reload() async {
+        let now = Date.now
+        let tz = zone.identifier
+        today = try? await core.today(now: now, tz: tz)
+        conversations = await core.conversations()
+    }
+
+    // MARK: - Screens
+
+    func conversation(id: Conversation.ID) -> Conversation? {
+        conversations.first { $0.id == id }
+    }
+
+    /// One conversation's rounds, read fresh from the core.
+    func detail(for id: Conversation.ID) async -> ConversationDetailData? {
+        try? await core.conversation(id: id, now: .now, tz: zone.identifier)
+    }
+
+    /// The conversation's unseen waffles, in play order: what a New tile opens.
+    func unseen(in conversationID: Conversation.ID) async -> [Waffle] {
+        (try? await core.unseen(conversationID: conversationID, now: .now, tz: zone.identifier)) ?? []
+    }
+
+    // MARK: - Changes
+
+    /// A waffle is seen once it has played to the end or the viewer moved past
+    /// it. The Today screen follows as soon as the core has recorded it.
+    func markSeen(_ ids: [Waffle.ID]) {
+        guard !ids.isEmpty else { return }
+        Task {
+            guard (try? await core.markSeen(ids: ids)) != nil else { return }
+            await reload()
+        }
+    }
+
+    /// Adds a recording as my waffle now, so the conversation leaves Your turn.
+    /// Returns false when the core rejected it, leaving the clip on Review.
+    func send(to conversationID: Conversation.ID, fileURL: URL) async -> Bool {
+        let media = await LocalClip.inspect(fileURL)
+        do {
+            _ = try await core.addLocalWaffle(
+                conversationID: conversationID,
+                localPath: fileURL.path(percentEncoded: false),
+                now: .now,
+                durationMs: media.durationMs,
+                aspectWidth: media.width,
+                aspectHeight: media.height
+            )
+        } catch {
+            return false
+        }
+        await reload()
+        return true
+    }
+
+    // MARK: - Wording built from the core's fields
+
+    /// "Already sent" or "Nobody yet today" for a 1:1, "N of M in" for a group.
+    func subtitle(for turn: Turn) -> String {
+        let conversation = turn.conversation
+        let base: String
+        switch conversation.kind {
+        case .direct:
+            base = turn.peerSent ? "Already sent" : "Nobody yet today"
+        case .group:
+            base = "\(turn.sentCount) of \(turn.total) in"
+        }
+
+        if conversation.kind == .direct,
+           let peer = conversation.members.first,
+           let time = localTimeText(for: peer) {
+            return "\(base) · \(time) there"
+        }
+        return base
+    }
+
+    /// A friend's current local time, or nil when it is the same as mine.
+    func localTimeText(for person: Person) -> String? {
+        guard person.zone.identifier != zone.identifier else { return nil }
+        return Formats.time(.now, in: person.zone)
+    }
+
+    /// When a waffle was recorded where its sender lives, e.g. "8:10 am their
+    /// time". Nothing when it is my own, or their zone is mine: one clock is
+    /// enough (`design/ui-build.md`, screen 10).
+    func recordedTimeText(for waffle: Waffle) -> String? {
+        guard waffle.author.id != me.id else { return nil }
+        guard waffle.author.zone.identifier != zone.identifier else { return nil }
+        return "\(Formats.time(waffle.recordedAt, in: waffle.author.zone)) their time"
+    }
+
+    /// The Friends row: "Wednesdays · 48 weeks" or "Wed & Sun · 5 people".
+    func archiveSubtitle(for conversation: Conversation) -> String {
+        let schedule = Schedule.short(conversation.daysMask)
+        if conversation.kind == .group {
+            return "\(schedule) · \(conversation.members.count + 1) people"
+        }
+        let weeks = Schedule.weeks(since: conversation.since)
+        return "\(schedule) · \(weeks) week\(weeks == 1 ? "" : "s")"
+    }
+
+    /// A conversation's days spelled out: "Wednesday and Sunday".
+    func scheduleName(for conversation: Conversation) -> String {
+        Schedule.name(conversation.daysMask)
+    }
+
+    /// The place a person's zone names, e.g. "Hong Kong".
+    func placeName(for person: Person) -> String {
+        person.placeName
+    }
+
+    // MARK: - Calendar
+
+    private func dayStart(_ date: Date) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        return calendar.startOfDay(for: date)
+    }
+}
+
+/// The length and shape of a clip the app just recorded, for the core's
+/// cosmetic fields. Zero when the file cannot say.
+enum LocalClip {
+    struct Media: Sendable {
+        var durationMs: Int64 = 0
+        var width: Int64 = 0
+        var height: Int64 = 0
+    }
+
+    static func inspect(_ url: URL) async -> Media {
+        let asset = AVURLAsset(url: url)
+        var media = Media()
+        if let duration = try? await asset.load(.duration) {
+            let seconds = CMTimeGetSeconds(duration)
+            if seconds.isFinite, seconds > 0 {
+                media.durationMs = Int64((seconds * 1000).rounded())
+            }
+        }
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let size = try? await track.load(.naturalSize),
+              let transform = try? await track.load(.preferredTransform) else {
+            return media
+        }
+        let shown = size.applying(transform)
+        media.width = Int64(abs(shown.width).rounded())
+        media.height = Int64(abs(shown.height).rounded())
+        return media
+    }
+}

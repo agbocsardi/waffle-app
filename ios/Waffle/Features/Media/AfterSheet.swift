@@ -17,7 +17,7 @@ struct AfterSheet: View {
     let notes: [PlayerModel.Note]
     var onChoice: (PlayerAfterAction) -> Void
 
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @State private var copied = false
 
     private var conversation: Conversation? {
@@ -27,7 +27,7 @@ struct AfterSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if let next = store.newWaffles.first {
+                if let next = store.today?.newWaffles.first {
                     nextChip(next)
                         .padding(.top, 4)
                         .padding(.bottom, 14)
@@ -60,8 +60,10 @@ struct AfterSheet: View {
 
     private func nextChip(_ waffle: Waffle) -> some View {
         Button {
-            let unseen = store.newWaffles.filter { $0.conversationID == waffle.conversationID }
-            onChoice(.next(unseen))
+            Task {
+                let unseen = await store.unseen(in: waffle.conversationID)
+                onChoice(.next(unseen))
+            }
         } label: {
             HStack(spacing: 8) {
                 VideoThumbnail(url: waffle.fileURL)
@@ -177,7 +179,7 @@ struct AfterSheet: View {
 
     private var isMyTurn: Bool {
         guard let conversation else { return false }
-        return store.yourTurn.contains { $0.id == conversation.id }
+        return store.today?.yourTurn.contains { $0.id == conversation.id } ?? false
     }
 
     private func nextLabel(_ waffle: Waffle) -> String {

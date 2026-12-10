@@ -4,7 +4,7 @@ import SwiftUI
 /// (`design/sketches/main-loop.html`, `archive-and-android.html`).
 struct TodayView: View {
     let model: AuthModel
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
     @State private var showSettings = false
     @State private var presentation: MediaPresentation?
@@ -14,14 +14,16 @@ struct TodayView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    if store.isQuietDay {
-                        quietDay
-                    } else {
-                        if !store.newWaffles.isEmpty {
-                            newSection
-                        }
-                        if !store.yourTurn.isEmpty {
-                            yourTurnSection
+                    if let today = store.today {
+                        if today.quiet {
+                            quietDay(today)
+                        } else {
+                            if !today.newWaffles.isEmpty {
+                                newSection(today)
+                            }
+                            if !today.yourTurn.isEmpty {
+                                yourTurnSection(today)
+                            }
                         }
                     }
                 }
@@ -75,16 +77,14 @@ struct TodayView: View {
         .padding(.bottom, 8)
     }
 
-    private var newSection: some View {
+    private func newSection(_ today: TodayData) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionLabel("New", detail: "\(store.newWaffles.count) to watch")
+            sectionLabel("New", detail: "\(today.newWaffles.count) to watch")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
-                    ForEach(store.newWaffles) { waffle in
+                    ForEach(today.newWaffles) { waffle in
                         Button {
-                            presentation = .player(
-                                store.newWaffles.filter { $0.conversationID == waffle.conversationID }
-                            )
+                            open(waffle.conversationID)
                         } label: {
                             WaffleTile(
                                 waffle: waffle,
@@ -102,24 +102,24 @@ struct TodayView: View {
         }
     }
 
-    private var yourTurnSection: some View {
+    private func yourTurnSection(_ today: TodayData) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             sectionLabel("Your turn")
             VStack(spacing: 0) {
-                ForEach(store.yourTurn) { conversation in
+                ForEach(today.yourTurn) { turn in
                     HStack(spacing: 12) {
-                        ConversationAvatar(conversation: conversation)
+                        ConversationAvatar(conversation: turn.conversation)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(conversation.title)
+                            Text(turn.conversation.title)
                                 .font(.subheadline.weight(.semibold))
-                            Text(store.subtitle(for: conversation))
+                            Text(store.subtitle(for: turn))
                                 .font(.caption)
                                 .foregroundStyle(Theme.sub)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
                         Button {
-                            presentation = .record(conversation)
+                            presentation = .record(turn.conversation)
                         } label: {
                             HStack(spacing: 6) {
                                 Circle().fill(Theme.rec).frame(width: 8, height: 8)
@@ -133,7 +133,7 @@ struct TodayView: View {
                     }
                     .padding(.vertical, 11)
 
-                    if conversation.id != store.yourTurn.last?.id {
+                    if turn.id != today.yourTurn.last?.id {
                         Divider().background(Theme.line)
                     }
                 }
@@ -142,14 +142,14 @@ struct TodayView: View {
         }
     }
 
-    private var quietDay: some View {
+    private func quietDay(_ today: TodayData) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 20) {
                 WaffleMark()
                 VStack(spacing: 6) {
                     Text("All caught up")
                         .font(.title3.weight(.semibold))
-                    Text(quietDayDetail)
+                    Text(quietDayDetail(today.nextDue))
                         .font(.callout)
                         .foregroundStyle(Theme.sub)
                         .multilineTextAlignment(.center)
@@ -159,13 +159,12 @@ struct TodayView: View {
             .padding(.top, 58)
             .padding(.horizontal, 30)
 
-            let recent = store.recentWaffles()
-            if !recent.isEmpty {
+            if !today.recent.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     sectionLabel("Last week", detail: "Rewatch")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
-                            ForEach(recent) { waffle in
+                            ForEach(today.recent) { waffle in
                                 Button {
                                     presentation = .player([waffle])
                                 } label: {
@@ -191,6 +190,16 @@ struct TodayView: View {
 
     // MARK: - Helpers
 
+    /// A New tile opens its conversation's unseen waffles, in the order they
+    /// arrived.
+    private func open(_ conversationID: Conversation.ID) {
+        Task {
+            let unseen = await store.unseen(in: conversationID)
+            guard !unseen.isEmpty else { return }
+            presentation = .player(unseen)
+        }
+    }
+
     private func sectionLabel(_ title: String, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title).font(.headline)
@@ -204,8 +213,8 @@ struct TodayView: View {
         .padding(.bottom, 9)
     }
 
-    private var quietDayDetail: String {
-        guard let next = store.nextDue else {
+    private func quietDayDetail(_ next: NextDue?) -> String {
+        guard let next else {
             return "Nothing due this week."
         }
         let day = next.date.formatted(.dateTime.weekday(.wide))

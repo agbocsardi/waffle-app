@@ -9,7 +9,7 @@ import UIKit
 struct PlayerView: View {
     let waffles: [Waffle]
 
-    @Environment(SampleStore.self) private var store
+    @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
 
