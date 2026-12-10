@@ -24,7 +24,7 @@
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
 - [x] Media format decided: HEVC + AAC, HLS-style encrypted segments (`spec/media.md`, lexicon `encryptedMedia`)
-- [ ] Media spike, no-phone parts: (1) core segment crypto + `encryptedMedia` decode; (2) Snowglobe upload of ~20 blobs + record, orphan-blob window; (3) simulator/emulator playback of encrypted HEVC segments with seeking
+- [ ] Media spike, no-phone parts: (1) done 2026-12-10; core segment crypto + `encryptedMedia` decode; (2) Snowglobe upload of ~20 blobs + record, orphan-blob window; (3) simulator/emulator playback of encrypted HEVC segments with seeking
 - [ ] Media spike (`spec/media.md` § "The spike must prove"): HEVC fMP4 segments from both encoders, decrypted local-playlist playback with ~1 s seek on real phones, blob upload + orphan window on Snowglobe
 - [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (Android done: CameraX HEVC, 2.5 Mbps cap, 24 fps cap, 100-minute hard stop; iOS `CameraModel.maximumDuration` still hard-stops at 120 s)
 - [ ] Group key management, `spec/group-keys.md`
@@ -328,3 +328,13 @@ display name, handle fallback), swallowed failures (inline Today Retry, Review
 operation) and stale rows after an account switch (fixed by me, `7a0fb7f`).
 Nothing waived. Not verified on a phone: Send clearing Your turn after a real
 capture, and the Today Retry state. Next: wave 2b (network sync) and the media spike.
+
+### 2026-12-10 (media spike part 1)
+
+`core/media` seals and opens init/segment/poster blobs (AES-256-GCM, position
+bound in the nonce and AD); `core/waffle` decodes and validates the whole
+`encryptedMedia`. Review: missing/overlong scheme passed, oversized segment
+lists were fully allocated before the limit, unpadded `$bytes` dropped; fixed by
+me (`6b973e0`). Waived: the reviewer's "use base64url" — the atproto data model
+specifies standard base64; the core now reads padded and unpadded and writes
+unpadded. Next: Snowglobe upload test (2) and simulator playback (3).
