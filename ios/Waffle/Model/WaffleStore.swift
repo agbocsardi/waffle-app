@@ -236,6 +236,34 @@ actor WaffleCore {
     }
 }
 
+/// Takes turns, so whole operations against the core do not interleave.
+///
+/// `WaffleCore` is an actor, so single calls never overlap, but seeding the day,
+/// sending and marking seen each make several calls around the `reload()` that
+/// republishes the screens. This holds the turn instead. It lives off the main
+/// actor and is only ever awaited, so waiting for it blocks nothing.
+actor CoreLock {
+    private var held = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        guard held else {
+            held = true
+            return
+        }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func release() {
+        guard !waiting.isEmpty else {
+            held = false
+            return
+        }
+        // Hands the turn straight on: the resumed task finds `held` still true.
+        waiting.removeFirst().resume()
+    }
+}
+
 enum CoreError: Error, LocalizedError {
     case unavailable(String)
 
@@ -271,6 +299,11 @@ final class WaffleStore {
     /// The viewer when no session has been signed in yet.
     private static let demoViewerDID = "did:demo:robin"
     private static let demoViewerHandle = "robin.bsky.social"
+
+    /// Seeding, sending and marking seen each rewrite the cache and then
+    /// republish the screens, so they take turns: a re-seed landing between a
+    /// send and its reload would overwrite the waffle just added.
+    private let lock = CoreLock()
 
     private var viewerDID = ""
     private var viewerHandle = ""
@@ -315,6 +348,12 @@ final class WaffleStore {
     }
 
     private func seed(viewerDID did: String, viewerHandle handle: String) async {
+        await lock.acquire()
+        await seedNow(viewerDID: did, viewerHandle: handle)
+        await lock.release()
+    }
+
+    private func seedNow(viewerDID did: String, viewerHandle handle: String) async {
         let now = Date.now
         let tz = zone.identifier
         // The viewer is remembered before the attempt, so Retry can ask again.
@@ -373,20 +412,38 @@ final class WaffleStore {
     func markSeen(_ ids: [Waffle.ID]) {
         guard !ids.isEmpty else { return }
         Task {
-            do {
-                try await core.markSeen(ids: ids)
-            } catch {
-                print("waffle: mark seen failed: \(error)")
-                return
-            }
-            await reload()
+            await lock.acquire()
+            await recordSeen(ids)
+            await lock.release()
         }
+    }
+
+    /// The core call with the reload it makes stale, as one turn.
+    private func recordSeen(_ ids: [Waffle.ID]) async {
+        do {
+            try await core.markSeen(ids: ids)
+        } catch {
+            print("waffle: mark seen failed: \(error)")
+            return
+        }
+        await reload()
     }
 
     /// Adds a recording as my waffle now, so the conversation leaves Your turn.
     /// Returns false when the core rejected it, leaving the clip on Review.
     func send(to conversationID: Conversation.ID, fileURL: URL) async -> Bool {
         let media = await LocalClip.inspect(fileURL)
+        await lock.acquire()
+        let sent = await add(conversationID, fileURL, media)
+        await lock.release()
+        return sent
+    }
+
+    private func add(
+        _ conversationID: Conversation.ID,
+        _ fileURL: URL,
+        _ media: LocalClip.Media
+    ) async -> Bool {
         do {
             _ = try await core.addLocalWaffle(
                 conversationID: conversationID,
