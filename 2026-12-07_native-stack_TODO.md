@@ -48,6 +48,8 @@
 - [x] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
   - [x] Android: the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
+- [x] Android performance pass 1 (branch `android/perf`): R8 + baseline profile, Go start off main, thumbnail disk cache, instant player open, quick motion
+- [ ] Android performance: measure on a real phone (cold start, New tap to first frame); macrobenchmark-generated profile if the wildcard one falls short
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -367,3 +369,23 @@ Android unit tests/debug build and both platforms' Debug/Release builds pass.
 iOS tests and post-fix runtime playback were not run to keep all emulators and
 simulators shut down. Physical-device decoding, visible-frame latency, audio by
 ear and hardware-encoder segmentation remain to verify.
+
+### 2026-12-11 (Android performance, branch `android/perf`)
+
+Release builds now go through R8 (103 to 70 MB) with a wildcard baseline profile
+covering all app and gomobile binding code. The Go runtime starts on a
+background thread behind a latch that AuthRepository waits on, and the window
+is paper-coloured from the first frame. Thumbnails are scaled, deduplicated and
+disk-cached as JPEGs; the player opens on its first frame from the store's
+cached unseen playlists, with the still under the surface until video renders;
+the progress bar is read only while drawing. Navigation lost its 700 ms default
+crossfade (240 ms shared axis, 150 ms tabs, 180 ms media fade). Camera warms up
+after Today's first frame, Friends' stills prefetch, spinners wait 400 ms,
+the record timer ticks per second, and button shadows are cached.
+
+Measured on the API 36 emulator: signed-out cold start is unchanged within
+noise (median ~610 ms both); a Perfetto trace shows it is EGL setup and the
+emulator's software GPU, not app code. Signed-in flows checked by eye on an
+R8 release with a temporary local demo session (not committed): Today, New to
+player (no black frame), Record, Review, Send, Friends. Not on a real phone.
+
