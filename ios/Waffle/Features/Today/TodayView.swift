@@ -48,12 +48,12 @@ struct TodayView: View {
     private var header: some View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(Date.now.formatted(.dateTime.day().month(.wide)))
+                Text(Date.now.formatted(Date.FormatStyle(timeZone: preferences.effectiveTimeZone).day().month(.wide)))
                     .font(.caption.weight(.semibold))
                     .textCase(.uppercase)
                     .tracking(0.7)
                     .foregroundStyle(Theme.sub)
-                Text(Date.now.formatted(.dateTime.weekday(.wide)))
+                Text(Date.now.formatted(Date.FormatStyle(timeZone: preferences.effectiveTimeZone).weekday(.wide)))
                     .font(.system(size: 31, weight: .bold))
             }
             Spacer(minLength: 12)

@@ -3,7 +3,7 @@ import SwiftUI
 /// Where a new account can live. Both sign-up pages are constants here, so a
 /// provider change is one edit (`design/ui-build.md` screen 3).
 enum AccountProvider: String, CaseIterable, Identifiable {
-    static let euroskySignUpURL = URL(string: "https://eurosky.social")!
+    static let euroskySignUpURL = URL(string: "https://portal.eurosky.tech/create-account")!
     static let blueskySignUpURL = URL(string: "https://bsky.app")!
 
     case eurosky
