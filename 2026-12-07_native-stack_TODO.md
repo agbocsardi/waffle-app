@@ -42,6 +42,8 @@
 - [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
 - [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
 - [ ] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
+  - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
+  - [ ] Android
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -199,3 +201,27 @@ per-blob limit matters. No hard length cut-off; 2:00 is a target. Written up in
 Encryption details and playback are a proposal for the media spike to prove.
 Wave 3a merged (lookup, `AddLocalWaffle`, `LoadSample`); review clean. The two
 SampleStore seeds had drifted in 8 places; the core seed follows the brief, then Swift.
+
+### 2026-12-10 (wave 3b, iOS)
+
+iOS dropped `SampleStore`: `WaffleStore` seeds the cache with
+`MobileOpenWaffleClient` + `LoadSample` from `Application Support/waffle-cache`,
+and every screen question (Today, Conversations, Conversation, Unseen,
+MarkSeen) goes to the core through a `WaffleCore` actor, so nothing blocks the
+main actor. Send is `AddLocalWaffle` with the saved file, its duration and
+aspect. The rules, the seed data, `currentRoundStart` and `isDueToday` are
+deleted; wording, schedule names, weeks, local times and the `demo:` clip
+lookup stay in the app.
+
+Walked on the iPhone 18 Pro Max simulator (the 18 Pro was held by another
+session) with a throwaway DEBUG launch argument standing in for sign-in, since
+Snowglobe sign-in needs credentials: Today showed Leo and Anna in New and Anna
+(Already sent · 11:57 pm there), Climbing crew (2 of 5 in) and Mia (Nobody yet
+today) in Your turn, with Mum & Dad absent; playing a New waffle to the end and
+its After sheet's "Next" left New empty; the Climbing crew conversation showed
+this week's Leo and Sam with the dashed Your turn tile and three earlier rounds;
+Friends read "Thursdays · 48 weeks", "Thursdays · 5 people", "Thu & Sun · 12
+weeks" and "Thursdays · 3 people"; the simulator's no-camera path sent a demo
+clip for Anna and she left Your turn. Seen state survived a relaunch, but a
+sent recording did not: `LoadSample` replaces the cache, so only seen state
+survives (the core's documented contract). `scripts/test-ios` green.
