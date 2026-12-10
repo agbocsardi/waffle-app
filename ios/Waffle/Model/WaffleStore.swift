@@ -373,6 +373,14 @@ final class WaffleStore {
     private func seedNow(viewerDID did: String, viewerHandle handle: String) async {
         let now = Date.now
         let tz = zone.identifier
+        // Rows belong to one account: a different viewer never sees the last
+        // one's, even when this seed or the read after it fails.
+        if did != viewerDID {
+            me = Person(id: did, name: "", handle: handle, timeZoneID: tz, colorHex: 0xD2A24C)
+            today = nil
+            conversations = []
+            friendsError = nil
+        }
         // The viewer is remembered before the attempt, so Retry can ask again.
         viewerDID = did
         viewerHandle = handle
