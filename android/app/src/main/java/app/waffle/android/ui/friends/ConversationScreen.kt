@@ -25,6 +25,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -35,14 +40,21 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.waffle.android.sample.Conversation
-import app.waffle.android.sample.Round
-import app.waffle.android.sample.SampleStore
-import app.waffle.android.sample.Waffle
+import app.waffle.android.data.Conversation
+import app.waffle.android.data.ConversationDetail
+import app.waffle.android.data.Round
+import app.waffle.android.data.Waffle
+import app.waffle.android.data.WaffleStore
+import app.waffle.android.data.formatDate
+import app.waffle.android.data.localTimeInPlace
+import app.waffle.android.data.participants
+import app.waffle.android.data.scheduleText
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
 import app.waffle.android.ui.theme.Rec
+import java.time.Instant
+import java.time.ZoneId
 
 // One conversation, newest round first: theirs and mine side by side for a
 // direct, everyone's waffles in a row for a group. Rewatch only, except that a
@@ -50,14 +62,16 @@ import app.waffle.android.ui.theme.Rec
 // (design/sketches/archive-and-android.html).
 @Composable
 fun ConversationScreen(
-    store: SampleStore,
-    conversation: Conversation,
+    store: WaffleStore,
+    conversationID: String,
     onBack: () -> Unit,
     onPlay: (List<String>) -> Unit,
     onRecord: (Conversation) -> Unit,
 ) {
-    val rounds = store.rounds(conversation)
-    val yourTurn = store.yourTurn.any { it.id == conversation.id }
+    // The rounds are a core read, so the screen fills in once the cache has
+    // answered; the back arrow is there from the first frame.
+    var detail by remember(conversationID) { mutableStateOf<ConversationDetail?>(null) }
+    LaunchedEffect(conversationID) { detail = store.detail(conversationID) }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},
@@ -67,17 +81,19 @@ fun ConversationScreen(
                 }
             },
         )
+        val loaded = detail ?: return@Column
+        val conversation = loaded.conversation
         LazyColumn(
             contentPadding = PaddingValues(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item { Header(store, conversation) }
-            items(rounds, key = { it.day.toString() }) { round ->
+            items(loaded.rounds, key = { it.startMs }) { round ->
                 RoundSection(
                     store = store,
                     conversation = conversation,
                     round = round,
-                    showYourTurn = yourTurn && round == rounds.first(),
+                    showYourTurn = round.myTurnPending,
                     onPlay = onPlay,
                     onRecord = { onRecord(conversation) },
                 )
@@ -87,7 +103,7 @@ fun ConversationScreen(
 }
 
 @Composable
-private fun Header(store: SampleStore, conversation: Conversation) {
+private fun Header(store: WaffleStore, conversation: Conversation) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -106,11 +122,11 @@ private fun Header(store: SampleStore, conversation: Conversation) {
             modifier = Modifier.padding(top = 8.dp),
         )
         val localTime = if (conversation.kind == Conversation.Kind.Direct) {
-            conversation.members.firstOrNull()?.let { store.localTimeInPlace(it) }
+            conversation.members.firstOrNull()?.let { localTimeInPlace(it, store.zone) }
         } else {
             null
         }
-        val detail = listOfNotNull(store.scheduleText(conversation), localTime).joinToString(" · ")
+        val detail = listOfNotNull(scheduleText(conversation), localTime).joinToString(" · ")
         Text(
             detail,
             style = MaterialTheme.typography.bodySmall,
@@ -122,7 +138,7 @@ private fun Header(store: SampleStore, conversation: Conversation) {
 
 @Composable
 private fun RoundSection(
-    store: SampleStore,
+    store: WaffleStore,
     conversation: Conversation,
     round: Round,
     showYourTurn: Boolean,
@@ -131,7 +147,7 @@ private fun RoundSection(
 ) {
     Column(Modifier.padding(top = 10.dp)) {
         Text(
-            round.label,
+            roundLabel(round, store.zone),
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 20.dp, bottom = 8.dp),
@@ -139,7 +155,7 @@ private fun RoundSection(
         if (conversation.kind == Conversation.Kind.Direct) {
             val peer = conversation.members.first()
             val theirs = round.waffles.firstOrNull { it.author.id == peer.id }
-            val mine = round.waffles.firstOrNull { it.author.id == SampleStore.ME_ID }
+            val mine = round.waffles.firstOrNull { it.author.id == store.viewerDID }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -168,16 +184,16 @@ private fun RoundSection(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(store.participants(conversation), key = { it.id }) { person ->
+                items(participants(conversation, store.me), key = { it.id }) { person ->
                     val waffle = round.waffles.firstOrNull { it.author.id == person.id }
                     if (waffle != null) {
                         WaffleTile(
                             waffle = waffle,
-                            label = if (person.id == SampleStore.ME_ID) "You" else person.name,
+                            label = if (person.id == store.viewerDID) "You" else person.name,
                             modifier = Modifier.size(width = 100.dp, height = 150.dp),
                             onPlay = onPlay,
                         )
-                    } else if (person.id == SampleStore.ME_ID && showYourTurn) {
+                    } else if (person.id == store.viewerDID && showYourTurn) {
                         YourTurnTile(Modifier.size(width = 100.dp, height = 150.dp), onRecord)
                     }
                 }
@@ -214,7 +230,7 @@ private fun WaffleTile(
             .height(150.dp)
             .clickable { onPlay(listOf(waffle.id)) },
     ) {
-        VideoThumbnail(waffle.source, Modifier.fillMaxSize(), corner = 18.dp)
+        VideoThumbnail(waffle.localPath, Modifier.fillMaxSize(), corner = 18.dp)
         Text(
             label,
             color = Color.White,
@@ -264,3 +280,7 @@ private fun YourTurnTile(modifier: Modifier, onRecord: () -> Unit) {
         }
     }
 }
+
+/// "This week" for the current round, else the date it started in my zone.
+private fun roundLabel(round: Round, zone: ZoneId): String =
+    if (round.current) "This week" else formatDate(Instant.ofEpochMilli(round.startMs).atZone(zone).toLocalDate())

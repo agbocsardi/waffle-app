@@ -64,10 +64,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.compose.PlayerSurface
-import app.waffle.android.sample.Conversation
-import app.waffle.android.sample.SampleStore
-import app.waffle.android.sample.Waffle
-import app.waffle.android.sample.formatDuration
+import app.waffle.android.data.Conversation
+import app.waffle.android.data.Waffle
+import app.waffle.android.data.WaffleStore
+import app.waffle.android.data.formatDuration
+import app.waffle.android.data.recordedTimeText
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.CopyIcon
 import app.waffle.android.ui.theme.Honey
@@ -85,7 +86,7 @@ data class Note(val stamp: String, val text: String, val sender: String)
 /// leaving the player never leaves a decoder running.
 class PlayerState(
     context: Context,
-    private val store: SampleStore,
+    private val store: WaffleStore,
     val waffles: List<Waffle>,
 ) {
     val player: ExoPlayer
@@ -205,18 +206,28 @@ class PlayerState(
 // (design/sketches/main-loop.html, phone 2).
 @Composable
 fun PlayerScreen(
-    waffles: List<Waffle>,
-    store: SampleStore,
+    ids: List<String>,
+    store: WaffleStore,
     pauseWhileTyping: Boolean,
     onClose: () -> Unit,
     onRecord: (Conversation) -> Unit,
     onPlayConversation: (Conversation) -> Unit,
 ) {
     val context = LocalContext.current
-    // The run of waffles is fixed when the screen opens: watching them marks them
-    // seen, which changes the route's argument list, and playback must not
-    // restart because the store moved on.
-    val items = remember(waffles.map { it.id }) { waffles }
+    // The playlist is a core read: the route names waffles, the core returns
+    // them in that order. It is fixed when the screen opens, because watching
+    // marks waffles seen and playback must not restart as the cache moves on.
+    var loaded by remember(ids) { mutableStateOf<List<Waffle>?>(null) }
+    LaunchedEffect(ids) { loaded = store.waffles(ids) }
+    val items = loaded
+    if (items == null) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        )
+        return
+    }
     if (items.isEmpty()) {
         // A stale link or nothing left to watch: leave rather than sit on a
         // black screen with no way out.
@@ -363,8 +374,8 @@ fun PlayerScreen(
                         // The sender's clock only when it is not mine, then the
                         // clip's length as the sketch has it.
                         listOfNotNull(
-                            store.recordedTimeText(waffle),
-                            formatDuration(waffle.duration),
+                            recordedTimeText(waffle, store.zone),
+                            formatDuration(waffle.durationMs),
                         ).joinToString(" · "),
                         color = Color.White.copy(alpha = 0.7f),
                         style = MaterialTheme.typography.bodySmall,
@@ -441,7 +452,7 @@ private fun Segments(waffles: List<Waffle>, index: Int, positionMs: Long, durati
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         waffles.forEachIndexed { i, waffle ->
-            val length = waffle.duration.toMillis().coerceAtLeast(1000L).toFloat()
+            val length = waffle.durationMs.coerceAtLeast(1000L).toFloat()
             val fill = when {
                 i < index -> 1f
                 i > index -> 0f

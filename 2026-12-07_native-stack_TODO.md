@@ -36,13 +36,14 @@
 - [ ] Apply the 2.5 Mbps cap to HEVC takes when segmenting (the iOS movie output cannot set it)
 - [ ] Try real capture on a physical iPhone and Android phone (flip, sound, 2:00 stop, 720p H.264)
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
-- [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
+- [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core (Android done 2026-12-10; iOS remains)
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
 - [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
 - [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
-- [ ] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
+- [x] Wave 3b (Android): the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
+- [ ] Wave 3b (iOS): the same in SwiftUI (formatting stays in the apps)
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -228,3 +229,29 @@ Create an account. Capture itself, the timer's honey at 2:00 and the encoder
 settings still need a phone: the simulator has no camera. Android 1c remains.
 Also unrun on a phone: the HEVC/average-bitrate/keyframe/audio settings, which
 are chosen at runtime from `supportedOutputSettingsKeys`.
+
+### 2026-12-10 (Android wave 3b)
+
+Android reads the core client instead of `SampleStore`: `data/WaffleStore.kt`
+opens the cache at `filesDir/waffle-cache` when the session signs in, seeds
+`LoadSample` with the session DID (the profile's handle and zone) and reloads
+both tabs; returning to the foreground reseeds when the calendar day has moved
+on. Today (`New`, `YourTurn`, `Quiet`, `NextDue`, `Recent`), Friends
+(`Conversations`), a conversation (`Conversation` → rounds, `MyTurnPending`),
+the player (`Unseen`, `Waffles` in the given order, `MarkSeen`) and sending
+(`AddLocalWaffle` with the recorded file, now, length and aspect from the
+review player) all come from `WaffleClient`, off the main thread into Compose
+state. The seed data and every rule over it are gone; the app keeps dates,
+clocks, durations and the wordings built from core fields (`Display.kt`), and
+resolves `demo:<clip>` paths to the bundled clips. Walked on the
+waffle-api36 emulator: New → player → clip ends → After sheet ("Record yours",
+"Next · Leo, Climbing crew") → back with the waffle out of New; Record →
+camera → Review → Send left Your turn and showed the sent waffle in the
+conversation; Friends rows and a conversation's rounds (dashed "Your turn"
+tile on the due round) drawn from the core; relaunch kept the seen state.
+Not walked: the multi-waffle playlist bar (the demo only ever has one unseen
+waffle per conversation) and the quiet day. Review: a send could race the
+new-day reseed (now one lock for every cache write) and load failures were only
+logged (now loading/loaded/failed with an inline Retry on Today); both fixed,
+re-review clean. The core now names a 1:1 by the peer's display name
+(`33a16fa`), so rows read "Anna".

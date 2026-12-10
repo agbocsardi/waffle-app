@@ -46,8 +46,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
-import app.waffle.android.sample.Preferences
-import app.waffle.android.sample.formatTime
+import app.waffle.android.data.Preferences
+import app.waffle.android.data.formatTime
 import app.waffle.android.ui.components.Avatar
 import java.time.LocalTime
 import java.time.ZoneId

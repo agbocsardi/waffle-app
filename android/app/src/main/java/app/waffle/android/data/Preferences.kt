@@ -1,4 +1,4 @@
-package app.waffle.android.sample
+package app.waffle.android.data
 
 import android.content.Context
 import android.net.Uri
@@ -10,9 +10,9 @@ import java.io.FileOutputStream
 import java.time.LocalTime
 import java.time.ZoneId
 
-// Preferences is the only state that survives a restart in round 1a: the
-// notification switches, the playback switch and the profile. Everything else
-// is sample data (SampleStore.kt) and in memory until the core owns it.
+// Preferences is the settings and profile state, kept in SharedPreferences:
+// the notification switches, the playback switch and the profile. Everything
+// about waffles themselves is the core's cache (WaffleStore.kt).
 //
 // Each property mirrors a SharedPreferences value in a Compose state so screens
 // recompose on a change; SharedPreferences itself has no observable read.

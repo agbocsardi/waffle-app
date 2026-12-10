@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -32,7 +33,6 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.compose.PlayerSurface
 import java.io.File
-import java.time.Duration
 
 // Review is the last look before a waffle leaves: it loops what the camera just
 // recorded, and the only two things on screen are Retake and Send
@@ -40,8 +40,11 @@ import java.time.Duration
 @Composable
 fun ReviewScreen(
     file: File,
+    sending: Boolean,
+    problem: String?,
     onRetake: () -> Unit,
-    onSend: (Duration) -> Unit,
+    /// The length and shape of the file, which the core keeps on the waffle.
+    onSend: (durationMs: Long, aspectWidth: Long, aspectHeight: Long) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = context.lifecycleOwnerOrNull()
@@ -97,35 +100,50 @@ fun ReviewScreen(
                     ),
                 ),
         )
-        Row(
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            OutlinedButton(
-                onClick = onRetake,
-                modifier = Modifier.weight(1f),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
-            ) {
-                Text("Retake")
+            // A failed save keeps the clip and says so here, rather than
+            // interrupting with a dialog.
+            problem?.let {
+                Text(
+                    it,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
-            Button(
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Color.White,
-                    contentColor = Color.Black,
-                ),
-                onClick = {
-                    // The real length, so the thumbnail's badge and the player's
-                    // bar agree with the file.
-                    val length = player.duration.takeIf { it > 0L } ?: 0L
-                    onSend(Duration.ofMillis(length))
-                },
-                modifier = Modifier.weight(1f),
-            ) {
-                Text("Send", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onRetake,
+                    enabled = !sending,
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f)),
+                ) {
+                    Text("Retake")
+                }
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black,
+                    ),
+                    enabled = !sending,
+                    onClick = {
+                        // The real length and shape, so the thumbnail's badge, the
+                        // player's bar and the waffle's aspect agree with the file.
+                        val length = player.duration.takeIf { it > 0L } ?: 0L
+                        val size = player.videoSize
+                        onSend(length, size.width.toLong(), size.height.toLong())
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (sending) "Sending" else "Send", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
