@@ -184,9 +184,9 @@ actor WaffleCore {
         return Conversation(
             id: raw.id_,
             kind: kind,
-            // The core titles a 1:1 with the peer's handle; the screens show
-            // the peer's name, like the sketch.
-            title: kind == .direct ? (members.first?.name ?? raw.displayName) : raw.displayName,
+            // The core names it (a 1:1 after the peer, a group after its title);
+            // the screens show that name as given (`spec/conversations.md`).
+            title: raw.displayName,
             members: members,
             daysMask: raw.daysMask,
             since: date(raw.sinceMs),
