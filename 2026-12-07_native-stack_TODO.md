@@ -27,7 +27,8 @@
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
 - [ ] CI running `scripts/test-*`
-- [ ] UI round 1a: shell, onboarding, Today, Friends, conversation, settings, profile on sample data (`design/ui-build.md`), iOS + Android
+- [x] UI round 1a (Android): onboarding, Today + quiet day, Friends, conversation, invite sheet, Settings, Profile on sample data (`design/ui-build.md`)
+- [ ] UI round 1a (iOS): the same screens in SwiftUI
 - [ ] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
@@ -109,3 +110,16 @@ First UI sketches in `design/sketches/` (Today, player with notes, record,
 Friends, conversation, quiet day, settings, profile; iOS and Android). The
 decisions are in `design/README.md`: no autoplay, throwaway notes, one recording
 for one conversation, time zone on profiles. Copy and logo are still to be done.
+
+### 2026-12-10 (Android round 1a)
+
+Android now runs the sketched UI on sample data: the demo clips are an assets
+source dir (no copies), Navigation Compose replaces the one-screen stub with a
+signed-out and a signed-in graph, and Today/Friends/Conversation/Settings/
+Profile are Material 3 with dynamic colour and a honey-seeded fallback. Player
+and Record are black placeholders with a close button; "Pretend send" attaches
+mum.mp4 so the Your turn -> done -> quiet day flow is walkable now. The demo
+clips' real durations are seeded, so a badge and the eventual player agree.
+Verified on the API 36 emulator in light and dark, signed out and signed in,
+including the photo picker, the time picker and the time zone sheet. Next: the
+same screens on iOS, then round 1b (player with notes, camera record).
