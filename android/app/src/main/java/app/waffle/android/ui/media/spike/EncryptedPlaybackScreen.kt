@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
@@ -45,6 +47,7 @@ import androidx.media3.ui.compose.PlayerSurface
 import app.waffle.android.data.formatDuration
 import app.waffle.android.ui.media.CloseDisc
 import app.waffle.android.ui.media.LightSystemBarIcons
+import app.waffle.android.ui.media.lifecycleOwnerOrNull
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -117,7 +120,7 @@ private class PendingSeek(val targetMs: Long) {
 
 /// SpikePlayerState owns the ExoPlayer and the measurements. It is remembered by
 /// the screen and released with it, so leaving never leaves a decoder running.
-internal class SpikePlayerState(context: Context, media: EncryptedDemoMedia) {
+internal class SpikePlayerState(context: Context, media: EncryptedDemoMedia, openedAt: Long) {
     val player: ExoPlayer = ExoPlayer.Builder(context).build()
 
     var positionMs by mutableStateOf(0L)
@@ -125,8 +128,8 @@ internal class SpikePlayerState(context: Context, media: EncryptedDemoMedia) {
     var durationMs by mutableStateOf(0L)
         private set
 
-    /// Time from prepare to the first frame of the clip, and which signal
-    /// answered it.
+    /// Time from starting fixture loading to the first frame or playing signal,
+    /// including the fixture copy, core open and player preparation.
     var openLatencyMs by mutableStateOf<Long?>(null)
         private set
     var openSignal by mutableStateOf<FirstFrameSignal?>(null)
@@ -140,9 +143,8 @@ internal class SpikePlayerState(context: Context, media: EncryptedDemoMedia) {
     var failure by mutableStateOf<String?>(null)
         private set
 
-    // Opened before prepare, so the open measurement includes the playlist and
-    // the init segment arriving from the core.
-    private val open = Measure(SystemClock.elapsedRealtime())
+    // Started before fixture loading, so this covers the whole opening path.
+    private val open = Measure(openedAt)
     private var pending: PendingSeek? = null
     private var released = false
 
@@ -246,6 +248,7 @@ internal fun EncryptedPlaybackScreen(onClose: () -> Unit) {
     val context = LocalContext.current
     // The copy and every core call block, so they run off the main thread, as
     // every core read does (data/WaffleStore.kt).
+    val openedAt = remember { SystemClock.elapsedRealtime() }
     var opened by remember { mutableStateOf<EncryptedDemoMedia?>(null) }
     var failure by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -275,8 +278,23 @@ internal fun EncryptedPlaybackScreen(onClose: () -> Unit) {
         return
     }
 
-    val state = remember(media) { SpikePlayerState(context, media) }
+    val state = remember(media) { SpikePlayerState(context, media, openedAt) }
     DisposableEffect(state) { onDispose { state.release() } }
+
+    // Watching is foreground work, just as in PlayerScreen. Also pause if the
+    // fixture finished opening after the activity had already stopped.
+    val lifecycleOwner = context.lifecycleOwnerOrNull()
+    DisposableEffect(lifecycleOwner, state) {
+        val owner = lifecycleOwner
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) state.player.pause()
+        }
+        owner?.lifecycle?.addObserver(observer)
+        if (owner != null && !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            state.player.pause()
+        }
+        onDispose { owner?.lifecycle?.removeObserver(observer) }
+    }
 
     Stage(state, media, onClose)
 }

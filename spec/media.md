@@ -225,8 +225,11 @@ heavy load from other emulators (load average ~100).
   per CID.
 - **Decoders:** `c2.goldfish.hevc.decoder` (the emulator's host-backed HEVC)
   and `c2.android.aac.decoder`.
-- **Open → first frame:** 1372 ms cold (including the fixture copy), 904 ms
-  warm.
+- **Player preparation → first frame:** 1372 ms on the first opening,
+  904 ms on a subsequent opening. These historical timings exclude the fixture
+  copy, core source opening and playlist construction: their timer began after
+  those steps. The screen now starts its timer before fixture loading; no new
+  end-to-end measurements have been taken.
 - **Seeks** (0:03, 0:14, 0:29, 0:08, run twice; time to the first rendered
   frame within 1.5 s of the target): 222 / ~805 / 1041 ms min / median / max;
   no errors.
