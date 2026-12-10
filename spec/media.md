@@ -210,3 +210,26 @@ and decrypted all 22 blobs.
   5 minutes unreferenced (a lower bound, not the PDS's actual clean-up time).
 - [x] 4 — one record's 20 segment blobs were all read back and decrypted to
   their original bytes; no per-record blob limit was hit.
+
+### Measured on the iOS simulator
+
+2026-12-10, iPhone simulator (iOS 27.2) on an Apple-silicon Mac, the committed
+demo fixture (35 s, six HEVC segments) through `OpenEncryptedMedia`, DEBUG
+screen Settings → Developer → Encrypted playback test.
+
+- **Delivery:** AVPlayer does not ask an `AVAssetResourceLoaderDelegate` for
+  HLS media segments, so a custom URL scheme stalls on the first segment. The
+  app instead serves the playlist, init and segments from memory over a
+  loopback HTTP server (`127.0.0.1`, random port, random path token, `Range`
+  supported), started and stopped with the player. Decrypted bytes are never
+  written to disk.
+- **Open → first frame:** 573 ms, including opening the record and decrypting
+  the init and first segment.
+- **Exact seeks** (zero tolerance; 0:03, 0:14, 0:29, 0:08, run twice): 47 / 60 /
+  113 ms min / median / max; no stalls. Seeks into a not-yet-played segment
+  (0:14, 0:29) take ~100 ms, which includes the core decrypting it.
+- Simulator numbers: a phone decodes HEVC in hardware but has a slower CPU, so
+  confirm on a device. Audio was not checked by ear.
+
+- [x] 2 (iOS, simulator) — plays and seeks anywhere in well under a second.
+
