@@ -27,6 +27,11 @@
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
 - [ ] CI running `scripts/test-*`
+- [ ] UI round 1a: shell, onboarding, Today, Friends, conversation, settings, profile on sample data (`design/ui-build.md`), iOS + Android
+- [ ] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
+- [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
+- [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
+- [ ] Verify the Eurosky sign-up URL in both apps
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
 ## Log
