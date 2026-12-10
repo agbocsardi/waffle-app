@@ -30,7 +30,8 @@
 - [ ] CI running `scripts/test-*`
 - [x] UI round 1a (Android): onboarding, Today + quiet day, Friends, conversation, invite sheet, Settings, Profile on sample data (`design/ui-build.md`)
 - [x] UI round 1a (iOS): the same screens in SwiftUI
-- [ ] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
+- [x] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
+- [ ] Try real capture on a physical iPhone and Android phone (flip, sound, 2:00 stop, 720p H.264)
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
@@ -176,3 +177,11 @@ so capture itself, the flip button and the timer under real recording still
 need a phone. Android 1b remains.
 Wave 2a merged (`core/store` cache, `core/mobile/client.go` views). Review:
 one nit (unused `personLocation` helper), removed by me; nothing waived.
+
+### 2026-12-10 (UI round 1b merged)
+
+Both apps now run the whole sketched loop on sample data: watch with stamped
+notes, After sheet, record, review, send. GPT-6 Luna reviewed each round; all
+findings were fixed, except Android's clamping of seeded demo times into the
+current round, waived because it only affects sample data. Real capture has run only on the Android emulator's
+virtual camera; iOS capture is unrun (no simulator camera).
