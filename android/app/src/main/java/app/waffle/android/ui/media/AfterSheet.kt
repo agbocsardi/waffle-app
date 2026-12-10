@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,17 +18,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Text
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +40,9 @@ import androidx.compose.ui.unit.dp
 import app.waffle.android.sample.Conversation
 import app.waffle.android.sample.SampleStore
 import app.waffle.android.ui.components.CopyIcon
-import app.waffle.android.ui.theme.Rec
+import app.waffle.android.ui.components.WafflePrimaryButton
+import app.waffle.android.ui.components.WaffleRecordButton
+import app.waffle.android.ui.components.WaffleSecondaryButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -80,22 +79,31 @@ fun AfterSheet(
         store.conversation(waffle.conversationId)?.let { it to waffle }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    // No notes and nothing to do next: there is nothing to say, so the sheet
+    // does not sit there empty.
+    if (notes.isEmpty() && !myTurn && next == null) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        // Material 3.5's drag handle draws a filled plate behind it, which reads
+        // as a grey box on the paper sheet. The sheet is short enough that the
+        // handle is not needed (design/ui-build.md, "Polish (round 1c)").
+        dragHandle = null,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            if (notes.isEmpty()) {
-                Text(
-                    "No notes this time.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
+            // No notes is a normal end to a run: the section simply is not there.
+            if (notes.isNotEmpty()) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -122,7 +130,7 @@ fun AfterSheet(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                    WafflePrimaryButton(
                         onClick = {
                             copyToClipboard(context, copyText)
                             copied = true
@@ -143,7 +151,7 @@ fun AfterSheet(
                             Text("Copy")
                         }
                     }
-                    FilledTonalButton(
+                    WaffleSecondaryButton(
                         onClick = {
                             val share = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
@@ -160,15 +168,7 @@ fun AfterSheet(
                 }
             }
             if (myTurn) {
-                Button(
-                    onClick = onRecord,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Rec,
-                        contentColor = Color.White,
-                    ),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                ) {
+                WaffleRecordButton(onClick = onRecord, modifier = Modifier.fillMaxWidth()) {
                     Box(
                         Modifier
                             .size(9.dp)
