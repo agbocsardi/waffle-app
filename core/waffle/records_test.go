@@ -2,12 +2,15 @@ package waffle
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/agbocsardi/waffle-app/core/blob"
+	"github.com/agbocsardi/waffle-app/core/media"
 )
 
 func cidOf(t *testing.T, s string) string {
@@ -88,16 +91,25 @@ func equalRecords(a, b VideoRecord) bool {
 	if (aAt == nil) != (bAt == nil) || (aAt != nil && *aAt != *bAt) {
 		return false
 	}
-	aP, bP := a.Media.Poster, b.Media.Poster
-	if (aP == nil) != (bP == nil) || (aP != nil && *aP != *bP) {
-		return false
-	}
 	return a.Type == b.Type &&
 		a.CreatedAt == b.CreatedAt &&
 		a.DurationMs == b.DurationMs &&
 		a.Alt == b.Alt &&
-		a.Media.Kind == b.Media.Kind &&
-		a.Media.Video == b.Media.Video
+		equalMedia(a.Media, b.Media)
+}
+
+func equalMedia(a, b Media) bool {
+	aP, bP := a.Poster, b.Poster
+	if (aP == nil) != (bP == nil) || (aP != nil && *aP != *bP) {
+		return false
+	}
+	return a.Kind == b.Kind &&
+		a.Video == b.Video &&
+		a.Scheme == b.Scheme &&
+		a.Init == b.Init &&
+		slices.Equal(a.Segments, b.Segments) &&
+		a.KeyRef == b.KeyRef &&
+		bytes.Equal(a.WrappedKey, b.WrappedKey)
 }
 
 func TestVideoRecordPlainPosterOptional(t *testing.T) {
@@ -147,21 +159,334 @@ func TestVideoRecordRejectsWrongVideoMime(t *testing.T) {
 	}
 }
 
-func TestVideoRecordEncryptedMedia(t *testing.T) {
-	media := `{"$type":"` + TypeEncryptedMedia + `","scheme":"app.waffle.temp.defs#schemeSegmentedAesGcmV1",` +
-		`"video":` + blobJSON(cidOf(t, "ciphertext"), "application/octet-stream", 2048) + `}`
-	raw := []byte(`{"$type":"` + CollectionVideo + `","createdAt":"2026-01-01T00:00:00Z","media":` + media + `}`)
+// octetStream is the mime of every encrypted blob.
+const octetStream = "application/octet-stream"
 
-	record := decodeRecord(t, raw)
+// encryptedInit is a plausible encrypted init blob reference.
+func encryptedInit(t *testing.T) string {
+	t.Helper()
+	return blobJSON(cidOf(t, "init"), octetStream, 1024)
+}
+
+// encryptedSegment builds one encryptedSegment value.
+func encryptedSegment(t *testing.T, seed string, durationMs int64) string {
+	t.Helper()
+	return `{"blob":` + blobJSON(cidOf(t, seed), octetStream, 2048) +
+		`,"durationMs":` + strconv.FormatInt(durationMs, 10) + `}`
+}
+
+// encryptedSegmentsJSON builds a segments array of count entries, all 6000 ms.
+func encryptedSegmentsJSON(t *testing.T, count int) string {
+	t.Helper()
+	items := make([]string, count)
+	for i := range items {
+		items[i] = encryptedSegment(t, "segment-"+strconv.Itoa(i), 6000)
+	}
+	return "[" + strings.Join(items, ",") + "]"
+}
+
+// encryptedMediaJSON builds an app.waffle.temp.defs#encryptedMedia value.
+func encryptedMediaJSON(t *testing.T, scheme, initJSON, segmentsJSON, extras string) string {
+	t.Helper()
+	mediaJSON := `{"$type":"` + TypeEncryptedMedia + `","scheme":"` + scheme + `",` +
+		`"init":` + initJSON + `,"segments":` + segmentsJSON + extras + `}`
+	return mediaJSON
+}
+
+// encryptedRecord wraps a media value in a video record.
+func encryptedRecord(t *testing.T, mediaJSON string) []byte {
+	t.Helper()
+	return []byte(`{"$type":"` + CollectionVideo + `","createdAt":"2026-01-01T00:00:00Z","media":` + mediaJSON + `}`)
+}
+
+func TestVideoRecordEncryptedRoundTrip(t *testing.T) {
+	wrapped := base64.StdEncoding.EncodeToString([]byte("wrapped content key"))
+	mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		`[`+encryptedSegment(t, "seg0", 6000)+`,`+encryptedSegment(t, "seg1", 5000)+`,`+encryptedSegment(t, "seg2", 1234)+`]`,
+		`,"poster":`+blobJSON(cidOf(t, "encrypted-poster"), octetStream, 4096)+
+			`,"keyRef":"group-key-epoch-1","wrappedKey":{"$bytes":"`+wrapped+`"}`)
+
+	record := decodeRecord(t, encryptedRecord(t, mediaJSON))
+	if err := record.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
 	if record.Media.Kind != MediaKindEncrypted {
 		t.Fatalf("Media.Kind = %q, want %q", record.Media.Kind, MediaKindEncrypted)
 	}
-	if record.Media.Video.Ref.Link != "" || record.Media.Poster != nil {
-		t.Fatalf("encrypted media decoded further: %+v", record.Media)
+	if record.Media.Scheme != media.Scheme {
+		t.Fatalf("Media.Scheme = %q", record.Media.Scheme)
 	}
-	// Recognised media is a readable record, even though it is not playable yet.
+	if record.Media.Init.Size != 1024 || record.Media.Init.MimeType != octetStream {
+		t.Fatalf("Media.Init = %+v", record.Media.Init)
+	}
+	wantDurations := []int64{6000, 5000, 1234}
+	if len(record.Media.Segments) != len(wantDurations) {
+		t.Fatalf("Media.Segments = %+v, want %d entries", record.Media.Segments, len(wantDurations))
+	}
+	for i, want := range wantDurations {
+		if got := record.Media.Segments[i].DurationMs; got != want {
+			t.Fatalf("segment %d duration = %d, want %d", i, got, want)
+		}
+		if err := blob.ValidateCID(record.Media.Segments[i].Blob.Ref.Link); err != nil {
+			t.Fatalf("segment %d CID: %v", i, err)
+		}
+	}
+	if record.Media.Poster == nil || record.Media.Poster.Size != 4096 {
+		t.Fatalf("Media.Poster = %+v, want the encrypted poster", record.Media.Poster)
+	}
+	if record.Media.KeyRef != "group-key-epoch-1" {
+		t.Fatalf("Media.KeyRef = %q", record.Media.KeyRef)
+	}
+	if string(record.Media.WrappedKey) != "wrapped content key" {
+		t.Fatalf("Media.WrappedKey = %q", record.Media.WrappedKey)
+	}
+	if !record.Media.Playable() {
+		t.Fatal("Playable = false for media of the known scheme")
+	}
+
+	// Encrypted media must marshal back to the shape it was read in.
+	again, err := json.Marshal(record)
+	if err != nil {
+		t.Fatalf("marshal record: %v", err)
+	}
+	if got := decodeRecord(t, again); !equalRecords(got, record) {
+		t.Fatalf("round trip lost data:\n got %+v\nwant %+v", got.Media, record.Media)
+	}
+	// The wrapped key is an atproto bytes value, not a base64 string.
+	var reMarshal struct {
+		Media struct {
+			WrappedKey struct {
+				Bytes string `json:"$bytes"`
+			} `json:"wrappedKey"`
+		} `json:"media"`
+	}
+	if err := json.Unmarshal(again, &reMarshal); err != nil {
+		t.Fatalf("re-decode: %v", err)
+	}
+	if reMarshal.Media.WrappedKey.Bytes != wrapped {
+		t.Fatalf("wrappedKey = %q, want $bytes %q", reMarshal.Media.WrappedKey.Bytes, wrapped)
+	}
+}
+
+func TestVideoRecordEncryptedUnknownSchemeDecodesNotPlayable(t *testing.T) {
+	mediaJSON := encryptedMediaJSON(t, "app.example.other#schemeV9", encryptedInit(t),
+		encryptedSegmentsJSON(t, 2), "")
+	record := decodeRecord(t, encryptedRecord(t, mediaJSON))
 	if err := record.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+	if record.Media.Scheme != "app.example.other#schemeV9" {
+		t.Fatalf("Media.Scheme = %q", record.Media.Scheme)
+	}
+	if len(record.Media.Segments) != 2 {
+		t.Fatalf("Media.Segments = %+v, want 2 entries", record.Media.Segments)
+	}
+	if record.Media.Playable() {
+		t.Fatal("Playable = true for an unknown scheme")
+	}
+
+	// The lexicon's blob and duration limits hold whatever the scheme: another
+	// scheme does not make a malformed record acceptable.
+	bad := encryptedMediaJSON(t, "app.example.other#schemeV9", encryptedInit(t),
+		`[`+encryptedSegment(t, "segment", 0)+`]`, "")
+	if err := decodeRecord(t, encryptedRecord(t, bad)).Validate(); err == nil {
+		t.Fatal("Validate accepted an out-of-range duration under an unknown scheme")
+	}
+}
+
+func TestVideoRecordPlayable(t *testing.T) {
+	plain := decodeRecord(t, plainRecord(t, VideoMimeType, nil, ""))
+	if !plain.Media.Playable() {
+		t.Fatal("plain media with a valid video blob is not playable")
+	}
+	badPlain := decodeRecord(t, plainRecord(t, "video/webm", nil, ""))
+	if badPlain.Media.Playable() {
+		t.Fatal("plain media with a wrong mime is playable")
+	}
+	unknown := decodeRecord(t, []byte(`{"$type":"`+CollectionVideo+`","createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.example.other#media"}}`))
+	if unknown.Media.Playable() {
+		t.Fatal("unknown media is playable")
+	}
+}
+
+func TestVideoRecordRejectsInvalidEncryptedMedia(t *testing.T) {
+	init := encryptedInit(t)
+	seg := encryptedSegment(t, "segment", 6000)
+	badInit := func(link, mime string, size int64) string { return blobJSON(link, mime, size) }
+	badSegment := func(link, mime string, size, durationMs int64) string {
+		return `{"blob":` + blobJSON(link, mime, size) + `,"durationMs":` + strconv.FormatInt(durationMs, 10) + `}`
+	}
+
+	cases := map[string]string{
+		"missing init":        `{"$type":"` + TypeEncryptedMedia + `","scheme":"` + media.Scheme + `","segments":[` + seg + `]}`,
+		"init wrong mime":     encryptedMediaJSON(t, media.Scheme, badInit(cidOf(t, "init"), VideoMimeType, 1024), `[`+seg+`]`, ""),
+		"init zero size":      encryptedMediaJSON(t, media.Scheme, badInit(cidOf(t, "init"), octetStream, 0), `[`+seg+`]`, ""),
+		"init negative size":  encryptedMediaJSON(t, media.Scheme, badInit(cidOf(t, "init"), octetStream, -5), `[`+seg+`]`, ""),
+		"init too big":        encryptedMediaJSON(t, media.Scheme, badInit(cidOf(t, "init"), octetStream, maxInitBytes+1), `[`+seg+`]`, ""),
+		"init bad CID":        encryptedMediaJSON(t, media.Scheme, badInit("not-a-cid", octetStream, 1024), `[`+seg+`]`, ""),
+		"missing segments":    `{"$type":"` + TypeEncryptedMedia + `","scheme":"` + media.Scheme + `","init":` + init + `}`,
+		"empty segments":      encryptedMediaJSON(t, media.Scheme, init, `[]`, ""),
+		"too many segments":   encryptedMediaJSON(t, media.Scheme, init, encryptedSegmentsJSON(t, maxSegments+1), ""),
+		"segments not array":  encryptedMediaJSON(t, media.Scheme, init, `{}`, ""),
+		"segment wrong mime":  encryptedMediaJSON(t, media.Scheme, init, `[`+badSegment(cidOf(t, "segment"), VideoMimeType, 2048, 6000)+`]`, ""),
+		"segment zero size":   encryptedMediaJSON(t, media.Scheme, init, `[`+badSegment(cidOf(t, "segment"), octetStream, 0, 6000)+`]`, ""),
+		"segment too big":     encryptedMediaJSON(t, media.Scheme, init, `[`+badSegment(cidOf(t, "segment"), octetStream, maxSegmentBytes+1, 6000)+`]`, ""),
+		"segment bad CID":     encryptedMediaJSON(t, media.Scheme, init, `[`+badSegment("../etc/passwd", octetStream, 2048, 6000)+`]`, ""),
+		"segment duration 0":  encryptedMediaJSON(t, media.Scheme, init, `[`+encryptedSegment(t, "segment", 0)+`]`, ""),
+		"segment duration -1": encryptedMediaJSON(t, media.Scheme, init, `[`+encryptedSegment(t, "segment", -1)+`]`, ""),
+		"segment duration too long": encryptedMediaJSON(t, media.Scheme, init,
+			`[`+encryptedSegment(t, "segment", maxSegmentDurationMs+1)+`]`, ""),
+		"segment duration not an integer": encryptedMediaJSON(t, media.Scheme, init,
+			`[{"blob":`+blobJSON(cidOf(t, "segment"), octetStream, 2048)+`,"durationMs":"6000"}]`, ""),
+		"segment missing duration": encryptedMediaJSON(t, media.Scheme, init,
+			`[{"blob":`+blobJSON(cidOf(t, "segment"), octetStream, 2048)+`}]`, ""),
+	}
+	for name, mediaJSON := range cases {
+		t.Run(name, func(t *testing.T) {
+			record := decodeRecord(t, encryptedRecord(t, mediaJSON))
+			if record.Media.Kind != MediaKindEncrypted {
+				t.Fatalf("Media.Kind = %q, want %q", record.Media.Kind, MediaKindEncrypted)
+			}
+			if err := record.Validate(); err == nil {
+				t.Fatal("Validate accepted invalid encrypted media")
+			}
+			if record.Media.Playable() {
+				t.Fatal("Playable = true for invalid encrypted media")
+			}
+		})
+	}
+}
+
+func TestVideoRecordAcceptEncryptedMediaAtLimits(t *testing.T) {
+	mediaJSON := encryptedMediaJSON(t, media.Scheme,
+		blobJSON(cidOf(t, "init"), octetStream, maxInitBytes),
+		`[`+`{"blob":`+blobJSON(cidOf(t, "segment"), octetStream, maxSegmentBytes)+`,"durationMs":`+strconv.Itoa(maxSegmentDurationMs)+`}]`,
+		`,"poster":`+blobJSON(cidOf(t, "poster"), octetStream, maxEncryptedPosterBytes))
+	record := decodeRecord(t, encryptedRecord(t, mediaJSON))
+	if err := record.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if record.Media.Poster == nil {
+		t.Fatal("poster at maxSize dropped")
+	}
+	if !record.Media.Playable() {
+		t.Fatal("Playable = false at the limits")
+	}
+
+	// A single one-millisecond segment is the smallest valid playlist.
+	one := encryptedMediaJSON(t, media.Scheme, encryptedInit(t), `[`+encryptedSegment(t, "segment", 1)+`]`, "")
+	if err := decodeRecord(t, encryptedRecord(t, one)).Validate(); err != nil {
+		t.Fatalf("smallest playlist: Validate: %v", err)
+	}
+
+	// maxSegments entries are allowed.
+	full := encryptedMediaJSON(t, media.Scheme, encryptedInit(t), encryptedSegmentsJSON(t, maxSegments), "")
+	if err := decodeRecord(t, encryptedRecord(t, full)).Validate(); err != nil {
+		t.Fatalf("maxSegments: Validate: %v", err)
+	}
+}
+
+func TestVideoRecordDropsInvalidEncryptedPoster(t *testing.T) {
+	cid := cidOf(t, "poster")
+	for name, poster := range map[string]string{
+		"jpeg":     blobJSON(cid, "image/jpeg", 56),
+		"zero":     blobJSON(cid, octetStream, 0),
+		"too big":  blobJSON(cid, octetStream, maxEncryptedPosterBytes+1),
+		"bad CID":  blobJSON("not-a-cid", octetStream, 56),
+		"not blob": `"poster"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+				encryptedSegmentsJSON(t, 1), `,"poster":`+poster)
+			record := decodeRecord(t, encryptedRecord(t, mediaJSON))
+			if record.Media.Poster != nil {
+				t.Fatalf("Media.Poster = %+v, want nil", record.Media.Poster)
+			}
+			if err := record.Validate(); err != nil {
+				t.Fatalf("a bad poster failed the record: %v", err)
+			}
+		})
+	}
+}
+
+func TestVideoRecordDecodesWrappedKey(t *testing.T) {
+	key := bytes.Repeat([]byte{7}, 32)
+	encoded := base64.StdEncoding.EncodeToString(key)
+
+	cases := map[string]struct {
+		value string
+		want  []byte
+	}{
+		"valid":           {`{"$bytes":"` + encoded + `"}`, key},
+		"empty":           {`{"$bytes":""}`, []byte{}},
+		"bad base64":      {`{"$bytes":"!!!!"}`, nil},
+		"unpadded base64": {`{"$bytes":"` + strings.TrimRight(encoded, "=") + `"}`, nil},
+		"missing member":  {`{}`, nil},
+		"not an object":   {`"` + encoded + `"`, nil},
+		"not a string":    {`{"$bytes":42}`, nil},
+		"null":            {`null`, nil},
+		"too long":        {`{"$bytes":"` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, maxWrappedKeyBytes+1)) + `"}`, nil},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+				encryptedSegmentsJSON(t, 1), `,"wrappedKey":`+c.value)
+			record := decodeRecord(t, encryptedRecord(t, mediaJSON))
+			if !bytes.Equal(record.Media.WrappedKey, c.want) {
+				t.Fatalf("WrappedKey = %q, want %q", record.Media.WrappedKey, c.want)
+			}
+			// A missing wrap is not a broken record: it only leaves the reader
+			// without the key, and its meaning is still undecided.
+			if err := record.Validate(); err != nil {
+				t.Fatalf("Validate: %v", err)
+			}
+		})
+	}
+
+	// A wrapped key at maxLength is kept.
+	atLimit := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, maxWrappedKeyBytes))
+	mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		encryptedSegmentsJSON(t, 1), `,"wrappedKey":{"$bytes":"`+atLimit+`"}`)
+	if got := decodeRecord(t, encryptedRecord(t, mediaJSON)).Media.WrappedKey; len(got) != maxWrappedKeyBytes {
+		t.Fatalf("wrapped key at maxLength = %d bytes, want %d", len(got), maxWrappedKeyBytes)
+	}
+}
+
+func TestVideoRecordDropsOverlongKeyRef(t *testing.T) {
+	atLimit := strings.Repeat("k", maxKeyRefBytes)
+	kept := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		encryptedSegmentsJSON(t, 1), `,"keyRef":"`+atLimit+`"`)))
+	if kept.Media.KeyRef != atLimit {
+		t.Fatal("keyRef at maxLength dropped")
+	}
+	tooLong := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		encryptedSegmentsJSON(t, 1), `,"keyRef":"`+atLimit+`x"`)))
+	if tooLong.Media.KeyRef != "" {
+		t.Fatalf("overlong keyRef kept: %d bytes", len(tooLong.Media.KeyRef))
+	}
+}
+
+func TestVideoRecordEncryptedMediaMarshalShapes(t *testing.T) {
+	// Unknown media still marshals as an empty object, and is never encrypted
+	// by accident.
+	unknown := decodeRecord(t, []byte(`{"$type":"`+CollectionVideo+`","createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.example.other#media"}}`))
+	out, err := json.Marshal(unknown.Media)
+	if err != nil {
+		t.Fatalf("marshal unknown media: %v", err)
+	}
+	if string(out) != "{}" {
+		t.Fatalf("unknown media marshalled as %s", out)
+	}
+
+	// An encrypted media with no segments (never valid, but decoded) writes an
+	// explicit empty list rather than failing to marshal.
+	empty := Media{Kind: MediaKindEncrypted, Scheme: media.Scheme, Segments: []Segment{}}
+	out, err = json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty encrypted media: %v", err)
+	}
+	if !strings.Contains(string(out), `"segments":[]`) {
+		t.Fatalf("encrypted media marshalled as %s", out)
 	}
 }
 
