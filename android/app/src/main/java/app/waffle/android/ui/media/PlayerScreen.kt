@@ -25,8 +25,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -271,15 +269,48 @@ fun PlayerScreen(
         }
     }
 
+    // A line typed but not sent is still a note: whatever ends the run (the
+    // last waffle finishing, the player moving on, the X) files it first, with
+    // the stamp it was typed at, so it reaches the After sheet.
+    val addNotes: () -> Unit = {
+        val text = field.text.toString().trim()
+        if (text.isNotEmpty()) {
+            val (index, position) = typingFrom ?: (state.index to state.positionMs)
+            notes += Note(
+                stamp = formatDuration(Duration.ofMillis(position)),
+                text = text,
+                sender = items[index.coerceIn(items.indices)].author.name,
+            )
+            field.clearText()
+            typingFrom = state.index to state.positionMs
+        }
+    }
+    val submit = {
+        addNotes()
+        // Done also means "back to watching": dropping focus closes the keyboard
+        // and, with pausing while typing on, starts the picture again.
+        focusManager.clearFocus()
+    }
+
+    // One waffle ends and the next starts: the note being written belongs to
+    // where typing began, so it is filed before the sender changes.
+    LaunchedEffect(state.index) {
+        if (field.text.isNotEmpty()) addNotes()
+    }
+
     // The last waffle ended: the After sheet takes over. Nothing autoplays, so
     // the sheet is where this screen stops.
     LaunchedEffect(state.ended) {
-        if (state.ended) showAfter = true
+        if (state.ended) {
+            addNotes()
+            showAfter = true
+        }
     }
 
     val waffle = items[state.index.coerceIn(items.indices)]
     val conversation = store.conversation(waffle.conversationId)
     val close = {
+        addNotes()
         if (notes.isEmpty()) {
             onClose()
         } else {
@@ -288,20 +319,6 @@ fun PlayerScreen(
             state.pause()
             showAfter = true
         }
-    }
-    val submit = {
-        val lines = field.text.toString().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        if (lines.isNotEmpty()) {
-            val (index, position) = typingFrom ?: (state.index to state.positionMs)
-            val stamp = formatDuration(Duration.ofMillis(position))
-            val sender = items[index.coerceIn(items.indices)].author.name
-            lines.forEach { notes += Note(stamp = stamp, text = it, sender = sender) }
-            field.clearText()
-            typingFrom = state.index to state.positionMs
-        }
-        // Done also means "back to watching": dropping focus closes the keyboard
-        // and, with pausing while typing on, starts the picture again.
-        focusManager.clearFocus()
     }
     val copyNotes = {
         if (notes.isNotEmpty()) {
@@ -354,7 +371,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Segments(items, state.index, state.positionMs, state.durationMs)
@@ -381,19 +398,7 @@ fun PlayerScreen(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                IconButton(
-                    onClick = close,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .background(Color.Black.copy(alpha = 0.25f), CircleShape),
-                ) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = "Close",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                CloseDisc(onClick = close)
             }
         }
         Column(
@@ -419,13 +424,12 @@ fun PlayerScreen(
                             state.pause()
                             pausedForTyping = true
                         }
-                    } else {
-                        if (pausedForTyping) {
-                            state.play()
-                            pausedForTyping = false
-                        }
-                        typingFrom = null
+                    } else if (pausedForTyping) {
+                        state.play()
+                        pausedForTyping = false
                     }
+                    // Blur keeps the stamp: text typed here and filed by a clip
+                    // ending still belongs to where it was typed.
                 },
             )
         }
@@ -537,8 +541,10 @@ private fun NoteField(
                 // Honey is the app's one accent, and here it marks where the next
                 // stamped line starts.
                 cursorBrush = SolidColor(Honey),
-                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                // One line per note: the keyboard's action files it and
+                // clears the field, and Enter never inserts a newline.
+                lineLimits = TextFieldLineLimits.SingleLine,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 onKeyboardAction = KeyboardActionHandler { onSubmit() },
             )
         }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +32,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.theme.WaffleTheme
 
 // SignInScreen asks only for the account identity: the core resolves a handle, a
@@ -107,7 +107,7 @@ fun SignInScreen(
             }
         }
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-            Button(
+            WafflePrimaryButton(
                 onClick = { onSignIn(handle) },
                 enabled = !busy && handle.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),

@@ -50,6 +50,7 @@ import app.waffle.android.data.turnSubtitle
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
+import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.theme.Honey
 import app.waffle.android.ui.theme.Rec
 import java.time.LocalDate
@@ -225,7 +226,12 @@ private fun NewCarousel(
         val waffle = new[index]
         NewTile(
             waffle = waffle,
-            groupName = store.conversation(waffle.conversationId)?.title,
+            // A direct conversation is already named after the sender, so the
+            // second line would just say the name twice. Only a group adds
+            // something ("Anna / Climbing crew").
+            groupName = store.conversation(waffle.conversationId)
+                ?.takeIf { it.kind == Conversation.Kind.Group }
+                ?.title,
             onClick = { onPlay(waffle.conversationId) },
         )
     }
@@ -332,22 +338,16 @@ private fun TurnRow(
             Text(
                 conversation.title,
                 style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
+            // Both lines wrap rather than cut off: a long group name or
+            // "Already sent · 11:26 pm there" on a narrow phone stays readable.
             Text(
                 turnSubtitle(turn, store.zone),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
-        Button(
-            onClick = onRecord,
-            shape = RoundedCornerShape(20.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        ) {
+        WafflePrimaryButton(onClick = onRecord) {
             Box(
                 Modifier
                     .size(8.dp)

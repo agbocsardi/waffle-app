@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -19,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.waffle.android.ui.components.WafflePrimaryButton
 
 // Invites are out of scope for round 1a, so the sheet is honest about it: the
 // field takes a handle and the button says the rest is coming. The core will
@@ -58,7 +58,7 @@ fun InviteSheet(onDismiss: () -> Unit) {
                 leadingIcon = { Text("@") },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
+            WafflePrimaryButton(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) {
                 Text("Coming soon")
             }
         }
