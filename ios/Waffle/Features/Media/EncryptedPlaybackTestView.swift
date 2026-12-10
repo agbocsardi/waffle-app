@@ -3,8 +3,8 @@ import SwiftUI
 
 /// DEBUG-only spike screen (Settings → Developer): the bundled encrypted demo,
 /// decrypted by the core, played as local HLS by AVPlayer, with a scrubber and
-/// exact seeks that print how long the first frame took (`spec/media.md` § The
-/// spike must prove, item 2).
+/// exact seeks timed using a playback-position proxy, not rendered frames
+/// (`spec/media.md` § The spike must prove, item 2).
 struct EncryptedPlaybackTestView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model = EncryptedPlaybackModel()
@@ -119,9 +119,9 @@ struct EncryptedPlaybackTestView: View {
                     .foregroundStyle(.red)
             }
             HStack(spacing: 16) {
-                reading("Open → first frame", text(model.openMs))
+                reading("Open → playback (proxy)", text(model.openMs))
                 if let summary = seekSummary {
-                    reading("Seek min / median / max", summary)
+                    reading("Seek proxy min / median / max", summary)
                 }
                 reading("Stalls", "\(model.stalls)")
             }

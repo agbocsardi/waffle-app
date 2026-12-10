@@ -121,7 +121,8 @@ follow soon after the last upload (spike: measure that window).
   blobs, and hands the app plain fMP4 bytes.
 - The app builds a local HLS media playlist (`EXT-X-MAP` for the init, one
   `EXTINF` per segment) and plays it with the system player: AVPlayer through a
-  custom resource loader on iOS, Media3 with a custom data source on Android.
+  loopback HTTP server on iOS (the resource-loader approach did not deliver HLS
+  segments in the simulator spike), Media3 with a custom data source on Android.
 - New waffles are fetched in the background when they arrive, so most play from
   local storage. Opening one before then streams segment by segment.
 
@@ -166,7 +167,7 @@ seg5.m4s
   decimals, in play order.
 - `EXT-X-ENDLIST` in the same write: the video is not live, so the player must
   not wait for more segments.
-- The URIs are the app's own names. Its resource loader (iOS) or data source
+- The URIs are the app's own names. Its loopback server (iOS) or data source
   (Android) maps `init.mp4` to `CodecInit()` and `seg<i>.m4s` to `Segment(i)`, so
   neither ever sees a sealed blob.
 - A seek to `positionMs` uses `SegmentAt(positionMs)` to know which segment must
@@ -223,13 +224,16 @@ screen Settings → Developer → Encrypted playback test.
   loopback HTTP server (`127.0.0.1`, random port, random path token, `Range`
   supported), started and stopped with the player. Decrypted bytes are never
   written to disk.
-- **Open → first frame:** 573 ms, including opening the record and decrypting
-  the init and first segment.
-- **Exact seeks** (zero tolerance; 0:03, 0:14, 0:29, 0:08, run twice): 47 / 60 /
-  113 ms min / median / max; no stalls. Seeks into a not-yet-played segment
-  (0:14, 0:29) take ~100 ms, which includes the core decrypting it.
+- **Open → playback-position proxy:** 573 ms, including opening the record
+  and decrypting the init and first segment. The timer stops when playback is
+  `.playing` and its position advances past zero, not on a rendered-frame signal.
+- **Exact-seek playback-position proxy** (zero tolerance; 0:03, 0:14, 0:29,
+  0:08, run twice): 47 / 60 / 113 ms min / median / max. The timer stops when
+  playback is `.playing` within 0.2 s of the target; this is not visible-frame
+  latency. Seeks into a not-yet-played segment (0:14, 0:29) take ~100 ms,
+  including the core decrypting it.
 - Simulator numbers: a phone decodes HEVC in hardware but has a slower CPU, so
   confirm on a device. Audio was not checked by ear.
 
-- [x] 2 (iOS, simulator) — plays and seeks anywhere in well under a second.
-
+- [x] 2 (iOS, simulator) — plays and seeks; the playback-position proxy is
+  well under a second. Visible-frame latency still needs verification on a device.
