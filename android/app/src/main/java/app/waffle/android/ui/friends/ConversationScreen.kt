@@ -84,8 +84,12 @@ fun ConversationScreen(
                 }
             },
         )
-        val loaded = detail ?: return@Column
-        val conversation = loaded.conversation
+        // The header is drawn from the conversation the list already showed,
+        // so the page arrives whole; only the rounds wait for the read.
+        val conversation = detail?.conversation
+            ?: store.conversation(conversationID)
+            ?: return@Column
+        val rounds = detail?.rounds.orEmpty()
         LazyColumn(
             // The last round has to clear the gesture bar, so its padding is
             // part of the content, not the viewport.
@@ -95,7 +99,7 @@ fun ConversationScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item { Header(store, conversation) }
-            items(loaded.rounds, key = { it.startMs }) { round ->
+            items(rounds, key = { it.startMs }) { round ->
                 RoundSection(
                     store = store,
                     conversation = conversation,
