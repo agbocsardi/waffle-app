@@ -13,7 +13,13 @@ targets:
   Waffle:
     type: application
     platform: iOS
-    sources: [Waffle]
+    sources:
+      - path: Waffle
+      # The demo clips, copied as the folder `demo` so the app can load them by
+      # subdirectory (SampleStore.demoClipURL).
+      - path: ../fixtures/videos/demo
+        type: folder
+        buildPhase: resources
     info:
       path: Waffle/Info.plist
       properties:
