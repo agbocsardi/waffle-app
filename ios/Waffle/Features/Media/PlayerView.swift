@@ -99,23 +99,11 @@ struct PlayerView: View {
         .padding(.bottom, 8)
     }
 
+    /// Its own view, so the 10 Hz playback clock only redraws the bar, not
+    /// the notes and the field under it.
     private func segments(_ model: PlayerModel) -> some View {
-        HStack(spacing: 3) {
-            ForEach(model.waffles.indices, id: \.self) { segment in
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(.white.opacity(0.35))
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(.white)
-                                .frame(width: proxy.size.width * model.progress(at: segment))
-                        }
-                }
-                .frame(height: 3)
-            }
-        }
-        .animation(.linear(duration: 0.1), value: model.currentTime)
-        .padding(.top, 4)
+        PlayerSegments(model: model)
+            .padding(.top, 4)
     }
 
     private func header(_ model: PlayerModel) -> some View {
@@ -295,6 +283,29 @@ struct PlayerView: View {
         }
         parts.append(Formats.duration(model.duration))
         return parts.joined(separator: " · ")
+    }
+}
+
+/// One bar per waffle in the sitting, filled as it plays.
+private struct PlayerSegments: View {
+    let model: PlayerModel
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(model.waffles.indices, id: \.self) { segment in
+                Capsule()
+                    .fill(.white.opacity(0.35))
+                    .overlay {
+                        GeometryReader { proxy in
+                            Capsule()
+                                .fill(.white)
+                                .frame(width: proxy.size.width * model.progress(at: segment))
+                        }
+                    }
+                    .frame(height: 3)
+            }
+        }
+        .animation(.linear(duration: 0.1), value: model.currentTime)
     }
 }
 

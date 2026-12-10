@@ -38,6 +38,9 @@ final class PlayerModel {
     private let store: WaffleStore
     private var clipDurations: [Waffle.ID: TimeInterval] = [:]
     private var portraitClips: [Waffle.ID: Bool] = [:]
+    /// Parsed clips, so moving to the next or previous waffle starts at once
+    /// instead of reading the file's header first.
+    private var assets: [Waffle.ID: AVURLAsset] = [:]
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var pausedForTyping = false
@@ -184,7 +187,8 @@ final class PlayerModel {
         currentTime = 0
         typingAnchor = nil
 
-        let item = AVPlayerItem(url: waffles[newIndex].fileURL)
+        let waffle = waffles[newIndex]
+        let item = AVPlayerItem(asset: asset(for: waffle))
         player.replaceCurrentItem(with: item)
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -193,8 +197,21 @@ final class PlayerModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.itemDidEnd() }
         }
-        inspect(item, id: waffles[newIndex].id)
+        inspect(waffle)
         if autoplay { play() }
+        // The next waffle is the likely tap: have it parsed before then.
+        if waffles.indices.contains(newIndex + 1) {
+            inspect(waffles[newIndex + 1])
+        }
+    }
+
+    private func asset(for waffle: Waffle) -> AVURLAsset {
+        if let asset = assets[waffle.id] {
+            return asset
+        }
+        let asset = AVURLAsset(url: waffle.fileURL)
+        assets[waffle.id] = asset
+        return asset
     }
 
     private func itemDidEnd() {
@@ -220,9 +237,12 @@ final class PlayerModel {
     }
 
     /// Asks the clip how long it is and which way up, so the segment bar and the
-    /// fill rule match the file rather than the store's estimate.
-    private func inspect(_ item: AVPlayerItem, id: Waffle.ID) {
-        let asset = item.asset
+    /// fill rule match the file rather than the store's estimate. Loading these
+    /// also parses the file, which is what makes a preloaded clip start at once.
+    private func inspect(_ waffle: Waffle) {
+        let id = waffle.id
+        guard clipDurations[id] == nil else { return }
+        let asset = asset(for: waffle)
         Task { [weak self] in
             guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return }
             guard let size = try? await track.load(.naturalSize),
@@ -261,7 +281,15 @@ final class PlayerModel {
 enum MediaAudio {
     static func prepareForPlayback() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
+        // Setting the category is a round trip to the media server, so it is
+        // only made when something (the camera) changed it.
+        if session.category != .playback || session.mode != .moviePlayback {
+            try? session.setCategory(.playback, mode: .moviePlayback)
+        }
+        // Activating can block for a noticeable moment, and playback would
+        // activate the session itself, so it never holds up the main thread.
+        Task.detached(priority: .userInitiated) {
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
     }
 }
