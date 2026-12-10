@@ -8,6 +8,10 @@ struct SettingsView: View {
     @Environment(Preferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
 
+    #if DEBUG
+    @State private var showEncryptedPlayback = false
+    #endif
+
     var body: some View {
         @Bindable var preferences = preferences
         NavigationStack {
@@ -53,6 +57,16 @@ struct SettingsView: View {
                     Toggle("Pause while I type", isOn: $preferences.pauseWhileTyping)
                 }
 
+                #if DEBUG
+                // Spike only (spec/media.md): the encrypted demo from the Go
+                // core through AVPlayer. Never in a Release build.
+                Section("Developer") {
+                    Button("Encrypted playback test") {
+                        showEncryptedPlayback = true
+                    }
+                }
+                #endif
+
                 Section("Account") {
                     LabeledContent("Signed in", value: providerHost)
                     Button("Sign out", role: .destructive) {
@@ -76,6 +90,11 @@ struct SettingsView: View {
                     ProgressView()
                 }
             }
+            #if DEBUG
+            .fullScreenCover(isPresented: $showEncryptedPlayback) {
+                EncryptedPlaybackTestView()
+            }
+            #endif
         }
     }
 

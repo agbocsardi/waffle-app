@@ -20,6 +20,11 @@ targets:
       - path: ../fixtures/videos/demo
         type: folder
         buildPhase: resources
+      # The encrypted media spike's demo record and its blobs, as the folder
+      # `demo-encrypted` (EncryptedMediaSession.bundledDemoFolder). No copies.
+      - path: ../fixtures/media/demo-encrypted
+        type: folder
+        buildPhase: resources
     info:
       path: Waffle/Info.plist
       properties:
