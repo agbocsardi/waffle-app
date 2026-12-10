@@ -40,7 +40,11 @@ private struct WaffleButtonBody: View {
             .foregroundStyle(foreground)
             .background {
                 ZStack {
+                    // The shadow is cast by the plain shape only: on the whole
+                    // button it would be computed from the composited label,
+                    // gradient and strokes on every frame of a press or scroll.
                     shape.fill(fill)
+                        .shadow(color: shadow, radius: 8, y: 2.5)
                     // About 8% lighter at the top, a shade darker at the bottom.
                     shape.fill(
                         LinearGradient(
@@ -71,7 +75,6 @@ private struct WaffleButtonBody: View {
                     shape.stroke(border, lineWidth: 1)
                 }
             }
-            .shadow(color: shadow, radius: 8, y: 2.5)
             .opacity(isEnabled ? 1 : 0.45)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.spring(response: 0.3, dampingFraction: 0.62), value: configuration.isPressed)
