@@ -14,6 +14,7 @@ struct RecordView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: CameraModel?
     @State private var isSending = false
+    @State private var sendFailed = false
     @State private var isSent = false
 
     var body: some View {
@@ -22,7 +23,13 @@ struct RecordView: View {
 
             if let model {
                 if let url = model.recordedURL {
-                    ReviewView(url: url, isSending: isSending, onRetake: retake, onSend: send)
+                    ReviewView(
+                        url: url,
+                        isSending: isSending,
+                        sendFailed: sendFailed,
+                        onRetake: retake,
+                        onSend: send
+                    )
                 } else {
                     camera(model)
                 }
@@ -206,10 +213,15 @@ struct RecordView: View {
     private func send() {
         guard let url = model?.recordedURL, !isSending else { return }
         isSending = true
+        sendFailed = false
         Task {
             let sent = await store.send(to: conversation.id, fileURL: url)
             isSending = false
-            guard sent else { return }
+            // The clip stays on Review with Send still there to try again.
+            guard sent else {
+                sendFailed = true
+                return
+            }
             isSent = true
             if let onSent {
                 onSent()

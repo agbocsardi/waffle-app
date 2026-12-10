@@ -6,6 +6,8 @@ import SwiftUI
 struct ReviewView: View {
     let url: URL
     var isSending: Bool
+    /// The core would not take the clip; the buttons stay, so trying again is one tap.
+    var sendFailed = false
     var onRetake: () -> Void
     var onSend: () -> Void
 
@@ -19,8 +21,15 @@ struct ReviewView: View {
             PlayerSurface(player: player, fills: true)
                 .ignoresSafeArea()
 
-            VStack {
+            VStack(spacing: 10) {
                 Spacer(minLength: 0)
+                if sendFailed {
+                    Text("Couldn't save. Try again.")
+                        .font(.footnote)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                }
                 HStack(spacing: 10) {
                     Button(action: onRetake) {
                         Text("Retake")
