@@ -25,7 +25,7 @@
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
 - [x] Media format decided: HEVC + AAC, HLS-style encrypted segments (`spec/media.md`, lexicon `encryptedMedia`)
 - [ ] Media spike (`spec/media.md` § "The spike must prove"): HEVC fMP4 segments from both encoders, decrypted local-playlist playback with ~1 s seek on real phones, blob upload + orphan window on Snowglobe
-- [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (iOS `CameraModel.maximumDuration` hard-stops at 120 s today)
+- [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (Android done: CameraX HEVC, 2.5 Mbps cap, 24 fps cap, 100-minute hard stop; iOS `CameraModel.maximumDuration` still hard-stops at 120 s)
 - [ ] Group key management, `spec/group-keys.md`
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
@@ -33,6 +33,8 @@
 - [x] UI round 1a (Android): onboarding, Today + quiet day, Friends, conversation, invite sheet, Settings, Profile on sample data (`design/ui-build.md`)
 - [x] UI round 1a (iOS): the same screens in SwiftUI
 - [x] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
+- [x] UI round 1c polish (Android): shared depth buttons, custom typography, honey-only scheme, insets, player/after/review/record fixes (`design/ui-build.md`)
+- [ ] UI round 1c polish (iOS): the same round in SwiftUI
 - [ ] Try real capture on a physical iPhone and Android phone (flip, sound, 2:00 stop, 720p H.264)
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
@@ -197,3 +199,26 @@ Checked PDS blob limits: Bluesky advertises 300 MB; Eurosky, Northsky
 per-blob limit matters. No hard length cut-off; 2:00 is a target. Written up in
 `spec/media.md`; lexicon `encryptedMedia` rewritten (lint-clean with goat).
 Encryption details and playback are a proposal for the media spike to prove.
+
+### 2026-12-10 (UI round 1c, Android)
+
+Polished the Android app on the user's three complaints: kerning, overlapping
+shapes and flat buttons. Typography is the app's own (0 tracking for body and
+label, negative for title and larger), the honey scheme is always used instead
+of dynamic colour, and every button is the shared `ui/components/WaffleButtons.kt`
+set (top gradient, 1dp highlight, a hand-drawn soft shadow in the button's own
+colour, a 0.97 spring press with haptics and the Material 3 Expressive corner
+morph). Notes file themselves on Send, when the run ends and when the screen
+closes; the After sheet lost the grey plate behind the drag handle and its
+empty notes section; the player, camera and review share one 36dp close disc;
+Today stopped repeating a direct conversation's name and stacked avatars show
+both initials; Profile, Settings and a conversation clear the gesture bar; and
+Review gained a close X, the recipient chip and a top shade.
+
+Recording now follows `spec/media.md`: the pinned CameraX can choose the
+encoder, so takes are HEVC with a 2.5 Mbps video cap, 64 kbps mono AAC and a
+24 fps cap (no transcoding pass needed), and 2:00 is a target the timer marks
+rather than a stop; the hard stop is the 100-minute segment budget. Verified on
+the API 36 emulator: a pulled take is `hevc`/`hvc1`, Main profile, AAC-LC. The
+emulator's software HEVC encoder drops takes at 30 fps, which is why the cap is
+24.
