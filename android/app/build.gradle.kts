@@ -23,6 +23,14 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        // The demo clips are sample data owned by the repo, not app code: the
+        // fixtures folder becomes an assets root so they are read straight from
+        // the APK instead of being copied into the source tree
+        // (design/ui-build.md). They land at the asset root ("anna.mp4").
+        getByName("main").assets.srcDir(rootProject.file("../fixtures/videos/demo"))
+    }
+
     buildTypes {
         // Debug builds can be pointed at a local AT Protocol test network
         // ("Snowglobe") whose TLS chains to a private CA. The CA is not
@@ -63,10 +71,12 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.navigation.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
     testImplementation(libs.org.json)

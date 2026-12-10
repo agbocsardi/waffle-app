@@ -11,11 +11,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 // AuthUiState drives the whole app: a null did means the sign-in screen, a did
-// means the account screen. Everything else is an inline notice, never a dialog.
+// means the signed-in tabs. Everything else is an inline notice, never a dialog.
+// pdsUrl is only there so Settings can name the provider hosting the account.
 data class AuthUiState(
     val loaded: Boolean = false,
     val busy: Boolean = false,
     val did: String? = null,
+    val pdsUrl: String? = null,
     val notice: String? = null,
     val authorizeUrl: String? = null,
 )
@@ -29,7 +31,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val loaded = repo.loadSession()
             _state.update {
-                it.copy(loaded = true, did = loaded.record?.did, notice = loaded.notice)
+                it.copy(
+                    loaded = true,
+                    did = loaded.record?.did,
+                    pdsUrl = loaded.record?.pdsUrl,
+                    notice = loaded.notice,
+                )
             }
         }
     }
@@ -60,7 +67,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val record = repo.completeLogin(callbackUrl)
-                _state.update { it.copy(busy = false, did = record.did, notice = null) }
+                _state.update { it.copy(busy = false, did = record.did, pdsUrl = record.pdsUrl, notice = null) }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, notice = failure(e)) }
             }
