@@ -2,6 +2,7 @@ package app.waffle.android.data
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,9 +28,14 @@ import kotlinx.coroutines.withContext
 // The screens' models, filled from the core's views and nothing else. Every
 // rule (new, your turn, rounds, quiet days, seen state) lives in the core; this
 // file only maps structs and holds the two lists both tabs read.
+//
+// The models are @Immutable (every field is a val of an immutable value), so a
+// reload that returns equal data lets Compose skip the rows that did not change
+// instead of redrawing every screen.
 
 /// One account as a screen shows it. The viewer's name and photo are the
 /// profile's, everyone else's are the core's.
+@Immutable
 data class Person(
     val id: String,
     val name: String,
@@ -41,6 +47,7 @@ data class Person(
 )
 
 /// One waffle as the screens play and draw it.
+@Immutable
 data class Waffle(
     val id: String,
     val conversationId: String,
@@ -52,6 +59,7 @@ data class Waffle(
     val localPath: String,
 )
 
+@Immutable
 data class Conversation(
     val id: String,
     /// The core's title rules, already applied: a group's name, or a 1:1's
@@ -69,6 +77,7 @@ data class Conversation(
 }
 
 /// How far into its current round a conversation is (core `Turn`).
+@Immutable
 data class Turn(
     val conversation: Conversation,
     val peerSent: Boolean,
@@ -77,6 +86,7 @@ data class Turn(
 )
 
 /// One due day's waffles, newest first (core `Round`).
+@Immutable
 data class Round(
     val startMs: Long,
     val current: Boolean,
@@ -84,12 +94,14 @@ data class Round(
     val myTurnPending: Boolean,
 )
 
+@Immutable
 data class ConversationDetail(
     val conversation: Conversation,
     val rounds: List<Round>,
 )
 
 /// The Today screen at one moment (core `TodayView`).
+@Immutable
 data class TodayData(
     val new: List<Waffle>,
     val yourTurn: List<Turn>,
@@ -129,6 +141,13 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     var conversations: List<Conversation> by mutableStateOf(emptyList())
         private set
 
+    // What the last read returned, kept so a tap can open the player on its
+    // first frame instead of waiting on another core read: each New
+    // conversation's unseen waffles in the core's play order, and every waffle
+    // the screens have shown, by id. Both are replaced on every read.
+    private var unseenByConversation: Map<String, List<Waffle>> = emptyMap()
+    private var shown: Map<String, Waffle> = emptyMap()
+
     /// What the screens draw in place of data they do not have yet, or cannot
     /// get at all.
     var loadState: LoadState by mutableStateOf(LoadState.Loading)
@@ -166,6 +185,8 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             seededFor = null
             today = null
             conversations = emptyList()
+            unseenByConversation = emptyMap()
+            shown = emptyMap()
             loadState = LoadState.Loading
             return
         }
@@ -205,6 +226,15 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             rounds = detail.getRounds().map { it.toModel(client) },
         )
     }
+
+    /// The unseen waffles of a conversation on Today's New row as of the last
+    /// read, or null when that read did not include them.
+    fun unseenNow(conversationID: String): List<Waffle>? = unseenByConversation[conversationID]
+
+    /// The waffles in the order given if the last read returned all of them,
+    /// else null; the player starts from these and reads the core otherwise.
+    fun wafflesNow(ids: List<String>): List<Waffle>? =
+        ids.map { shown[it] ?: return null }
 
     /// unseen is a conversation's New thumbnail: the waffles it opens, in play
     /// order.
@@ -301,19 +331,51 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
         }
         loaded.today?.let { today = it }
         conversations = loaded.conversations
+        unseenByConversation = loaded.unseen
+        shown = buildMap {
+            fun add(waffle: Waffle?) {
+                if (waffle != null) put(waffle.id, waffle)
+            }
+            today?.let { view ->
+                view.new.forEach(::add)
+                view.recent.forEach(::add)
+                view.yourTurn.forEach { add(it.conversation.latest) }
+                view.nextDue.forEach { add(it.latest) }
+            }
+            conversations.forEach { add(it.latest) }
+            loaded.unseen.values.forEach { it.forEach(::add) }
+        }
         loadState = if (today == null) LoadState.Failed else LoadState.Loaded
     }
 
     // readViews is the read both tabs come from; call it with the lock held.
-    private fun readViews(cache: WaffleClient): Loaded = Loaded(
-        today = runCatching { cache.today(nowMs(), zone.id) }
+    // It also reads what each New tile opens, in the core's play order, so a
+    // tap on one plays at once (unseenNow).
+    private fun readViews(cache: WaffleClient): Loaded {
+        val now = nowMs()
+        val today = runCatching { cache.today(now, zone.id) }
             .onFailure { Log.w(TAG, "could not read Today", it) }
             .getOrNull()
-            ?.toModel(cache),
-        conversations = cache.conversations()?.map { it.toModel(cache) }.orEmpty(),
-    )
+            ?.toModel(cache)
+        val unseen = today?.new.orEmpty().map { it.conversationId }.distinct().associateWith { id ->
+            runCatching { cache.unseen(id, now, zone.id) }
+                .onFailure { Log.w(TAG, "could not read unseen waffles", it) }
+                .getOrNull()
+                ?.map { it.toModel(cache) }
+                .orEmpty()
+        }
+        return Loaded(
+            today = today,
+            conversations = cache.conversations()?.map { it.toModel(cache) }.orEmpty(),
+            unseen = unseen,
+        )
+    }
 
-    private class Loaded(val today: TodayData?, val conversations: List<Conversation>)
+    private class Loaded(
+        val today: TodayData?,
+        val conversations: List<Conversation>,
+        val unseen: Map<String, List<Waffle>>,
+    )
 
     private fun open(): WaffleClient? = runCatching {
         Mobile.openWaffleClient(File(appContext.filesDir, CACHE_DIR).absolutePath)

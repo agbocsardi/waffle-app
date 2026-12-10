@@ -39,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +63,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.compose.PlayerSurface
+import androidx.media3.ui.compose.state.rememberPresentationState
 import app.waffle.android.data.Conversation
 import app.waffle.android.data.Waffle
 import app.waffle.android.data.WaffleStore
@@ -69,6 +71,7 @@ import app.waffle.android.data.formatDuration
 import app.waffle.android.data.recordedTimeText
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.CopyIcon
+import app.waffle.android.ui.components.VideoPoster
 import app.waffle.android.ui.theme.Honey
 import java.time.Duration
 import kotlinx.coroutines.delay
@@ -215,8 +218,10 @@ fun PlayerScreen(
     // The playlist is a core read: the route names waffles, the core returns
     // them in that order. It is fixed when the screen opens, because watching
     // marks waffles seen and playback must not restart as the cache moves on.
-    var loaded by remember(ids) { mutableStateOf<List<Waffle>?>(null) }
-    LaunchedEffect(ids) { loaded = store.waffles(ids) }
+    // Waffles the screens just showed are already known, so the usual open
+    // draws the player on its first frame; anything else is read from the core.
+    var loaded by remember(ids) { mutableStateOf(store.wafflesNow(ids)) }
+    LaunchedEffect(ids) { if (loaded == null) loaded = store.waffles(ids) }
     val items = loaded
     if (items == null) {
         Box(
@@ -262,10 +267,13 @@ fun PlayerScreen(
         onDispose { owner?.lifecycle?.removeObserver(observer) }
     }
 
+    // Every frame while playing, so the bar moves smoothly rather than in
+    // tenth-of-a-second steps. Only the bar's drawing reads the position, so
+    // this redraws the bar and recomposes nothing.
     LaunchedEffect(state) {
         while (true) {
+            if (state.playing) withFrameMillis {} else delay(100L)
             state.tick()
-            delay(100L)
         }
     }
 
@@ -337,6 +345,13 @@ fun PlayerScreen(
             .background(Color.Black),
     ) {
         PlayerSurface(state.player, Modifier.fillMaxSize())
+        // Until a waffle's first frame is on screen, its still stands in for
+        // it, drawn the way the clip will be, so opening the player (or moving
+        // to the next waffle) shows the picture at once instead of black.
+        val presentation = rememberPresentationState(state.player)
+        if (presentation.coverSurface) {
+            VideoPoster(waffle.localPath, Modifier.fillMaxSize())
+        }
         // The shade keeps white chrome readable over a bright clip without
         // tinting the middle of the picture (design/sketches/main-loop.html).
         Box(
@@ -374,7 +389,7 @@ fun PlayerScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Segments(items, state.index, state.positionMs, state.durationMs)
+            Segments(items, state.index, { state.positionMs }, { state.durationMs })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(waffle.author.name, waffle.author.photoPath, 30.dp)
                 Column(
@@ -450,19 +465,29 @@ fun PlayerScreen(
 // is full, the one on screen fills as it plays. Several waffles read as one
 // continuous thing rather than a counter.
 @Composable
-private fun Segments(waffles: List<Waffle>, index: Int, positionMs: Long, durationMs: Long) {
+private fun Segments(
+    waffles: List<Waffle>,
+    index: Int,
+    positionMs: () -> Long,
+    durationMs: () -> Long,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         waffles.forEachIndexed { i, waffle ->
             val length = waffle.durationMs.coerceAtLeast(1000L).toFloat()
-            val fill = when {
-                i < index -> 1f
-                i > index -> 0f
-                else -> {
-                    val total = if (durationMs > 0L) durationMs.toFloat() else length
-                    (positionMs / total).coerceIn(0f, 1f)
+            // Read while drawing, not composing: the position changes every
+            // frame, and only this bar's pixels depend on it.
+            val fill = {
+                when {
+                    i < index -> 1f
+                    i > index -> 0f
+                    else -> {
+                        val duration = durationMs()
+                        val total = if (duration > 0L) duration.toFloat() else length
+                        (positionMs() / total).coerceIn(0f, 1f)
+                    }
                 }
             }
             Box(
@@ -472,7 +497,7 @@ private fun Segments(waffles: List<Waffle>, index: Int, positionMs: Long, durati
                     .clip(RoundedCornerShape(2.dp))
                     .background(Color.White.copy(alpha = 0.3f))
                     .drawBehind {
-                        drawRect(Color.White, size = Size(size.width * fill, size.height))
+                        drawRect(Color.White, size = Size(size.width * fill(), size.height))
                     },
             )
         }

@@ -105,8 +105,15 @@ fun TodayScreen(
                         // A New tile opens its conversation's unseen waffles, which
                         // the core orders for playback.
                         onPlay = { conversationID ->
-                            scope.launch {
-                                onPlay(store.unseen(conversationID).map { it.id })
+                            // Known from the last read in almost every case, so
+                            // the tap plays at once; the core is asked otherwise.
+                            val known = store.unseenNow(conversationID)
+                            if (known != null) {
+                                onPlay(known.map { it.id })
+                            } else {
+                                scope.launch {
+                                    onPlay(store.unseen(conversationID).map { it.id })
+                                }
                             }
                         },
                     )

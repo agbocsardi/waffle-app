@@ -1,5 +1,15 @@
 package app.waffle.android.ui
 
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -9,14 +19,18 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -28,6 +42,7 @@ import app.waffle.android.data.Preferences
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.components.FriendsIcon
 import app.waffle.android.ui.components.TodayIcon
+import app.waffle.android.ui.components.prefetchVideoFrames
 import app.waffle.android.ui.friends.ConversationScreen
 import app.waffle.android.ui.friends.FriendsScreen
 import app.waffle.android.ui.friends.InviteSheet
@@ -83,7 +98,14 @@ fun SignedOutNav(
     val navController = rememberNavController()
     var showExplainer by rememberSaveable { mutableStateOf(false) }
 
-    NavHost(navController = navController, startDestination = Routes.Welcome) {
+    NavHost(
+        navController = navController,
+        startDestination = Routes.Welcome,
+        enterTransition = { enter(pop = false) },
+        exitTransition = { exit(pop = false) },
+        popEnterTransition = { enter(pop = true) },
+        popExitTransition = { exit(pop = true) },
+    ) {
         composable(Routes.Welcome) {
             WelcomeScreen(
                 onSignIn = { navController.navigate(Routes.SignIn) },
@@ -131,7 +153,14 @@ fun SignedInNav(
     val navController = rememberNavController()
     var showInvite by rememberSaveable { mutableStateOf(false) }
 
-    NavHost(navController = navController, startDestination = Routes.Today) {
+    NavHost(
+        navController = navController,
+        startDestination = Routes.Today,
+        enterTransition = { enter(pop = false) },
+        exitTransition = { exit(pop = false) },
+        popEnterTransition = { enter(pop = true) },
+        popExitTransition = { exit(pop = true) },
+    ) {
         composable(Routes.Today) {
             MainShell(navController, Tab.Today) { padding ->
                 Box(Modifier.padding(padding)) {
@@ -220,11 +249,16 @@ fun SignedInNav(
                 onPlayConversation = { conversation ->
                     // Replacing the player keeps one exit from a run of waffles
                     // to the next: the sheet is a door, not a stack.
-                    scope.launch {
-                        val unseen = store.unseen(conversation.id).map { it.id }
+                    val replace: (List<String>) -> Unit = { unseen ->
                         navController.navigate(Routes.player(unseen)) {
                             popUpTo(Routes.Player) { inclusive = true }
                         }
+                    }
+                    val known = store.unseenNow(conversation.id)
+                    if (known != null) {
+                        replace(known.map { it.id })
+                    } else {
+                        scope.launch { replace(store.unseen(conversation.id).map { it.id }) }
                     }
                 },
             )
@@ -252,7 +286,64 @@ fun SignedInNav(
         }
     }
 
+    // Friends shows each conversation's latest still; fetching them while Today
+    // is up means switching tabs never waits for a decode.
+    val context = LocalContext.current
+    LaunchedEffect(store.conversations) {
+        prefetchVideoFrames(context, store.conversations.mapNotNull { it.latest?.localPath })
+    }
+    // The camera service takes a moment to connect the first time, and Record
+    // is the app's main action: connecting while Today is up makes the first
+    // Record open straight into a live preview. It only connects; nothing is
+    // opened or bound until Record asks, and only once Today has drawn.
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        ProcessCameraProvider.getInstance(context.applicationContext)
+    }
+
     if (showInvite) InviteSheet(onDismiss = { showInvite = false })
+}
+
+// Motion is quick and never in the way. Navigation's default is a 700 ms
+// crossfade, which makes every tap feel like a wait; here a page slides a short
+// way along the X axis while it fades (Material's shared axis) in about a third
+// of that, the two tabs crossfade in place, and the black media screens fade in
+// over the page they were opened from rather than sliding a picture sideways.
+private const val PAGE_MS = 240
+private const val PAGE_FADE_OUT_MS = 90
+private const val TAB_MS = 150
+private const val MEDIA_MS = 180
+
+// Material's emphasized decelerate: the page arrives fast and settles.
+private val Emphasized = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
+
+private val tabRoutes = setOf(Routes.Today, Routes.Friends)
+private val mediaRoutes = setOf(Routes.Player, Routes.Record)
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.enter(pop: Boolean): EnterTransition {
+    val from = initialState.destination.route
+    val to = targetState.destination.route
+    return when {
+        to in mediaRoutes || from in mediaRoutes -> fadeIn(tween(MEDIA_MS))
+        from in tabRoutes && to in tabRoutes -> fadeIn(tween(TAB_MS))
+        else -> slideInHorizontally(tween(PAGE_MS, easing = Emphasized)) { width ->
+            if (pop) -width / 10 else width / 10
+        } + fadeIn(tween(PAGE_MS))
+    }
+}
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.exit(pop: Boolean): ExitTransition {
+    val from = initialState.destination.route
+    val to = targetState.destination.route
+    return when {
+        // The page stays put under a media screen fading in over it.
+        to in mediaRoutes && from !in mediaRoutes -> ExitTransition.KeepUntilTransitionsFinished
+        from in mediaRoutes -> fadeOut(tween(MEDIA_MS))
+        from in tabRoutes && to in tabRoutes -> fadeOut(tween(TAB_MS))
+        else -> slideOutHorizontally(tween(PAGE_MS, easing = Emphasized)) { width ->
+            if (pop) width / 10 else -width / 10
+        } + fadeOut(tween(PAGE_FADE_OUT_MS))
+    }
 }
 
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
