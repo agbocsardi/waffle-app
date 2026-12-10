@@ -105,7 +105,11 @@ final class AuthModel {
     func load() async {
         defer { hasLoaded = true }
         do {
-            session = try SessionStore.load()
+            // A Keychain read is a round trip to securityd: off the main
+            // thread, so the first frames are not held up by it.
+            session = try await Task.detached(priority: .userInitiated) {
+                try SessionStore.load()
+            }.value
         } catch {
             session = nil
             status = error.localizedDescription
