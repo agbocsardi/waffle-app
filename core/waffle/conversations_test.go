@@ -75,18 +75,29 @@ func TestRenameTitle(t *testing.T) {
 }
 
 func TestConversationName(t *testing.T) {
-	// A 1:1 is named by the other person, never by a title.
-	if got := ConversationName(KindDirect, "ignored", "bob.test"); got != "bob.test" {
-		t.Fatalf("direct name = %q, want bob.test", got)
+	// A 1:1 is named by the other person, never by a title: their display
+	// name, or their handle when they have none.
+	if got := ConversationName(KindDirect, "ignored", "Bob", "bob.test"); got != "Bob" {
+		t.Fatalf("direct name = %q, want Bob", got)
+	}
+	if got := ConversationName(KindDirect, "ignored", "", "bob.test"); got != "bob.test" {
+		t.Fatalf("direct name without display name = %q, want bob.test", got)
+	}
+	// A display name is untrusted profile text: blank counts as none.
+	if got := ConversationName(KindDirect, "", " \t\n", "bob.test"); got != "bob.test" {
+		t.Fatalf("direct name with blank display name = %q, want bob.test", got)
+	}
+	if got := ConversationName(KindDirect, "", "  Bob  ", "bob.test"); got != "Bob" {
+		t.Fatalf("direct name = %q, want trimmed Bob", got)
 	}
 	// A 1:1 without a known peer falls back like a group, as the web app did.
-	if got := ConversationName(KindDirect, "", ""); got != UntitledGroupName {
+	if got := ConversationName(KindDirect, "", "", ""); got != UntitledGroupName {
 		t.Fatalf("peerless direct name = %q, want %q", got, UntitledGroupName)
 	}
-	if got := ConversationName(KindGroup, "Friends", "bob.test"); got != "Friends" {
+	if got := ConversationName(KindGroup, "Friends", "Bob", "bob.test"); got != "Friends" {
 		t.Fatalf("group name = %q, want Friends", got)
 	}
-	if got := ConversationName(KindGroup, "", "bob.test"); got != UntitledGroupName {
+	if got := ConversationName(KindGroup, "", "Bob", "bob.test"); got != UntitledGroupName {
 		t.Fatalf("untitled group name = %q, want %q", got, UntitledGroupName)
 	}
 }

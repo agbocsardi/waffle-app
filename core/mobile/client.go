@@ -320,8 +320,8 @@ type Conversation struct {
 	ID string
 	// Kind is "group" or "direct".
 	Kind string
-	// DisplayName follows the core's title rules: a 1:1 is its peer's handle,
-	// an untitled group is "Untitled group".
+	// DisplayName follows the core's title rules: a 1:1 is its peer's display
+	// name (their handle when blank), an untitled group is "Untitled group".
 	DisplayName string
 	OwnerDID    string
 	// Members are the other members, the viewer excluded, in snapshot order.
@@ -655,7 +655,7 @@ func (v *snapshotView) conversation(conversation store.Conversation) *Conversati
 		Members:  NewPersonList(),
 		SinceMs:  conversation.Since.UnixMilli(),
 	}
-	peerHandle := ""
+	peerName, peerHandle := "", ""
 	for _, did := range conversation.MemberDIDs {
 		if did == v.snap.ViewerDID {
 			continue
@@ -665,11 +665,11 @@ func (v *snapshotView) conversation(conversation store.Conversation) *Conversati
 			continue
 		}
 		out.Members.add(personView(person))
-		if peerHandle == "" && conversation.Kind == waffle.KindDirect {
-			peerHandle = person.Handle
+		if peerName == "" && peerHandle == "" && conversation.Kind == waffle.KindDirect {
+			peerName, peerHandle = person.DisplayName, person.Handle
 		}
 	}
-	out.DisplayName = waffle.ConversationName(conversation.Kind, conversation.Title, peerHandle)
+	out.DisplayName = waffle.ConversationName(conversation.Kind, conversation.Title, peerName, peerHandle)
 	for _, day := range waffle.EffectiveDays(conversation.Days) {
 		out.DaysMask |= int64(1) << uint(day)
 	}
