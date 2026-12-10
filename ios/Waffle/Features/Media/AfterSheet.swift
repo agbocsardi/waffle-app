@@ -19,6 +19,8 @@ struct AfterSheet: View {
 
     @Environment(WaffleStore.self) private var store
     @State private var copied = false
+    /// The next conversation would not load; said in the sheet, not swallowed.
+    @State private var status: String?
 
     private var conversation: Conversation? {
         waffles.first.flatMap { store.conversation(id: $0.conversationID) }
@@ -37,6 +39,12 @@ struct AfterSheet: View {
                     .foregroundStyle(Theme.ink)
                 noteCard
                     .padding(.top, 10)
+                if let status {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(Theme.sub)
+                        .padding(.top, 8)
+                }
                 actions
                     .padding(.top, 12)
                 if isMyTurn {
@@ -61,7 +69,11 @@ struct AfterSheet: View {
     private func nextChip(_ waffle: Waffle) -> some View {
         Button {
             Task {
-                let unseen = await store.unseen(in: waffle.conversationID)
+                guard let unseen = await store.unseen(in: waffle.conversationID) else {
+                    status = "Couldn't load the next one."
+                    return
+                }
+                status = nil
                 onChoice(.next(unseen))
             }
         } label: {

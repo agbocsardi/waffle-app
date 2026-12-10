@@ -263,6 +263,11 @@ final class WaffleStore {
     private(set) var today: TodayData?
     private(set) var conversations: [Conversation] = []
 
+    /// Why Today has nothing to show: the core could not open the cache or read
+    /// the day. It is not the same as `today == nil`, which means the first read
+    /// has not come back yet, or as an empty day, which is still a read.
+    private(set) var todayError: String?
+
     /// The viewer when no session has been signed in yet.
     private static let demoViewerDID = "did:demo:robin"
     private static let demoViewerHandle = "robin.bsky.social"
@@ -303,16 +308,24 @@ final class WaffleStore {
         await seed(viewerDID: viewerDID, viewerHandle: viewerHandle)
     }
 
+    /// Today's Retry: the same load again, for the same viewer.
+    func retry() async {
+        guard !viewerDID.isEmpty else { return }
+        await seed(viewerDID: viewerDID, viewerHandle: viewerHandle)
+    }
+
     private func seed(viewerDID did: String, viewerHandle handle: String) async {
         let now = Date.now
         let tz = zone.identifier
+        // The viewer is remembered before the attempt, so Retry can ask again.
+        viewerDID = did
+        viewerHandle = handle
         do {
             try await core.loadSample(viewerDID: did, viewerHandle: handle, now: now, tz: tz)
         } catch {
+            todayError = "Couldn't open your waffles."
             return
         }
-        viewerDID = did
-        viewerHandle = handle
         seededDay = dayStart(now)
         seededZone = tz
         me = await core.person(did)
@@ -324,7 +337,12 @@ final class WaffleStore {
     private func reload() async {
         let now = Date.now
         let tz = zone.identifier
-        today = try? await core.today(now: now, tz: tz)
+        do {
+            today = try await core.today(now: now, tz: tz)
+            todayError = nil
+        } catch {
+            todayError = "Couldn't load today."
+        }
         conversations = await core.conversations()
     }
 
@@ -334,24 +352,33 @@ final class WaffleStore {
         conversations.first { $0.id == id }
     }
 
-    /// One conversation's rounds, read fresh from the core.
+    /// One conversation's rounds, read fresh from the core; nil when the core
+    /// could not answer, so the screen keeps what it already shows.
     func detail(for id: Conversation.ID) async -> ConversationDetailData? {
         try? await core.conversation(id: id, now: .now, tz: zone.identifier)
     }
 
     /// The conversation's unseen waffles, in play order: what a New tile opens.
-    func unseen(in conversationID: Conversation.ID) async -> [Waffle] {
-        (try? await core.unseen(conversationID: conversationID, now: .now, tz: zone.identifier)) ?? []
+    /// Nil when the core could not answer, which is not the same as none left.
+    func unseen(in conversationID: Conversation.ID) async -> [Waffle]? {
+        try? await core.unseen(conversationID: conversationID, now: .now, tz: zone.identifier)
     }
 
     // MARK: - Changes
 
     /// A waffle is seen once it has played to the end or the viewer moved past
-    /// it. The Today screen follows as soon as the core has recorded it.
+    /// it. The Today screen follows as soon as the core has recorded it. A
+    /// failure is only logged: seen state is cosmetic, nothing is lost, and the
+    /// player is already gone by the time it could be read.
     func markSeen(_ ids: [Waffle.ID]) {
         guard !ids.isEmpty else { return }
         Task {
-            guard (try? await core.markSeen(ids: ids)) != nil else { return }
+            do {
+                try await core.markSeen(ids: ids)
+            } catch {
+                print("waffle: mark seen failed: \(error)")
+                return
+            }
             await reload()
         }
     }

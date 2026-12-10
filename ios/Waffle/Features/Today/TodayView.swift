@@ -8,13 +8,17 @@ struct TodayView: View {
     @Environment(Preferences.self) private var preferences
     @State private var showSettings = false
     @State private var presentation: MediaPresentation?
+    /// A New tile that would not open, said on Today rather than swallowed.
+    @State private var status: String?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    if let today = store.today {
+                    if let error = store.todayError {
+                        failedDay(error)
+                    } else if let today = store.today {
                         if today.quiet {
                             quietDay(today)
                         } else {
@@ -25,6 +29,13 @@ struct TodayView: View {
                                 yourTurnSection(today)
                             }
                         }
+                    }
+                    if let status {
+                        Text(status)
+                            .font(.caption)
+                            .foregroundStyle(Theme.sub)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 6)
                     }
                 }
                 .padding(.bottom, 24)
@@ -190,11 +201,36 @@ struct TodayView: View {
 
     // MARK: - Helpers
 
+    /// The core could not open the cache or read the day: say so here, with a
+    /// way to try again, instead of an empty day or yesterday's waffles.
+    private func failedDay(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            WaffleMark()
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(Theme.sub)
+                .multilineTextAlignment(.center)
+            Button("Retry") {
+                Task { await store.retry() }
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.ink)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 58)
+        .padding(.horizontal, 30)
+    }
+
     /// A New tile opens its conversation's unseen waffles, in the order they
     /// arrived.
     private func open(_ conversationID: Conversation.ID) {
         Task {
-            let unseen = await store.unseen(in: conversationID)
+            guard let unseen = await store.unseen(in: conversationID) else {
+                status = "Couldn't open that one. Try again."
+                return
+            }
+            status = nil
             guard !unseen.isEmpty else { return }
             presentation = .player(unseen)
         }

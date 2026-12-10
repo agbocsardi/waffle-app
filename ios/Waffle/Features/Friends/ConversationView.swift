@@ -8,12 +8,21 @@ struct ConversationView: View {
     @Binding var tab: AppTab
     @Environment(WaffleStore.self) private var store
     @State private var rounds: [Round] = []
+    /// Why the rounds are the ones already on screen, said where the screen has
+    /// room for it instead of emptying them.
+    @State private var status: String?
     @State private var presentation: MediaPresentation?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
+                if let status {
+                    Text(status)
+                        .font(.caption)
+                        .foregroundStyle(Theme.sub)
+                        .padding(.top, 8)
+                }
                 ForEach(rounds) { round in
                     roundSection(round)
                 }
@@ -24,7 +33,12 @@ struct ConversationView: View {
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: conversation.id) {
-            rounds = await store.detail(for: conversation.id)?.rounds ?? []
+            guard let detail = await store.detail(for: conversation.id) else {
+                status = "Couldn't load this conversation."
+                return
+            }
+            rounds = detail.rounds
+            status = nil
         }
         .fullScreenCover(item: $presentation) { presented in
             switch presented {
