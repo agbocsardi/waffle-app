@@ -22,7 +22,14 @@ struct RecordView: View {
 
             if let model {
                 if let url = model.recordedURL {
-                    ReviewView(url: url, isSending: isSending, onRetake: retake, onSend: send)
+                    ReviewView(
+                        url: url,
+                        chipText: chipText,
+                        isSending: isSending,
+                        onRetake: retake,
+                        onSend: send,
+                        onClose: closeRecording
+                    )
                 } else {
                     camera(model)
                 }
@@ -49,6 +56,8 @@ struct RecordView: View {
                 CameraPreview(session: model.session)
                     .ignoresSafeArea()
             }
+
+            VideoShade()
 
             VStack(spacing: 0) {
                 ZStack {
@@ -84,25 +93,16 @@ struct RecordView: View {
     }
 
     private var chip: some View {
-        Text(chipText)
-            .font(.system(size: 13.5, weight: .semibold))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
-            .background(.black.opacity(0.3), in: .capsule)
-            .lineLimit(1)
+        RecipientChip(text: chipText)
     }
 
+    /// Elapsed only, "m:ss": 2:00 is a target, not a limit, so the line turns
+    /// honey there and keeps counting (`spec/media.md`, "Recording").
     private func timer(_ model: CameraModel) -> some View {
-        HStack(spacing: 3) {
-            Text(Formats.duration(model.elapsed))
-                .font(.system(size: 13, weight: .semibold))
-            Text("/ \(Formats.duration(CameraModel.maximumDuration))")
-                .font(.system(size: 13))
-                .opacity(0.65)
-        }
-        .foregroundStyle(.white)
-        .monospacedDigit()
+        Text(Formats.duration(model.elapsed))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(model.elapsed >= CameraModel.targetDuration ? Theme.honey : .white)
+            .monospacedDigit()
     }
 
     private func controls(_ model: CameraModel) -> some View {
@@ -152,17 +152,9 @@ struct RecordView: View {
     }
 
     private var closeButton: some View {
-        Button {
+        VideoCloseButton {
             dismiss()
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(.black.opacity(0.25), in: .circle)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Close")
     }
 
     /// The inline answer to a camera that cannot be used: no settings sheet, no
@@ -174,24 +166,34 @@ struct RecordView: View {
                 .font(.callout)
                 .foregroundStyle(.white.opacity(0.85))
                 .multilineTextAlignment(.center)
-            if model.status == .deniedCamera || model.status == .deniedMicrophone {
-                Button("Open Settings") {
-                    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-                    UIApplication.shared.open(url)
+            HStack(spacing: 10) {
+                if model.status == .deniedCamera || model.status == .deniedMicrophone {
+                    Button {
+                        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+                        UIApplication.shared.open(url)
+                    } label: {
+                        Text("Open Settings")
+                            .font(.system(size: 15, weight: .semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(WaffleButtonStyle(kind: .secondary))
+                } else if model.status == .noCamera {
+                    #if DEBUG
+                    Button {
+                        useDemoClip(model)
+                    } label: {
+                        Text("Use a demo clip")
+                            .font(.system(size: 15, weight: .semibold))
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(WaffleButtonStyle(kind: .primary))
+                    #endif
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .tint(.white)
-            } else if model.status == .noCamera {
-                #if DEBUG
-                Button("Use a demo clip") {
-                    useDemoClip(model)
-                }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .tint(Theme.honey)
-                #endif
             }
+            // Light buttons over the black stand-in.
+            .environment(\.colorScheme, .dark)
             Spacer()
         }
         .padding(.horizontal, 32)
@@ -201,6 +203,12 @@ struct RecordView: View {
 
     private func retake() {
         model?.retake()
+    }
+
+    /// Review's X: the take goes and so does the recording flow, exactly as if
+    /// the close button on the camera had been used.
+    private func closeRecording() {
+        dismiss()
     }
 
     private func send() {
