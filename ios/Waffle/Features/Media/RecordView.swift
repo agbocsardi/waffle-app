@@ -14,6 +14,7 @@ struct RecordView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: CameraModel?
     @State private var isSending = false
+    @State private var isSent = false
 
     var body: some View {
         ZStack {
@@ -34,7 +35,10 @@ struct RecordView: View {
             self.model = model
             await model.start()
         }
-        .onDisappear { model?.stop() }
+        .onDisappear {
+            if !isSent { model?.discard() }
+            model?.stop()
+        }
     }
 
     // MARK: - Camera
@@ -204,6 +208,7 @@ struct RecordView: View {
         isSending = true
         Task {
             await store.addMyWaffle(to: conversation.id, fileURL: url)
+            isSent = true
             isSending = false
             if let onSent {
                 onSent()

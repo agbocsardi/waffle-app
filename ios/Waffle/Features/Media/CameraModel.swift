@@ -32,6 +32,7 @@ final class CameraModel {
 
     private let engine = CameraEngine()
     private var ticker: Task<Void, Never>?
+    private var isDiscarded = false
 
     var session: AVCaptureSession { engine.session }
 
@@ -104,6 +105,16 @@ final class CameraModel {
         elapsed = 0
     }
 
+    /// Leaving without sending: the take in progress or under review is
+    /// deleted, including one that finishes writing after this.
+    func discard() {
+        isDiscarded = true
+        if let recordedURL {
+            try? FileManager.default.removeItem(at: recordedURL)
+        }
+        recordedURL = nil
+    }
+
     func stop() {
         ticker?.cancel()
         ticker = nil
@@ -115,7 +126,9 @@ final class CameraModel {
         isRecording = false
         ticker?.cancel()
         ticker = nil
-        if let url {
+        if let url, isDiscarded {
+            try? FileManager.default.removeItem(at: url)
+        } else if let url {
             recordedURL = url
         } else {
             problem = "That recording did not save. Try again."
@@ -210,7 +223,9 @@ final class CameraEngine: NSObject, @unchecked Sendable {
         session.beginConfiguration()
         defer { session.commitConfiguration() }
 
-        for input in session.inputs {
+        // Only the camera is swapped on a flip; the microphone input stays.
+        for case let input as AVCaptureDeviceInput in session.inputs
+        where input.device.hasMediaType(.video) {
             session.removeInput(input)
         }
         session.sessionPreset = .hd1280x720

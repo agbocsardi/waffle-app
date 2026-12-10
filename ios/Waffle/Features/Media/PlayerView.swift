@@ -235,6 +235,7 @@ struct PlayerView: View {
     private func close() {
         // Closing with notes open shows them first; they go when the player does.
         if model?.notes.isEmpty == false {
+            model?.pause()
             afterChoice = .close
             showAfter = true
         } else {
