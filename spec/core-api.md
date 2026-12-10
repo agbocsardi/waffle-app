@@ -123,8 +123,9 @@ to flat gomobile structs and add nothing.
 | `TodayView` | New, YourTurn, Quiet, NextDueMs, NextDue, Recent |
 
 - `DisplayName` applies the title rules in
-  [conversations.md](conversations.md): a 1:1 is the peer's handle, an untitled
-  group or a 1:1 with an unknown peer is `Untitled group`.
+  [conversations.md](conversations.md): a 1:1 is the peer's display name (their
+  handle when blank), an untitled group or a 1:1 with an unknown peer is
+  `Untitled group`. Apps show it as given.
 - `DaysMask` is the effective schedule, bit 0 Sunday through bit 6 Saturday, so
   a conversation with no days shows the core default, Wednesday.
 - `Latest` is the conversation's newest waffle by a current member.

@@ -339,7 +339,7 @@ func TestConversations(t *testing.T) {
 func TestConversationDisplayNames(t *testing.T) {
 	c := clientWithSnapshot(t)
 	cases := map[string]string{
-		"c-anna":    "anna.test",
+		"c-anna":    "Anna",
 		"c-climb":   "Climbing crew",
 		"c-parents": "Untitled group",
 		"c-mystery": "Untitled group",

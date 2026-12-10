@@ -65,13 +65,20 @@ func RenameTitle(title string) (string, bool) {
 	return title, true
 }
 
-// ConversationName is what a conversation is called on screen: the other
-// person's bare handle in a 1:1, otherwise the group's title. A 1:1 whose peer
-// is unknown falls back like a group. Decorations such as an "@" prefix are
-// left to each app.
-func ConversationName(kind Kind, title, peerHandle string) string {
-	if kind == KindDirect && peerHandle != "" {
-		return peerHandle
+// ConversationName is what a conversation is called on screen: in a 1:1 the
+// other person's display name, or their bare handle when the display name is
+// blank; otherwise the group's title. A display name is untrusted profile text,
+// so it is trimmed and a blank one counts as none. A 1:1 whose peer is unknown
+// falls back like a group. Decorations such as an "@" prefix are left to each
+// app.
+func ConversationName(kind Kind, title, peerDisplayName, peerHandle string) string {
+	if kind == KindDirect {
+		if name := strings.TrimSpace(peerDisplayName); name != "" {
+			return name
+		}
+		if peerHandle != "" {
+			return peerHandle
+		}
 	}
 	if title == "" {
 		return UntitledGroupName
