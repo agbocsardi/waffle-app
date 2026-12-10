@@ -109,3 +109,15 @@ First UI sketches in `design/sketches/` (Today, player with notes, record,
 Friends, conversation, quiet day, settings, profile; iOS and Android). The
 decisions are in `design/README.md`: no autoplay, throwaway notes, one recording
 for one conversation, time zone on profiles. Copy and logo are still to be done.
+
+### 2026-12-10 (evening)
+
+UI round 1a on iOS: the shell (sign-out moved to Settings), onboarding (welcome,
+sign-in, create an account, how accounts work), Today including the quiet day,
+Friends, a conversation, the invite sheet, Settings and Profile, all on a
+temporary `SampleStore` that holds the seeded conversations and the day rules
+(`design/ui-build.md`). Player and Record are black placeholders for round 1b;
+the Record placeholder can send the bundled clip so the "Your turn → done →
+quiet day" flow is testable. Verified on the iPhone 18 Pro simulator in light
+and dark; `scripts/test-ios` green. Android 1a and the round 1b media work
+remain.
