@@ -19,7 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
@@ -43,6 +42,7 @@ import app.waffle.android.sample.formatWeekday
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
+import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.theme.Honey
 import app.waffle.android.ui.theme.Rec
 
@@ -154,7 +154,12 @@ private fun NewCarousel(store: SampleStore, new: List<Waffle>, onPlay: (List<Str
         val waffle = new[index]
         NewTile(
             waffle = waffle,
-            groupName = store.conversation(waffle.conversationId)?.title,
+            // A direct conversation is already named after the sender, so the
+            // second line would just say the name twice. Only a group adds
+            // something ("Anna / Climbing crew").
+            groupName = store.conversation(waffle.conversationId)
+                ?.takeIf { it.kind == Conversation.Kind.Group }
+                ?.title,
             onClick = { onPlay(store.unseenIn(waffle.conversationId).map { it.id }) },
         )
     }
@@ -267,15 +272,14 @@ private fun TurnRow(
                 store.subtitle(conversation),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                // "Already sent · 11:26 pm there" is a long line on a narrow
+                // phone; two lines keep the local time readable rather than
+                // cutting it off.
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Button(
-            onClick = onRecord,
-            shape = RoundedCornerShape(20.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-        ) {
+        WafflePrimaryButton(onClick = onRecord) {
             Box(
                 Modifier
                     .size(8.dp)

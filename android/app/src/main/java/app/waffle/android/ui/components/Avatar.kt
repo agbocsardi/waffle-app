@@ -5,8 +5,8 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -74,22 +74,24 @@ fun Avatar(
     }
 }
 
-// A group stacks its first two members, like the sketches: one top left, one
-// bottom right, each ringed in the surface colour so the overlap reads.
+// A group stacks its first two members, like the sketches: one top left, a
+// smaller one over its bottom right corner, ringed in the surface colour. The
+// front avatar is smaller than the back one so both initials stay readable
+// instead of the second covering the first (design/ui-build.md, "Polish").
 @Composable
 fun AvatarStack(people: List<Person>, size: Dp, modifier: Modifier = Modifier) {
     val shown = people.take(2)
-    val inner = size * 0.7f
+    val back = size * 0.66f
+    val front = size * 0.54f
     Box(modifier = modifier.size(size)) {
         shown.forEachIndexed { index, person ->
             Avatar(
                 name = person.name,
                 photoPath = person.photoPath,
-                size = inner,
+                size = if (index == 0) back else front,
                 modifier = Modifier
                     .align(if (index == 0) Alignment.TopStart else Alignment.BottomEnd)
-                    .background(MaterialTheme.colorScheme.surface, CircleShape)
-                    .padding(1.5.dp),
+                    .border(2.dp, MaterialTheme.colorScheme.background, CircleShape),
             )
         }
     }
