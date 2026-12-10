@@ -1,6 +1,7 @@
 package app.waffle.android.ui.media
 
 import android.content.Context
+import android.media.MediaFormat
 import android.util.Range
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -21,9 +22,18 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.io.File
 
-/// A waffle is two minutes at most; the recorder stops at the limit and the
-/// timer counts to the same number.
-const val MAX_RECORDING_MS = 120_000L
+/// Two minutes is the target, not a limit: the timer changes colour there and
+/// recording carries on (design/sketches/main-loop.html).
+const val TARGET_RECORDING_MS = 120_000L
+
+/// The only hard stop: the record's 1000 segments of about 6 s, roughly 100
+/// minutes, which no normal waffle reaches (spec/media.md).
+const val MAX_RECORDING_MS = 6_000_000L
+
+/// Published video is capped at 2.5 Mbps, and the sound is a 64 kbps mono AAC
+/// track: the picture is the point (spec/media.md).
+private const val VIDEO_BITRATE = 2_500_000
+private const val AUDIO_BITRATE = 64_000
 
 /// CameraController is the whole CaptureX side of recording: one preview, one
 /// VideoCapture<Recorder> at 720p, front camera first, bound to the screen's
@@ -55,6 +65,27 @@ class CameraController(
     private var active: Recording? = null
     private var disposed = false
 
+    /// The CameraX recorder, asked for HEVC when the library can: the pinned
+    /// version exposes the codec and a bitrate cap on `Recorder.Builder`, so a
+    /// waffle is recorded straight into the format the spec publishes and never
+    /// needs a transcoding pass (spec/media.md, "Recording").
+    private fun recorder(hevc: Boolean = true): Recorder = Recorder.Builder()
+        // 720p at most (published video stays <= 720p); a device without it
+        // falls back to a lower quality, never a higher one.
+        .setQualitySelector(
+            QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityThan(Quality.HD)),
+        )
+        .apply {
+            if (hevc && MediaFormat.MIMETYPE_VIDEO_HEVC in Recorder.getSupportedVideoMimeTypes()) {
+                setVideoMimeType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+            }
+            setTargetVideoEncodingBitRate(VIDEO_BITRATE)
+            setAudioMimeType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            setTargetAudioEncodingBitRate(AUDIO_BITRATE)
+            setTargetAudioChannelCount(1)
+        }
+        .build()
+
     /// Binds preview and recorder, again after a flip. A device without the
     /// requested lens, or one that refuses the bind, leaves noCamera set and the
     /// screen explains it.
@@ -85,18 +116,25 @@ class CameraController(
             else -> lensFacing
         }
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
-        val recorder = Recorder.Builder()
-            // 720p at most (published video stays <= 720p); a device without
-            // it falls back to a lower quality, never a higher one.
-            .setQualitySelector(
-                QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityThan(Quality.HD)),
-            )
-            .build()
+        // A device (or an emulator) whose encoder refuses HEVC still records,
+        // just in the library's default codec.
+        val recorder = runCatching { recorder(hevc = true) }
+            .recoverCatching { recorder(hevc = false) }
+            .getOrNull()
+        if (recorder == null) {
+            problem = "This camera cannot record video."
+            noCamera = true
+            ready = false
+            return
+        }
+        // 24 fps is the cap, not 30: at the spec's 2.5 Mbps every extra frame
+        // costs picture quality, and a software encoder that cannot keep up with
+        // 30 produces takes the muxer refuses (verified on the API 36 emulator).
         val video = VideoCapture.Builder(recorder)
-            .setTargetFrameRate(Range(24, 30))
+            .setTargetFrameRate(Range(15, 24))
             .build()
         val preview = Preview.Builder()
-            .setTargetFrameRate(Range(24, 30))
+            .setTargetFrameRate(Range(15, 24))
             .build()
         preview.setSurfaceProvider(surfaceProvider)
         val bound = runCatching {
