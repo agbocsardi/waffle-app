@@ -24,7 +24,7 @@
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`
 - [x] Media format decided: HEVC + AAC, HLS-style encrypted segments (`spec/media.md`, lexicon `encryptedMedia`)
-- [ ] Media spike, no-phone parts: (1) done 2026-12-10; core segment crypto + `encryptedMedia` decode; (2) Snowglobe upload of ~20 blobs + record, orphan-blob window; (3) simulator/emulator playback of encrypted HEVC segments with seeking
+- [x] Media spike, no-phone parts: core segment crypto + `encryptedMedia` decode; Snowglobe upload + orphan-blob attachment window; simulator/emulator encrypted HEVC playback with seeking (iOS timings are playback-position proxies, not rendered-frame latency)
 - [ ] Media spike (`spec/media.md` § "The spike must prove"): HEVC fMP4 segments from both encoders, decrypted local-playlist playback with ~1 s seek on real phones, blob upload + orphan window on Snowglobe
 - [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (Android done: CameraX HEVC, 2.5 Mbps cap, 24 fps cap, 100-minute hard stop; iOS `CameraModel.maximumDuration` still hard-stops at 120 s)
 - [ ] Group key management, `spec/group-keys.md`
@@ -350,3 +350,20 @@ Review: Range result is version-specific and the orphan check proves attachment,
 not an unreferenced read; spec scoped accordingly (`1ce695d`). Waived: making the
 test read the blob before referencing it — attaching after a wait is the
 property uploads rely on. Running: 3b playback on iOS and Android.
+
+### 2026-12-10 (media spike playback merged)
+
+Merged both playback spikes after independent review by
+`pi/openai-codex/gpt-6.1-sol`. Fixed all four P2 findings and the P3 range-overflow
+finding; none waived. iOS invalidates suspended opens on dismissal and stops
+late-created listeners; its UI and spec now describe timings as playback-position
+proxies, not rendered frames. The spec's playback description now matches the
+loopback HTTP delivery required by AVPlayer. Android pauses on backgrounding,
+including when fixture loading finishes after the activity stops. Its future
+open timer includes fixture loading; historical measurements explicitly exclude
+that work. Both platforms still decrypt only in memory through the core.
+
+Android unit tests/debug build and both platforms' Debug/Release builds pass.
+iOS tests and post-fix runtime playback were not run to keep all emulators and
+simulators shut down. Physical-device decoding, visible-frame latency, audio by
+ear and hardware-encoder segmentation remain to verify.
