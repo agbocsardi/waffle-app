@@ -24,14 +24,28 @@ One posted video, written by its author into the conversation's space.
 
 ### The media union
 
-The union is open, so a record always decodes; the decoded kind says whether the
-video is playable:
+The union is open, so a record always decodes; the decoded kind and
+`Media.Playable()` say whether the video can be played:
 
 - `#plainMedia` — unencrypted media. `video` is a blob with mime `video/mp4` and
   an optional `poster` blob (`image/jpeg` or `image/webp`). Kind `plain`.
 - `#encryptedMedia` — end-to-end encrypted media, an init blob plus segment
-  blobs ([media.md](media.md)). Recognised by its `$type`; the core does not
-  decode its fields yet. Kind `encrypted`, carrying no blob references.
+  blobs ([media.md](media.md)). Kind `encrypted`. It carries:
+  - `scheme`: the encryption scheme. Only
+    `app.waffle.temp.defs#schemeSegmentedAesGcmV1` is implemented, and the media
+    is playable only for it. A record with another scheme still decodes and its
+    blobs are still checked against the lexicon, but this build cannot play it.
+  - `init`: the encrypted init blob.
+  - `segments`: 1 to 1000 `{blob, durationMs}` entries in play order, each
+    `durationMs` from 1 ms to 60 s. Start times are computed from the durations
+    by the core, never stored.
+  - `poster`, optional: the encrypted still frame.
+  - `keyRef` and `wrappedKey`, placeholders until `spec/group-keys.md`: the
+    group key the content key is wrapped under, and the wrap itself.
+    `wrappedKey` is an atproto `bytes` value, `{"$bytes": "<standard base64>"}`.
+
+  Every encrypted blob is `application/octet-stream`: init at most 200 kB,
+  segment at most 5 MB, poster at most 1.1 MB.
 - any other or missing `$type` — kind `unknown`, carrying no blob references.
   New schemes can appear without breaking readers.
 
@@ -43,11 +57,27 @@ untrusted input. A record is rejected when:
 - its `$type` is not `app.waffle.temp.video`, or
 - its media is `plain` and the `video` blob is not a valid raw CIDv1, does not
   carry mime `video/mp4`, or has a size outside 1 byte to 100 MB (the lexicon's
-  `maxSize`).
+  `maxSize`), or
+- its media is `encrypted` and the `init` blob is not a valid CID, not
+  `application/octet-stream`, or sized outside 1 byte to 200 kB, or `segments`
+  is not 1 to 1000 entries, or a segment's `durationMs` is outside 1 ms to 60 s,
+  or a segment blob is not a valid CID, not `application/octet-stream`, or sized
+  outside 1 byte to 5 MB. These lexicon limits hold whatever the scheme.
 
-Encrypted and unknown media are accepted, since they are valid records this
-build simply cannot play. A `plainMedia` poster that is not a valid CID, not
-`image/jpeg`/`image/webp`, or sized outside 1 byte to 1 MB is dropped rather than failing the record: it is optional decoration.
+The segment durations and blobs are required data, so a bad one rejects the
+record. A poster is optional decoration and is dropped instead: a plain poster
+that is not a valid CID, not `image/jpeg`/`image/webp`, or sized outside 1 byte
+to 1 MB, and an encrypted poster that is not a valid CID, not
+`application/octet-stream`, or sized outside 1 byte to 1.1 MB. The placeholder
+key fields are also dropped when unusable rather than failing the record: a
+`keyRef` over 512 bytes, or a `wrappedKey` that is not a `{"$bytes": "<base64>"}`
+object, does not decode as padded standard base64, or decodes to more than 512
+bytes.
+
+Encrypted media of another scheme, and unknown media, are accepted: they are
+valid records this build cannot play. `Media.Playable()` is true for plain media
+with a valid video blob and for encrypted media of the implemented scheme with a
+valid init and segment list, and false otherwise.
 
 The optional cosmetic fields (`durationMs`, `aspectRatio`, `alt`) never fail a
 record. Graphemes are counted as runes when checking `alt`, because the Go

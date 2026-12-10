@@ -68,19 +68,39 @@ All blobs are `application/octet-stream`: init ≤ 200 kB, segment ≤ 5 MB, pos
 `plainMedia` (one unencrypted `video/mp4`) stays for development and tests only.
 The apps never publish it.
 
-## Encryption (spike)
+## Encryption
+
+Implemented in [`core/media`](../core/media/media.go), which is the reference
+sealer and opener; this section is the contract for anyone building these blobs
+outside it.
 
 - Each waffle gets a fresh random 256-bit content key.
 - Every blob (init, each segment, poster) is sealed separately with AES-256-GCM
-  under that key. The ciphertext is the sealed bytes plus the 16-byte tag, so
+  under that key. The sealed bytes are the ciphertext plus the 16-byte tag, so
   encryption adds 16 bytes per blob and compresses nothing; video is compressed
   before it is encrypted.
-- Nonce (12 bytes): byte 0 is the blob kind (1 init, 2 segment, 3 poster), bytes
-  4 to 11 the segment index big-endian, the rest zero. Unique because the key is
-  never reused.
-- Associated data binds each blob to its place: scheme name, blob kind, segment
-  index and the total segment count. Reordered, dropped or truncated segments
-  fail to decrypt.
+- The 12-byte nonce is derived from the blob's place and never stored; a sealed
+  blob is exactly `ciphertext ‖ tag`:
+
+  | Nonce bytes | Value |
+  | --- | --- |
+  | 0 | blob kind: 1 init, 2 segment, 3 poster |
+  | 1–3 | zero |
+  | 4–11 | segment index as uint64 big-endian; 0 for init and poster |
+
+- Associated data binds each blob to its place:
+
+  ```
+  scheme UTF-8 bytes ‖ 0x00 ‖ kind ‖ index as uint32 big-endian ‖
+  count as uint32 big-endian
+  ```
+
+  `count` is the video's segment count for every kind, so a blob moved to
+  another position, another video or a shorter segment list fails to
+  authenticate. The `0x00` separates the scheme name from the binary fields;
+  encrypted, truncated or extended bytes fail too. The key is unique per video,
+  so a nonce only has to be unique within one video.
+- Init and poster live at index 0; a segment's index is below `count`.
 - The content key reaches readers through the group key (`keyRef`,
   `wrappedKey`), which `spec/group-keys.md` will define.
 
