@@ -37,8 +37,9 @@ whichever side started it.
   when it is blank, and truncates it to 100 runes.
 - Renaming trims the requested title and rejects it when blank or longer than
   100 runes; the old title stays.
-- A 1:1 has no title. It is displayed as the peer's bare handle; an untitled
-  group, or a 1:1 whose peer is unknown, is displayed as `Untitled group`.
+- A 1:1 has no title. It is displayed as the peer's display name, trimmed, or
+  their bare handle when the display name is blank; an untitled group, or a
+  1:1 whose peer is unknown, is displayed as `Untitled group`.
   Decorations such as an `@` prefix are per-platform presentation, not part of
   the name.
 

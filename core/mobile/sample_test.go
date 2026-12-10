@@ -45,7 +45,7 @@ func TestLoadSamplePeopleAndConversations(t *testing.T) {
 		t.Fatalf("Conversations = %v, want %v", got, want)
 	}
 
-	wantNames := []string{"anna.bsky.social", "Climbing crew", "mia.bsky.social", "Mum & Dad"}
+	wantNames := []string{"Anna", "Climbing crew", "Mia", "Mum & Dad"}
 	wantMembers := []int{1, 4, 1, 2}
 	for i := 0; i < list.Len(); i++ {
 		conversation := list.Get(i)
