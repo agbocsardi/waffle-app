@@ -1,3 +1,4 @@
+import Synchronization
 import SwiftUI
 import UIKit
 
@@ -79,10 +80,22 @@ enum Formats {
 
     /// "9:41 am" in `zone`. The sketches lowercase the meridiem.
     static func time(_ date: Date, in zone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = "h:mm a"
-        return formatter.string(from: date).lowercased()
+        timeFormatters.withLock { formatters in
+            let formatter: DateFormatter
+            if let cached = formatters[zone.identifier] {
+                formatter = cached
+            } else {
+                formatter = DateFormatter()
+                formatter.locale = Locale(identifier: "en_US_POSIX")
+                formatter.timeZone = zone
+                formatter.dateFormat = "h:mm a"
+                formatters[zone.identifier] = formatter
+            }
+            return formatter.string(from: date).lowercased()
+        }
     }
+
+    /// One formatter per zone: building a `DateFormatter` costs far more than
+    /// using one, and rows ask for a time on every render.
+    private static let timeFormatters = Mutex<[String: DateFormatter]>([:])
 }
