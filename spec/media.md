@@ -237,3 +237,30 @@ screen Settings → Developer → Encrypted playback test.
 
 - [x] 2 (iOS, simulator) — plays and seeks; the playback-position proxy is
   well under a second. Visible-frame latency still needs verification on a device.
+
+### Measured on the Android emulator
+
+2026-12-10, `waffle-spike` AVD (Android 16) on an Apple-silicon Mac, the
+committed demo fixture (35 s, six HEVC segments) through `OpenEncryptedMedia`,
+debug screen Settings → Developer → Encrypted playback test. The host was under
+heavy load from other emulators (load average ~100).
+
+- **Delivery:** Media3 `HlsMediaSource` over a custom `DataSource` on a
+  `waffle-media:` scheme. It answers the playlist, init and each segment from
+  the core in memory; nothing decrypted is written to disk. The sealed fixture
+  is copied once from the APK into the cache, because the core reads one file
+  per CID.
+- **Decoders:** `c2.goldfish.hevc.decoder` (the emulator's host-backed HEVC)
+  and `c2.android.aac.decoder`.
+- **Player preparation → first frame:** 1372 ms on the first opening,
+  904 ms on a subsequent opening. These historical timings exclude the fixture
+  copy, core source opening and playlist construction: their timer began after
+  those steps. The screen now starts its timer before fixture loading; no new
+  end-to-end measurements have been taken.
+- **Seeks** (0:03, 0:14, 0:29, 0:08, run twice; time to the first rendered
+  frame within 1.5 s of the target): 222 / ~805 / 1041 ms min / median / max;
+  no errors.
+- Emulator numbers under load: confirm on a device. Audio was not checked by
+  ear.
+
+- [x] 2 (Android, emulator) — plays and seeks anywhere in about a second.
