@@ -210,3 +210,27 @@ and decrypted all 22 blobs.
   5 minutes unreferenced (a lower bound, not the PDS's actual clean-up time).
 - [x] 4 — one record's 20 segment blobs were all read back and decrypted to
   their original bytes; no per-record blob limit was hit.
+
+### Measured on the Android emulator
+
+2026-12-10, `waffle-spike` AVD (Android 16) on an Apple-silicon Mac, the
+committed demo fixture (35 s, six HEVC segments) through `OpenEncryptedMedia`,
+debug screen Settings → Developer → Encrypted playback test. The host was under
+heavy load from other emulators (load average ~100).
+
+- **Delivery:** Media3 `HlsMediaSource` over a custom `DataSource` on a
+  `waffle-media:` scheme. It answers the playlist, init and each segment from
+  the core in memory; nothing decrypted is written to disk. The sealed fixture
+  is copied once from the APK into the cache, because the core reads one file
+  per CID.
+- **Decoders:** `c2.goldfish.hevc.decoder` (the emulator's host-backed HEVC)
+  and `c2.android.aac.decoder`.
+- **Open → first frame:** 1372 ms cold (including the fixture copy), 904 ms
+  warm.
+- **Seeks** (0:03, 0:14, 0:29, 0:08, run twice; time to the first rendered
+  frame within 1.5 s of the target): 222 / ~805 / 1041 ms min / median / max;
+  no errors.
+- Emulator numbers under load: confirm on a device. Audio was not checked by
+  ear.
+
+- [x] 2 (Android, emulator) — plays and seeks anywhere in about a second.
