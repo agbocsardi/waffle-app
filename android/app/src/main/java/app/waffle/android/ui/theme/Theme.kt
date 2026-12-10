@@ -1,15 +1,11 @@
 package app.waffle.android.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 
 // Honey means "new" and nothing else; Rec means record and nothing else. Both
 // stay fixed whatever the scheme, so the two signals keep their meaning
@@ -17,9 +13,9 @@ import androidx.compose.ui.platform.LocalContext
 val Honey = Color(0xFFE39B2D)
 val Rec = Color(0xFFE5483B)
 
-// The fallback scheme is seeded from honey: warm browns for actions and a
-// paper-like surface, so a phone without dynamic colour still looks like
-// Waffle (design/ui-build.md).
+// The scheme is seeded from honey: warm browns for actions and a paper-like
+// surface. It is always this one, whatever the wallpaper says, so Waffle looks
+// like Waffle on every phone (design/ui-build.md).
 private val LightColors = lightColorScheme(
     primary = Color(0xFF855400),
     onPrimary = Color(0xFFFFFFFF),
@@ -96,20 +92,16 @@ private val DarkColors = darkColorScheme(
     surfaceContainerHighest = Color(0xFF3A342E),
 )
 
-// WaffleTheme takes the wallpaper's palette on Android 12+ and falls back to the
-// honey scheme, keeping honey and rec as the app's own two signals either way.
+// WaffleTheme is the honey scheme in light and dark, with honey and rec kept
+// fixed as the app's own two signals (design/README.md).
 @Composable
 fun WaffleTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        darkTheme -> DarkColors
-        else -> LightColors
-    }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    MaterialTheme(
+        colorScheme = if (darkTheme) DarkColors else LightColors,
+        typography = WaffleTypography,
+        content = content,
+    )
 }
