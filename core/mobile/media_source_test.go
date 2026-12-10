@@ -356,3 +356,31 @@ func TestDemoFixture(t *testing.T) {
 func isBox(data []byte, name string) bool {
 	return len(data) >= 8 && string(data[4:8]) == name
 }
+
+func TestMediaSourceBlobSizeMustMatchRecord(t *testing.T) {
+	f := newMediaFixture(t, []int64{6000, 6000})
+	// A file longer than the record says is refused before it is hashed or
+	// decrypted, so a hostile blob cannot be read into memory whole.
+	path := filepath.Join(f.blobDir, f.record.Media.Segments[1].Blob.Ref.Link)
+	sealed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read blob: %v", err)
+	}
+	if err := os.WriteFile(path, append(sealed, make([]byte, 1<<20)...), 0o644); err != nil {
+		t.Fatalf("write blob: %v", err)
+	}
+	source, err := OpenEncryptedMedia(f.recordJSON(t, nil), f.blobDir, f.key)
+	if err != nil {
+		t.Fatalf("OpenEncryptedMedia: %v", err)
+	}
+	if _, err := source.Segment(1); !errors.Is(err, ErrBlobSize) {
+		t.Fatalf("Segment of an oversized blob: %v, want ErrBlobSize", err)
+	}
+	// Shorter than the record says is refused too.
+	if err := os.WriteFile(path, sealed[:len(sealed)-1], 0o644); err != nil {
+		t.Fatalf("write blob: %v", err)
+	}
+	if _, err := source.Segment(1); !errors.Is(err, ErrBlobSize) {
+		t.Fatalf("Segment of a short blob: %v, want ErrBlobSize", err)
+	}
+}

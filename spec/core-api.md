@@ -207,9 +207,11 @@ a `MediaSource` that computes the timeline the way the record describes it
 (`SegmentStartMs` is the sum of the durations before a segment, never a stored
 value) and decrypts one blob on demand:
 
-- `blobDir` holds one file per blob, named by its raw CID. Each file is hashed
-  before use; bytes that do not hash to the record's CID are rejected, so
-  untrusted local storage cannot feed the player something else.
+- `blobDir` holds one file per blob, named by its raw CID. Each file must be
+  exactly the record's declared size (itself bounded by the lexicon; reading
+  stops one byte past it) and is hashed before use; bytes of another size or
+  that do not hash to the record's CID are rejected, so untrusted local storage
+  cannot feed the player something else or exhaust memory.
 - `key` is the 32-byte content key, passed in: the record's `keyRef` and
   `wrappedKey` are placeholders until `spec/group-keys.md`.
 - `Segment(i)` fails with the segment-index error for an index outside
