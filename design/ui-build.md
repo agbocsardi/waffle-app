@@ -103,7 +103,7 @@ Signed out:
    existing sign-in. Busy and errors inline, no alerts.
 3. **Create an account**: Eurosky ("Hosted in Europe") then Bluesky ("The
    largest provider"); each opens the provider's sign-up page in the system
-   browser (Eurosky `https://eurosky.social`, Bluesky `https://bsky.app`; keep
+   browser (Eurosky `https://portal.eurosky.tech/create-account`, Bluesky `https://bsky.app`; keep
    both URLs as constants in one place). "Already have one somewhere else? Sign
    in" link.
 4. **How accounts work**: a sheet reachable from 1-3, four numbered points

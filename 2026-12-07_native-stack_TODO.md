@@ -31,7 +31,7 @@
 - [ ] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
 - [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
 - [ ] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core
-- [ ] Verify the Eurosky sign-up URL in both apps
+- [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
 ## Log
