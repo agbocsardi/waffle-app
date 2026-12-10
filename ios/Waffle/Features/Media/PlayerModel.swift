@@ -1,0 +1,262 @@
+import AVFoundation
+import Observation
+
+/// Playback for one sitting: the waffles in order, and the note lines typed
+/// while they play (`design/ui-build.md`, screen 10).
+@Observable
+@MainActor
+final class PlayerModel {
+    /// A line typed while watching, stamped with the playback time of the
+    /// waffle it was typed over, and who sent that waffle.
+    struct Note: Identifiable, Hashable {
+        let id = UUID()
+        var seconds: TimeInterval
+        var text: String
+        var sender: String
+
+        /// "0:09 wait is that the new flat??", with the sender's name when a
+        /// group's notes are copied out.
+        func line(prefixSender: Bool) -> String {
+            let stamp = Formats.duration(seconds)
+            return prefixSender ? "\(stamp) \(sender): \(text)" : "\(stamp) \(text)"
+        }
+    }
+
+    let player = AVPlayer()
+
+    private(set) var waffles: [Waffle]
+    private(set) var index = 0
+    private(set) var currentTime: TimeInterval = 0
+    private(set) var isPlaying = false
+    /// True once the last waffle has ended: the After sheet.
+    private(set) var hasReachedEnd = false
+    private(set) var notes: [Note] = []
+
+    /// The line being typed. Lives here so the field survives a waffle change.
+    var draft = ""
+
+    private let store: SampleStore
+    private var clipDurations: [Waffle.ID: TimeInterval] = [:]
+    private var portraitClips: [Waffle.ID: Bool] = [:]
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var pausedForTyping = false
+    private var typingAnchor: TimeInterval?
+
+    init(waffles: [Waffle], store: SampleStore) {
+        self.waffles = waffles
+        self.store = store
+        MediaAudio.prepareForPlayback()
+        addTimeObserver()
+        load(0, autoplay: true)
+    }
+
+    var current: Waffle? {
+        waffles.indices.contains(index) ? waffles[index] : nil
+    }
+
+    /// The clip's real length once it is known, the store's estimate before.
+    var duration: TimeInterval {
+        guard let current else { return 0 }
+        return clipDurations[current.id] ?? current.duration
+    }
+
+    /// Portrait clips fill the screen; a landscape one is letterboxed. Nothing
+    /// is ever stretched (`design/ui-build.md`, "Look").
+    var isPortrait: Bool {
+        current.flatMap { portraitClips[$0.id] } ?? true
+    }
+
+    /// How far through segment `segment` the sitting is: past ones full, the
+    /// current one by playback, future ones empty.
+    func progress(at segment: Int) -> Double {
+        if segment < index { return 1 }
+        guard segment == index else { return 0 }
+        let length = duration
+        guard length > 0 else { return 0 }
+        return min(1, max(0, currentTime / length))
+    }
+
+    // MARK: - Playback
+
+    func play() {
+        guard !hasReachedEnd else { return }
+        player.play()
+        isPlaying = true
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+    }
+
+    func togglePlayback() {
+        isPlaying ? pause() : play()
+    }
+
+    /// The right third: the next waffle, and leaving this one counts as watching
+    /// it. On the last waffle it ends the sitting.
+    func next() {
+        guard index + 1 < waffles.count else {
+            finish()
+            return
+        }
+        markSeen(waffles[index])
+        load(index + 1, autoplay: true)
+    }
+
+    /// The left third: back to the previous waffle, or to the start of the first.
+    func previous() {
+        guard index > 0 else {
+            player.seek(to: .zero)
+            currentTime = 0
+            play()
+            return
+        }
+        load(index - 1, autoplay: true)
+    }
+
+    func stop() {
+        player.pause()
+        isPlaying = false
+        removeEndObserver()
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+    }
+
+    // MARK: - Notes
+
+    func beginTyping(pauses: Bool) {
+        typingAnchor = currentTime
+        guard pauses, isPlaying else { return }
+        pausedForTyping = true
+        pause()
+    }
+
+    func endTyping(resumes: Bool) {
+        typingAnchor = nil
+        guard pausedForTyping else { return }
+        pausedForTyping = false
+        if resumes { play() }
+    }
+
+    func submitNote() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let current else { return }
+        notes.append(
+            Note(seconds: typingAnchor ?? currentTime, text: text, sender: current.author.name)
+        )
+        draft = ""
+        // The next line is typed from here, not from where this one started.
+        typingAnchor = currentTime
+    }
+
+    func copyText() -> String {
+        notes.map { $0.line(prefixSender: false) }.joined(separator: "\n")
+    }
+
+    // MARK: - Another conversation
+
+    /// The After sheet's "Next": same screen, the other conversation's unseen
+    /// waffles. Notes belong to the ones just watched, so they go.
+    func reset(to waffles: [Waffle]) {
+        guard !waffles.isEmpty else { return }
+        notes = []
+        draft = ""
+        typingAnchor = nil
+        pausedForTyping = false
+        hasReachedEnd = false
+        self.waffles = waffles
+        load(0, autoplay: true)
+    }
+
+    // MARK: - Items
+
+    private func load(_ newIndex: Int, autoplay: Bool) {
+        guard waffles.indices.contains(newIndex) else { return }
+        removeEndObserver()
+        index = newIndex
+        currentTime = 0
+        typingAnchor = nil
+
+        let item = AVPlayerItem(url: waffles[newIndex].fileURL)
+        player.replaceCurrentItem(with: item)
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.itemDidEnd() }
+        }
+        inspect(item, id: waffles[newIndex].id)
+        if autoplay { play() }
+    }
+
+    private func itemDidEnd() {
+        markSeen(waffles[index])
+        guard index + 1 < waffles.count else {
+            isPlaying = false
+            hasReachedEnd = true
+            return
+        }
+        load(index + 1, autoplay: true)
+    }
+
+    private func finish() {
+        markSeen(waffles[index])
+        isPlaying = false
+        hasReachedEnd = true
+    }
+
+    private func markSeen(_ waffle: Waffle) {
+        store.markSeen([waffle])
+    }
+
+    /// Asks the clip how long it is and which way up, so the segment bar and the
+    /// fill rule match the file rather than the store's estimate.
+    private func inspect(_ item: AVPlayerItem, id: Waffle.ID) {
+        let asset = item.asset
+        Task { [weak self] in
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return }
+            guard let size = try? await track.load(.naturalSize),
+                  let transform = try? await track.load(.preferredTransform) else { return }
+            let shown = size.applying(transform)
+            self?.portraitClips[id] = abs(shown.height) > abs(shown.width)
+            guard let seconds = try? await asset.load(.duration) else { return }
+            let length = CMTimeGetSeconds(seconds)
+            guard length.isFinite, length > 0 else { return }
+            self?.clipDurations[id] = length
+        }
+    }
+
+    private func addTimeObserver() {
+        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
+            MainActor.assumeIsolated { self?.ticked(time) }
+        }
+    }
+
+    private func ticked(_ time: CMTime) {
+        let seconds = CMTimeGetSeconds(time)
+        guard seconds.isFinite else { return }
+        currentTime = min(max(0, seconds), max(duration, 0))
+    }
+
+    private func removeEndObserver() {
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+    }
+}
+
+/// The app plays clips with the silent switch on, like any video player.
+enum MediaAudio {
+    static func prepareForPlayback() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        try? session.setActive(true)
+    }
+}
