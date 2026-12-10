@@ -13,17 +13,35 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
-import app.waffle.android.sample.Waffle
+import app.waffle.android.data.Waffle
 import java.io.File
 
 // The bits the player, the camera and the review screen all need: where a clip
 // comes from, where a new one goes, and the black-screen chrome.
 
-/// A waffle's clip: a bundled demo asset ("anna.mp4") or a file this app
-/// recorded (a file URI). Media3 reads assets through the "asset:///" scheme
-/// with the app's own AssetDataSource.
-internal fun Waffle.mediaUri(): Uri =
-    if (source.contains("://")) Uri.parse(source) else Uri.parse("asset:///$source")
+/// Demo waffles carry their bundled clip as "demo:<clip>.mp4"; only demo data
+/// uses that prefix, and everything else is a file this app recorded
+/// (spec/core-api.md, wave 3a).
+internal const val DEMO_CLIP_PREFIX = "demo:"
+
+/// The asset name of a bundled demo clip, or null for a file on this device.
+internal fun demoAssetName(localPath: String): String? =
+    localPath.takeIf { it.startsWith(DEMO_CLIP_PREFIX) }?.removePrefix(DEMO_CLIP_PREFIX)
+
+/// The bundled clip the no-camera demo button records, so a simulator can walk
+/// Record -> Review -> Send.
+internal const val DEMO_CLIP_ASSET = "mum.mp4"
+
+/// A waffle's clip: a bundled demo asset, or a file this app recorded (a path
+/// or a file URI). Media3 reads assets through the "asset:///" scheme with the
+/// app's own AssetDataSource.
+internal fun Waffle.mediaUri(): Uri = clipUri(localPath)
+
+internal fun clipUri(localPath: String): Uri {
+    demoAssetName(localPath)?.let { return Uri.parse("asset:///$it") }
+    if (localPath.contains("://")) return Uri.parse(localPath)
+    return Uri.fromFile(File(localPath))
+}
 
 /// Recordings live in the app's own storage and are never shared: with no
 /// backend yet, a waffle is a file on this phone until the process dies.

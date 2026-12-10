@@ -23,8 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.waffle.android.sample.Conversation
-import app.waffle.android.sample.SampleStore
+import app.waffle.android.data.Conversation
+import app.waffle.android.data.WaffleStore
+import app.waffle.android.data.friendSubtitle
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
@@ -34,7 +35,7 @@ import app.waffle.android.ui.components.VideoThumbnail
 // (design/sketches/archive-and-android.html).
 @Composable
 fun FriendsScreen(
-    store: SampleStore,
+    store: WaffleStore,
     onOpenConversation: (Conversation) -> Unit,
     onInvite: () -> Unit,
 ) {
@@ -58,14 +59,14 @@ fun FriendsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 28.dp),
         ) {
             items(store.conversations, key = { it.id }) { conversation ->
-                FriendRow(store, conversation, onClick = { onOpenConversation(conversation) })
+                FriendRow(conversation, onClick = { onOpenConversation(conversation) })
             }
         }
     }
 }
 
 @Composable
-private fun FriendRow(store: SampleStore, conversation: Conversation, onClick: () -> Unit) {
+private fun FriendRow(conversation: Conversation, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -88,16 +89,16 @@ private fun FriendRow(store: SampleStore, conversation: Conversation, onClick: (
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                store.friendSubtitle(conversation),
+                friendSubtitle(conversation),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        store.latest(conversation.id)?.let { waffle ->
+        conversation.latest?.let { waffle ->
             VideoThumbnail(
-                waffle.source,
+                waffle.localPath,
                 Modifier
                     .width(34.dp)
                     .height(46.dp),

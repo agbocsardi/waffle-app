@@ -38,9 +38,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.waffle.android.sample.Person
-import app.waffle.android.sample.Preferences
-import app.waffle.android.sample.formatTime
+import app.waffle.android.data.Person
+import app.waffle.android.data.Preferences
+import app.waffle.android.data.formatTime
 import app.waffle.android.ui.components.Avatar
 import java.net.URI
 

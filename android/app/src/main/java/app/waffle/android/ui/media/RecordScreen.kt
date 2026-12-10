@@ -58,8 +58,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.waffle.android.BuildConfig
-import app.waffle.android.sample.Conversation
-import app.waffle.android.sample.SampleStore
+import app.waffle.android.data.Conversation
+import app.waffle.android.data.WaffleStore
+import app.waffle.android.data.localTimeThere
 import app.waffle.android.ui.components.FlipCameraIcon
 import app.waffle.android.ui.theme.Rec
 import java.io.File
@@ -74,15 +75,17 @@ import kotlinx.coroutines.withContext
 // (design/sketches/main-loop.html, phone 4).
 @Composable
 fun RecordScreen(
-    store: SampleStore,
+    store: WaffleStore,
     conversation: Conversation,
     onClose: () -> Unit,
     onSent: () -> Unit,
 ) {
-    val context = LocalContext.current
     // A file, not a boolean: the review screen plays it back, and leaving without
     // sending deletes it, the same way notes die with the player.
     val recorded = remember { mutableStateOf<File?>(null) }
+    val scope = rememberCoroutineScope()
+    var sending by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(Unit) {
         onDispose { recorded.value?.delete() }
@@ -93,16 +96,34 @@ fun RecordScreen(
     if (file != null) {
         ReviewScreen(
             file = file,
+            sending = sending,
+            problem = problem,
             onRetake = {
                 recorded.value = null
                 file.delete()
             },
-            onSend = { duration ->
-                // Handing the file to the store keeps it; the screen no longer
-                // owns it and must not delete it on the way out.
-                recorded.value = null
-                store.addMyWaffle(conversation.id, Uri.fromFile(file).toString(), duration)
-                onSent()
+            onSend = { durationMs, width, height ->
+                if (sending) return@ReviewScreen
+                sending = true
+                problem = null
+                scope.launch {
+                    // Handing the file to the core's cache keeps it; the screen no
+                    // longer owns it and must not delete it on the way out.
+                    val added = store.addLocalWaffle(
+                        conversationID = conversation.id,
+                        file = file,
+                        durationMs = durationMs,
+                        aspectWidth = width,
+                        aspectHeight = height,
+                    )
+                    sending = false
+                    if (added) {
+                        recorded.value = null
+                        onSent()
+                    } else {
+                        problem = "That waffle could not be saved. Try sending it again."
+                    }
+                }
             },
         )
         return
@@ -114,7 +135,7 @@ fun RecordScreen(
 @Composable
 private fun CameraStage(
     conversation: Conversation,
-    store: SampleStore,
+    store: WaffleStore,
     onRecorded: (File) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -320,13 +341,13 @@ private fun CameraStage(
 /// conversation (design/README.md).
 @Composable
 private fun ConversationChip(
-    store: SampleStore,
+    store: WaffleStore,
     conversation: Conversation,
     modifier: Modifier = Modifier,
 ) {
     val peer = conversation.members.firstOrNull()
     val label = if (conversation.kind == Conversation.Kind.Direct && peer != null) {
-        listOfNotNull(conversation.title, store.localTimeText(peer)).joinToString(" · ")
+        listOfNotNull(conversation.title, localTimeThere(peer, store.zone)).joinToString(" · ")
     } else {
         conversation.title
     }
@@ -409,7 +430,7 @@ private fun NoCameraMessage(
                         val file = newRecordingFile(context)
                         val copied = withContext(Dispatchers.IO) {
                             runCatching {
-                                context.assets.open(SampleStore.MY_CLIP).use { input ->
+                                context.assets.open(DEMO_CLIP_ASSET).use { input ->
                                     file.outputStream().use { output -> input.copyTo(output) }
                                 }
                                 true

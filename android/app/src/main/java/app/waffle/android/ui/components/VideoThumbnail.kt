@@ -2,7 +2,6 @@ package app.waffle.android.ui.components
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,22 +19,24 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.waffle.android.ui.media.clipUri
+import app.waffle.android.ui.media.demoAssetName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// VideoThumbnail is one still from a clip: a bundled demo asset ("anna.mp4") or
-// something recorded on this device (a file URI). The frame is grabbed and
-// decoded off the main thread, kept in memory, cropped to fill its box, and cut
-// to a rounded rectangle; the clip's own aspect ratio is never changed
-// (design/ui-build.md).
+// VideoThumbnail is one still from a clip: a bundled demo clip ("demo:anna.mp4"
+// in the cache) or something recorded on this device (a file path). The frame is
+// grabbed and decoded off the main thread, kept in memory, cropped to fill its
+// box, and cut to a rounded rectangle; the clip's own aspect ratio is never
+// changed (design/ui-build.md).
 @Composable
 fun VideoThumbnail(
-    source: String,
+    localPath: String,
     modifier: Modifier = Modifier,
     corner: Dp = 18.dp,
 ) {
     val context = LocalContext.current
-    val frame = rememberVideoFrame(context, source)
+    val frame = rememberVideoFrame(context, localPath)
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(corner))
@@ -53,11 +54,11 @@ fun VideoThumbnail(
 }
 
 @Composable
-private fun rememberVideoFrame(context: Context, source: String): ImageBitmap? {
-    val state = produceState(initialValue = VideoFrames.peek(source), key1 = source) {
+private fun rememberVideoFrame(context: Context, localPath: String): ImageBitmap? {
+    val state = produceState(initialValue = VideoFrames.peek(localPath), key1 = localPath) {
         if (value == null) {
             val appContext = context.applicationContext
-            value = withContext(Dispatchers.IO) { VideoFrames.get(appContext, source) }
+            value = withContext(Dispatchers.IO) { VideoFrames.get(appContext, localPath) }
         }
     }
     return state.value
@@ -70,13 +71,13 @@ private object VideoFrames {
     // A handful of portrait stills is a few megabytes; the demo has four clips.
     private val cache = LruCache<String, ImageBitmap>(16)
 
-    fun peek(source: String): ImageBitmap? = cache.get(source)
+    fun peek(localPath: String): ImageBitmap? = cache.get(localPath)
 
-    fun get(context: Context, source: String): ImageBitmap? {
-        peek(source)?.let { return it }
+    fun get(context: Context, localPath: String): ImageBitmap? {
+        peek(localPath)?.let { return it }
         val retriever = MediaMetadataRetriever()
         val bitmap = try {
-            setSource(context, retriever, source)
+            setSource(context, retriever, localPath)
             retriever.getFrameAtTime(FRAME_AT_MICROS, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
         } catch (e: Exception) {
             // A missing or unreadable clip has no still; the tile keeps its
@@ -85,17 +86,18 @@ private object VideoFrames {
         } finally {
             retriever.release()
         }
-        return bitmap?.asImageBitmap()?.also { cache.put(source, it) }
+        return bitmap?.asImageBitmap()?.also { cache.put(localPath, it) }
     }
 
-    private fun setSource(context: Context, retriever: MediaMetadataRetriever, source: String) {
-        if (source.contains("://")) {
-            retriever.setDataSource(context, Uri.parse(source))
+    private fun setSource(context: Context, retriever: MediaMetadataRetriever, localPath: String) {
+        val asset = demoAssetName(localPath)
+        if (asset == null) {
+            retriever.setDataSource(context, clipUri(localPath))
             return
         }
         // Bundled demo clips: AGP stores media assets uncompressed, so the app
         // can hand the retriever the descriptor instead of a copy of the file.
-        context.assets.openFd(source).use { descriptor ->
+        context.assets.openFd(asset).use { descriptor ->
             retriever.setDataSource(
                 descriptor.fileDescriptor,
                 descriptor.startOffset,

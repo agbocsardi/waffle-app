@@ -20,11 +20,13 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,57 +36,83 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.waffle.android.sample.Conversation
-import app.waffle.android.sample.SampleStore
-import app.waffle.android.sample.Waffle
-import app.waffle.android.sample.formatDate
-import app.waffle.android.sample.formatDuration
-import app.waffle.android.sample.formatWeekday
+import app.waffle.android.data.Conversation
+import app.waffle.android.data.TodayData
+import app.waffle.android.data.Turn
+import app.waffle.android.data.Waffle
+import app.waffle.android.data.WaffleStore
+import app.waffle.android.data.formatDate
+import app.waffle.android.data.formatDuration
+import app.waffle.android.data.formatWeekday
+import app.waffle.android.data.nextDueText
+import app.waffle.android.data.turnSubtitle
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
 import app.waffle.android.ui.theme.Honey
 import app.waffle.android.ui.theme.Rec
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.launch
 
 // Today is the whole app on most days: what came in on top, who I owe a waffle
 // below, and nothing else. A quiet day says when the next one is instead
 // (design/sketches/main-loop.html, archive-and-android.html).
 @Composable
 fun TodayScreen(
-    store: SampleStore,
+    store: WaffleStore,
     onOpenSettings: () -> Unit,
     onPlay: (List<String>) -> Unit,
     onRecord: (Conversation) -> Unit,
     onOpenConversation: (Conversation) -> Unit,
 ) {
-    val new = store.newWaffles
-    val turn = store.yourTurn
+    val today = store.today
+    if (today == null) {
+        // The core reads the cache off the main thread, so the first frame has
+        // nothing yet; it is one local read, not a wait.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    val scope = rememberCoroutineScope()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 28.dp),
     ) {
         item { Header(store, onOpenSettings) }
-        if (store.isQuietDay) {
-            item { QuietDay(store) }
-            val recent = store.recent(8)
-            if (recent.isNotEmpty()) {
+        if (today.quiet) {
+            item { QuietDay(today, store.zone) }
+            if (today.recent.isNotEmpty()) {
                 item { SectionLabel("Last week", "Rewatch") }
-                item { RecentRow(store, recent, onPlay) }
+                item { RecentRow(store, today.recent, onPlay) }
             }
         } else {
-            if (new.isNotEmpty()) {
-                item { SectionLabel("New", "${new.size} to watch") }
-                item { NewCarousel(store, new, onPlay) }
+            if (today.new.isNotEmpty()) {
+                item { SectionLabel("New", "${today.new.size} to watch") }
+                item {
+                    NewCarousel(
+                        store = store,
+                        new = today.new,
+                        // A New tile opens its conversation's unseen waffles, which
+                        // the core orders for playback.
+                        onPlay = { conversationID ->
+                            scope.launch {
+                                onPlay(store.unseen(conversationID).map { it.id })
+                            }
+                        },
+                    )
+                }
             }
-            if (turn.isNotEmpty()) {
+            if (today.yourTurn.isNotEmpty()) {
                 item { SectionLabel("Your turn", null) }
-                itemsIndexed(turn, key = { _, conversation -> conversation.id }) { index, conversation ->
+                itemsIndexed(today.yourTurn, key = { _, turn -> turn.conversation.id }) { index, turn ->
                     TurnRow(
                         store = store,
-                        conversation = conversation,
-                        shape = groupShape(index, turn.size),
-                        onRecord = { onRecord(conversation) },
-                        onOpen = { onOpenConversation(conversation) },
+                        turn = turn,
+                        shape = groupShape(index, today.yourTurn.size),
+                        onRecord = { onRecord(turn.conversation) },
+                        onOpen = { onOpenConversation(turn.conversation) },
                     )
                 }
             }
@@ -93,7 +121,8 @@ fun TodayScreen(
 }
 
 @Composable
-private fun Header(store: SampleStore, onOpenSettings: () -> Unit) {
+private fun Header(store: WaffleStore, onOpenSettings: () -> Unit) {
+    val today = LocalDate.now(store.zone)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -102,11 +131,11 @@ private fun Header(store: SampleStore, onOpenSettings: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                formatDate(store.today),
+                formatDate(today),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(formatWeekday(store.today), style = MaterialTheme.typography.headlineMedium)
+            Text(formatWeekday(today), style = MaterialTheme.typography.headlineMedium)
         }
         Avatar(
             name = store.me.name,
@@ -140,7 +169,11 @@ private fun SectionLabel(title: String, detail: String?) {
 }
 
 @Composable
-private fun NewCarousel(store: SampleStore, new: List<Waffle>, onPlay: (List<String>) -> Unit) {
+private fun NewCarousel(
+    store: WaffleStore,
+    new: List<Waffle>,
+    onPlay: (String) -> Unit,
+) {
     val state = rememberCarouselState { new.size }
     HorizontalMultiBrowseCarousel(
         state = state,
@@ -155,7 +188,7 @@ private fun NewCarousel(store: SampleStore, new: List<Waffle>, onPlay: (List<Str
         NewTile(
             waffle = waffle,
             groupName = store.conversation(waffle.conversationId)?.title,
-            onClick = { onPlay(store.unseenIn(waffle.conversationId).map { it.id }) },
+            onClick = { onPlay(waffle.conversationId) },
         )
     }
 }
@@ -169,7 +202,7 @@ private fun NewTile(waffle: Waffle, groupName: String?, onClick: () -> Unit) {
             .clip(shape)
             .clickable(onClick = onClick),
     ) {
-        VideoThumbnail(waffle.source, Modifier.fillMaxSize(), corner = 26.dp)
+        VideoThumbnail(waffle.localPath, Modifier.fillMaxSize(), corner = 26.dp)
         // The shade keeps the name readable whatever frame the clip opens on.
         Box(
             Modifier
@@ -188,7 +221,7 @@ private fun NewTile(waffle: Waffle, groupName: String?, onClick: () -> Unit) {
                 .background(Honey, CircleShape),
         )
         Text(
-            formatDuration(waffle.duration),
+            formatDuration(waffle.durationMs),
             color = Color.White,
             style = MaterialTheme.typography.labelSmall,
             modifier = Modifier
@@ -233,12 +266,13 @@ private fun groupShape(index: Int, count: Int): RoundedCornerShape {
 
 @Composable
 private fun TurnRow(
-    store: SampleStore,
-    conversation: Conversation,
+    store: WaffleStore,
+    turn: Turn,
     shape: RoundedCornerShape,
     onRecord: () -> Unit,
     onOpen: () -> Unit,
 ) {
+    val conversation = turn.conversation
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -264,7 +298,7 @@ private fun TurnRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                store.subtitle(conversation),
+                turnSubtitle(turn, store.zone),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -287,7 +321,7 @@ private fun TurnRow(
 }
 
 @Composable
-private fun QuietDay(store: SampleStore) {
+private fun QuietDay(today: TodayData, myZone: ZoneId) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -302,24 +336,13 @@ private fun QuietDay(store: SampleStore) {
             modifier = Modifier.padding(top = 20.dp),
         )
         Text(
-            nextDueText(store),
+            nextDueText(today, myZone),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 6.dp),
         )
     }
-}
-
-private fun nextDueText(store: SampleStore): String {
-    val next = store.nextDue ?: return "No waffle days are set yet."
-    return "Next waffles on ${formatWeekday(next.day)}\nwith ${andList(next.conversations.map { it.title })}."
-}
-
-private fun andList(items: List<String>): String = when (items.size) {
-    0 -> ""
-    1 -> items.first()
-    else -> items.dropLast(1).joinToString(", ") + " and " + items.last()
 }
 
 @Composable
@@ -347,7 +370,7 @@ private fun WaffleGlyph() {
 }
 
 @Composable
-private fun RecentRow(store: SampleStore, recent: List<Waffle>, onPlay: (List<String>) -> Unit) {
+private fun RecentRow(store: WaffleStore, recent: List<Waffle>, onPlay: (List<String>) -> Unit) {
     LazyRow(
         contentPadding = PaddingValues(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -360,7 +383,7 @@ private fun RecentRow(store: SampleStore, recent: List<Waffle>, onPlay: (List<St
                     .clickable { onPlay(listOf(waffle.id)) },
             ) {
                 VideoThumbnail(
-                    waffle.source,
+                    waffle.localPath,
                     Modifier
                         .fillMaxWidth()
                         .height(88.dp),

@@ -40,8 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import app.waffle.android.sample.Conversation
-import app.waffle.android.sample.SampleStore
+import app.waffle.android.data.Conversation
+import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.components.CopyIcon
 import app.waffle.android.ui.theme.Rec
 import kotlinx.coroutines.delay
@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AfterSheet(
-    store: SampleStore,
+    store: WaffleStore,
     conversation: Conversation,
     notes: List<Note>,
     onDismiss: () -> Unit,
@@ -75,8 +75,11 @@ fun AfterSheet(
     } else {
         "Your notes"
     }
-    val myTurn = store.yourTurn.any { it.id == conversation.id }
-    val next = store.newWaffles.firstOrNull()?.let { waffle ->
+    // Both lines are Today's state, which the core filled: it is my turn where
+    // Your turn names this conversation, and the next thing to watch is the
+    // first New waffle.
+    val myTurn = store.today?.yourTurn?.any { it.conversation.id == conversation.id } == true
+    val next = store.today?.new?.firstOrNull()?.let { waffle ->
         store.conversation(waffle.conversationId)?.let { it to waffle }
     }
 
