@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -550,5 +551,243 @@ func TestViewsClampFutureCreatedAt(t *testing.T) {
 	}
 	if last := unseen.Get(1); last.CreatedAtMs != now.UnixMilli() {
 		t.Fatalf("Unseen CreatedAtMs = %d, want now (%d)", last.CreatedAtMs, now.UnixMilli())
+	}
+}
+
+// clientIn opens the cache in dir and loads the shared snapshot, so a test can
+// reopen the same cache as the apps do across a launch.
+func clientIn(t *testing.T, dir string) *WaffleClient {
+	t.Helper()
+	c, err := OpenWaffleClient(dir)
+	if err != nil {
+		t.Fatalf("OpenWaffleClient: %v", err)
+	}
+	data, err := json.Marshal(sampleSnapshot())
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if err := c.ImportSnapshot(data); err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+	return c
+}
+
+func TestWaffleLookup(t *testing.T) {
+	c := clientWithSnapshot(t)
+
+	w := c.Waffle("v-anna-1")
+	if w == nil {
+		t.Fatal("Waffle returned nil for a known ID")
+	}
+	if w.ID != "v-anna-1" || w.ConversationID != "c-anna" || w.AuthorDID != "did:plc:anna" {
+		t.Fatalf("waffle identity = %+v", w)
+	}
+	if want := at(2026, time.January, 7, 8).UnixMilli(); w.CreatedAtMs != want {
+		t.Fatalf("CreatedAtMs = %d, want %d", w.CreatedAtMs, want)
+	}
+	if w.DurationMs != 8000 || w.MediaKind != waffle.MediaKindPlain || w.LocalPath != "/tmp/anna.mp4" {
+		t.Fatalf("waffle media = %+v", w)
+	}
+	if w.Seen {
+		t.Fatal("Seen = true for a waffle the viewer has not watched")
+	}
+	if seen := c.Waffle("v-kat-1"); seen == nil || !seen.Seen {
+		t.Fatalf("v-kat-1 = %+v, want a seen waffle", seen)
+	}
+	if c.Waffle("v-nope") != nil {
+		t.Fatal("Waffle returned a waffle for an unknown ID")
+	}
+}
+
+func TestWafflesInGivenOrder(t *testing.T) {
+	c := clientWithSnapshot(t)
+
+	list := c.Waffles(listOf("v-kat-2", "v-nope", "v-anna-1", "v-kat-1"))
+	if got, want := ids(list), []string{"v-kat-2", "v-anna-1", "v-kat-1"}; !equalIDs(got, want) {
+		t.Fatalf("Waffles = %v, want %v in the order given", got, want)
+	}
+	if !list.Get(2).Seen {
+		t.Fatal("Waffles lost a seen flag")
+	}
+	if got := c.Waffles(nil).Len(); got != 0 {
+		t.Fatalf("Waffles(nil) = %d, want an empty list", got)
+	}
+	// The player's playlist is what the apps ask for: Unseen's IDs, then Waffles.
+	unseen, err := c.Unseen("c-climb", now.UnixMilli(), "Europe/London")
+	if err != nil {
+		t.Fatalf("Unseen: %v", err)
+	}
+	playlist := NewStringList()
+	for i := 0; i < unseen.Len(); i++ {
+		playlist.Add(unseen.Get(i).ID)
+	}
+	if got, want := ids(c.Waffles(playlist)), ids(unseen); !equalIDs(got, want) {
+		t.Fatalf("Waffles(Unseen ids) = %v, want %v", got, want)
+	}
+}
+
+func TestAddLocalWaffle(t *testing.T) {
+	dir := t.TempDir()
+	c := clientIn(t, dir)
+
+	w, err := c.AddLocalWaffle("c-anna", "/tmp/mine.mov", now.UnixMilli(), 12000, 1080, 1920)
+	if err != nil {
+		t.Fatalf("AddLocalWaffle: %v", err)
+	}
+	if !strings.HasPrefix(w.ID, "local:") {
+		t.Fatalf("ID = %q, want a local: prefix", w.ID)
+	}
+	if w.ConversationID != "c-anna" || w.AuthorDID != "did:plc:me" {
+		t.Fatalf("waffle identity = %+v, want the viewer's own", w)
+	}
+	if w.CreatedAtMs != now.UnixMilli() {
+		t.Fatalf("CreatedAtMs = %d, want %d", w.CreatedAtMs, now.UnixMilli())
+	}
+	if w.DurationMs != 12000 || w.AspectWidth != 1080 || w.AspectHeight != 1920 {
+		t.Fatalf("waffle media = %+v", w)
+	}
+	if w.MediaKind != store.MediaKindLocal || w.LocalPath != "/tmp/mine.mov" {
+		t.Fatalf("waffle media = %+v, want local media at the recorded path", w)
+	}
+	if !w.Seen {
+		t.Fatal("Seen = false for the viewer's own recording")
+	}
+
+	// A second recording gets its own ID.
+	second, err := c.AddLocalWaffle("c-anna", "/tmp/mine2.mov", now.UnixMilli(), 3000, 720, 1280)
+	if err != nil {
+		t.Fatalf("AddLocalWaffle: %v", err)
+	}
+	if second.ID == w.ID {
+		t.Fatalf("both recordings got the ID %q", w.ID)
+	}
+
+	// It is in the cache across a launch, with everything it carried.
+	reopened, err := OpenWaffleClient(dir)
+	if err != nil {
+		t.Fatalf("reopen cache: %v", err)
+	}
+	cached := reopened.Waffle(w.ID)
+	if cached == nil {
+		t.Fatalf("the recording did not survive reopening the cache")
+	}
+	if cached.MediaKind != store.MediaKindLocal || cached.LocalPath != "/tmp/mine.mov" || cached.DurationMs != 12000 {
+		t.Fatalf("reopened recording = %+v", cached)
+	}
+	if reopened.Waffle(second.ID) == nil {
+		t.Fatal("the second recording did not survive reopening the cache")
+	}
+}
+
+func TestAddLocalWaffleClearsYourTurn(t *testing.T) {
+	c := clientWithSnapshot(t)
+
+	before, err := c.Conversation("c-climb", now.UnixMilli(), "Europe/London")
+	if err != nil {
+		t.Fatalf("Conversation: %v", err)
+	}
+	if !before.Rounds.Get(0).MyTurnPending {
+		t.Fatal("MyTurnPending = false before the viewer recorded")
+	}
+
+	mine, err := c.AddLocalWaffle("c-climb", "/tmp/mine.mov", now.UnixMilli(), 12000, 1080, 1920)
+	if err != nil {
+		t.Fatalf("AddLocalWaffle: %v", err)
+	}
+
+	view, err := c.Today(now.UnixMilli(), "Europe/London")
+	if err != nil {
+		t.Fatalf("Today: %v", err)
+	}
+	for i := 0; i < view.YourTurn.Len(); i++ {
+		if id := view.YourTurn.Get(i).Conversation.ID; id == "c-climb" {
+			t.Fatal("c-climb is still in YourTurn after the viewer recorded")
+		}
+	}
+
+	after, err := c.Conversation("c-climb", now.UnixMilli(), "Europe/London")
+	if err != nil {
+		t.Fatalf("Conversation: %v", err)
+	}
+	current := after.Rounds.Get(0)
+	if current.MyTurnPending {
+		t.Fatal("MyTurnPending = true after the viewer recorded")
+	}
+	if got := current.Waffles.Get(0); got.ID != mine.ID || got.AuthorDID != "did:plc:me" {
+		t.Fatalf("current round first waffle = %+v, want the new recording", got)
+	}
+}
+
+func TestAddLocalWaffleDropsUnusableMediaFields(t *testing.T) {
+	cases := []struct {
+		name                string
+		durationMs          int64
+		width, height       int64
+		wantDuration        int64
+		wantWidth, wantHigh int64
+	}{
+		{"no duration or aspect", 0, 0, 0, 0, 0, 0},
+		{"negative duration", -5, 1080, 1920, 0, 1080, 1920},
+		{"duration over a day", 24*60*60*1000 + 1, 1080, 1920, 0, 1080, 1920},
+		{"longest sane duration", 24 * 60 * 60 * 1000, 1080, 1920, 24 * 60 * 60 * 1000, 1080, 1920},
+		{"negative width", 8000, -1080, 1920, 8000, 0, 0},
+		{"zero height", 8000, 1080, 0, 8000, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			client := clientWithSnapshot(t)
+			w, err := client.AddLocalWaffle("c-anna", "/tmp/mine.mov", now.UnixMilli(), c.durationMs, c.width, c.height)
+			if err != nil {
+				t.Fatalf("AddLocalWaffle: %v", err)
+			}
+			if w.DurationMs != c.wantDuration || w.AspectWidth != c.wantWidth || w.AspectHeight != c.wantHigh {
+				t.Fatalf("media = %d ms %dx%d, want %d ms %dx%d",
+					w.DurationMs, w.AspectWidth, w.AspectHeight,
+					c.wantDuration, c.wantWidth, c.wantHigh)
+			}
+		})
+	}
+}
+
+func TestAddLocalWaffleRejectsWhatItCannotStore(t *testing.T) {
+	snap := sampleSnapshot()
+	snap.Conversations = append(snap.Conversations, store.Conversation{
+		ID: "c-other", Kind: waffle.KindGroup, Title: "Others",
+		MemberDIDs: []string{"did:plc:leo", "did:plc:kat"},
+		Days:       []time.Weekday{time.Wednesday},
+	})
+	c, err := OpenWaffleClient(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenWaffleClient: %v", err)
+	}
+	data, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	if err := c.ImportSnapshot(data); err != nil {
+		t.Fatalf("ImportSnapshot: %v", err)
+	}
+
+	cases := map[string]struct {
+		conversationID string
+		localPath      string
+		createdAtMs    int64
+	}{
+		"unknown conversation": {"c-nope", "/tmp/mine.mov", now.UnixMilli()},
+		"viewer not a member":  {"c-other", "/tmp/mine.mov", now.UnixMilli()},
+		"empty path":           {"c-anna", "", now.UnixMilli()},
+		"blank path":           {"c-anna", "   ", now.UnixMilli()},
+		"zero createdAt":       {"c-anna", "/tmp/mine.mov", 0},
+		"negative createdAt":   {"c-anna", "/tmp/mine.mov", -1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := c.AddLocalWaffle(tc.conversationID, tc.localPath, tc.createdAtMs, 8000, 1080, 1920); err == nil {
+				t.Fatalf("AddLocalWaffle accepted %s", name)
+			}
+			if got := len(c.store.Snapshot().Videos); got != len(snap.Videos) {
+				t.Fatalf("a rejected recording changed the cache: %d videos, want %d", got, len(snap.Videos))
+			}
+		})
 	}
 }

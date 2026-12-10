@@ -327,3 +327,74 @@ func TestMarkSeenIgnoresEmptyIDs(t *testing.T) {
 		t.Fatal("v1 not marked seen")
 	}
 }
+
+func TestAddVideoPersistsAndKeepsSeenState(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir)
+	if err := s.Replace(sampleSnapshot()); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if err := s.MarkSeen([]string{"v1"}); err != nil {
+		t.Fatalf("MarkSeen: %v", err)
+	}
+
+	added := Video{
+		ID:             "v2",
+		ConversationID: "c1",
+		AuthorDID:      "did:plc:me",
+		CreatedAt:      at(2026, time.January, 7, 8),
+		DurationMs:     9000,
+		AspectWidth:    1080,
+		AspectHeight:   1920,
+		MediaKind:      MediaKindLocal,
+		LocalPath:      "/tmp/me.mov",
+	}
+	if err := s.AddVideo(added); err != nil {
+		t.Fatalf("AddVideo: %v", err)
+	}
+
+	got := s.Snapshot()
+	if len(got.Videos) != 2 {
+		t.Fatalf("videos = %+v, want the cached one and the added one", got.Videos)
+	}
+	if last := got.Videos[1]; last.ID != "v2" || last.MediaKind != MediaKindLocal || last.LocalPath != "/tmp/me.mov" {
+		t.Fatalf("added video = %+v", last)
+	}
+	if !s.Seen("v1") {
+		t.Fatal("AddVideo dropped the seen state")
+	}
+	if s.Seen("v2") {
+		t.Fatal("AddVideo invented seen state for the new video")
+	}
+
+	reopened := mustOpen(t, dir)
+	again := reopened.Snapshot()
+	if len(again.Videos) != 2 || again.Videos[1].ID != "v2" {
+		t.Fatalf("reopened videos = %+v, want v2 persisted", again.Videos)
+	}
+	if !reopened.Seen("v1") {
+		t.Fatal("seen state did not survive AddVideo")
+	}
+}
+
+func TestAddVideoRejectsUnusableVideos(t *testing.T) {
+	cases := map[string]Video{
+		"no id":                {ConversationID: "c1", AuthorDID: "did:plc:me"},
+		"unknown conversation": {ID: "v2", ConversationID: "missing", AuthorDID: "did:plc:me"},
+		"duplicate id":         {ID: "v1", ConversationID: "c1", AuthorDID: "did:plc:me"},
+	}
+	for name, video := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := mustOpen(t, t.TempDir())
+			if err := s.Replace(sampleSnapshot()); err != nil {
+				t.Fatalf("Replace: %v", err)
+			}
+			if err := s.AddVideo(video); err == nil {
+				t.Fatalf("AddVideo accepted a video with %s", name)
+			}
+			if got := s.Snapshot(); len(got.Videos) != 1 || got.Videos[0].ID != "v1" {
+				t.Fatalf("rejected video changed the cache: %+v", got.Videos)
+			}
+		})
+	}
+}

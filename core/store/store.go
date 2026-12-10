@@ -25,6 +25,11 @@ const (
 	SnapshotVersion = 1
 	// fileName is the cache file inside the directory Open is given.
 	fileName = "cache.json"
+
+	// MediaKindLocal is a waffle that only exists on this device: the viewer
+	// just recorded it and it has not been published yet. It is not one of the
+	// record's media kinds; see "Wave 3a" in spec/core-api.md.
+	MediaKindLocal = "local"
 )
 
 // Snapshot is everything the core knows at one point in time, as the apps read
@@ -74,7 +79,8 @@ type Video struct {
 	AspectWidth    int64     `json:"aspectWidth"`
 	AspectHeight   int64     `json:"aspectHeight"`
 	// MediaKind is "plain", "encrypted" or "unknown", as in the record's media
-	// union. Only plain media with a VideoCID can be played yet.
+	// union, or MediaKindLocal for a recording that has not been published.
+	// Only plain media with a VideoCID can be played yet.
 	MediaKind string `json:"mediaKind"`
 	VideoCID  string `json:"videoCid"`
 	PosterCID string `json:"posterCid"`
@@ -163,6 +169,43 @@ func (s *Store) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.snap.clone()
+}
+
+// AddVideo adds one video to the cached snapshot and persists it. It keeps the
+// seen state and rejects a video the views could not use, leaving the cache as
+// it was: one with no ID, of a conversation the cache does not know, or whose
+// ID is already cached.
+func (s *Store) AddVideo(video Video) error {
+	if video.ID == "" {
+		return errors.New("store: video has no ID")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	known := false
+	for _, conversation := range s.snap.Conversations {
+		if conversation.ID == video.ConversationID {
+			known = true
+			break
+		}
+	}
+	if !known {
+		return fmt.Errorf("store: video %q is of unknown conversation %q", video.ID, video.ConversationID)
+	}
+	for _, existing := range s.snap.Videos {
+		if existing.ID == video.ID {
+			return fmt.Errorf("store: video %q is already cached", video.ID)
+		}
+	}
+
+	next := s.snap.clone()
+	next.Videos = append(next.Videos, video)
+	if err := s.writeLocked(next, s.seen); err != nil {
+		return err
+	}
+	s.snap = next
+	return nil
 }
 
 // MarkSeen records videos as watched. IDs of videos no longer in the snapshot

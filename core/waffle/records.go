@@ -37,9 +37,9 @@ const (
 	// still decodes; callers can tell it is not playable.
 	MediaKindUnknown = "unknown"
 
-	// maxDurationMs is the longest plausible clip duration; anything longer is
+	// MaxDurationMs is the longest plausible clip duration; anything longer is
 	// treated as unknown.
-	maxDurationMs = 24 * 60 * 60 * 1000
+	MaxDurationMs = 24 * 60 * 60 * 1000
 	// maxAltBytes and maxAltGraphemes mirror the lexicon's alt limits.
 	maxAltBytes     = 10000
 	maxAltGraphemes = 1000
@@ -65,6 +65,27 @@ type Media struct {
 type AspectRatio struct {
 	Width  int64 `json:"width"`
 	Height int64 `json:"height"`
+}
+
+// CleanDurationMs returns a clip duration to store: ms when it is a plausible
+// duration, zero when it is not. Duration is cosmetic, so an unusable value is
+// dropped rather than rejected, whether it arrived in a record or from a
+// recording on this device.
+func CleanDurationMs(ms int64) int64 {
+	if ms <= 0 || ms > MaxDurationMs {
+		return 0
+	}
+	return ms
+}
+
+// CleanAspect returns an aspect ratio to store: width and height when both are
+// positive, zero for both when either is not. Like CleanDurationMs, it is a
+// cosmetic field, so an unusable value is dropped rather than rejected.
+func CleanAspect(width, height int64) (int64, int64) {
+	if width <= 0 || height <= 0 {
+		return 0, 0
+	}
+	return width, height
 }
 
 // VideoRecord is the app.waffle.temp.video record stored in a space.
@@ -223,10 +244,10 @@ func decodeDurationMs(raw json.RawMessage) int64 {
 		return 0
 	}
 	var ms int64
-	if err := json.Unmarshal(raw, &ms); err != nil || ms <= 0 || ms > maxDurationMs {
+	if err := json.Unmarshal(raw, &ms); err != nil {
 		return 0
 	}
-	return ms
+	return CleanDurationMs(ms)
 }
 
 // decodeAspectRatio keeps the value only when both sides are positive
@@ -248,6 +269,10 @@ func decodeAspectRatio(raw json.RawMessage) *AspectRatio {
 	}
 	height, ok := decodePositiveInt(sides.Height)
 	if !ok {
+		return nil
+	}
+	width, height = CleanAspect(width, height)
+	if width == 0 {
 		return nil
 	}
 	return &AspectRatio{Width: width, Height: height}
