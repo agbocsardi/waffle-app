@@ -48,6 +48,8 @@
 - [x] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
   - [x] Android: the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
+- [x] iOS performance pass 1 (branch `ios-perf`): formatters, thumbnails, avatars, player, camera, launch, conversations
+- [ ] iOS performance on a physical phone: camera prewarm, open-to-record and tap-to-next latency, scroll hitches (Instruments)
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -367,3 +369,25 @@ Android unit tests/debug build and both platforms' Debug/Release builds pass.
 iOS tests and post-fix runtime playback were not run to keep all emulators and
 simulators shut down. Physical-device decoding, visible-frame latency, audio by
 ear and hardware-encoder segmentation remain to verify.
+
+### 2026-12-10 (iOS performance pass 1, branch `ios-perf`)
+
+Profiled by reading every screen's render path; fixed what costs per frame or
+per tap. Formatters are reused (one `DateFormatter` was built per row render).
+Thumbnails draw from memory on the first pass, persist as JPEGs in Caches, are
+sized for the largest tile (540×960, not 720p), decode off-main and are
+prefetched after each store read. Avatar photos are stored as a 512 px JPEG
+(UserDefaults held the raw pick) and decoded once at avatar size. The player's
+10 Hz clock now redraws only the segment bar; the next clip is parsed while the
+current one plays; audio activation is off-main. The camera never `queue.sync`s
+from the main thread (timer and shutter did), the timer is its own view, and one
+shared capture session survives between recordings and is configured (not
+running) after launch. Launch seeds the store once instead of twice and reads
+the Keychain off-main. Conversations open from a prefetched cache, render rounds
+lazily and follow sends. Button shadows come from the plain shape.
+
+Verified on the iPhone 17 simulator with demo data (temporary sign-in bypass,
+not committed): Today, Friends, a conversation, player to After sheet, demo
+record → Review → Send. 19 unit tests pass; Debug and Release build. Not
+verified: anything needing a real camera (prewarm, shutter, timer), timings on a
+phone, and whether configuring the session early touches other apps' audio.
