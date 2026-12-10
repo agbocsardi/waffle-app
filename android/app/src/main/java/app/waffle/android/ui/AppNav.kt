@@ -222,6 +222,14 @@ fun SignedInNav(
                     conversation = conversation,
                     store = store,
                     onClose = { navController.popBackStack() },
+                    onSent = {
+                        // However Record was reached, sending ends at Today,
+                        // where the conversation has just left Your turn.
+                        navController.navigate(Routes.Today) {
+                            popUpTo(Routes.Today)
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
         }
