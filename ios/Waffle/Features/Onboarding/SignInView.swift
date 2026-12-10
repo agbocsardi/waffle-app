@@ -13,6 +13,7 @@ struct SignInView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Sign in")
                         .font(.system(size: 26, weight: .bold))
+                        .tracking(-0.5)
                     Text("Use your Bluesky handle, or any other AT Protocol account.")
                         .font(.callout)
                         .foregroundStyle(Theme.sub)
@@ -56,11 +57,12 @@ struct SignInView: View {
                     }
 
                     Button(action: submit) {
-                        Text("Continue").frame(maxWidth: .infinity)
+                        Text("Continue")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .tint(Theme.ink)
+                    .buttonStyle(WaffleButtonStyle(kind: .primary))
                     .disabled(model.isBusy || handle.isEmpty)
                     .padding(.top, 24)
 
