@@ -1,0 +1,100 @@
+#!/bin/sh
+# Build fixtures/media/demo-encrypted: one portrait, ~35 s HEVC + AAC clip made
+# from the four clips in fixtures/videos/demo, muxed as fragmented-MP4 HLS and
+# then sealed with core/media under the public demo key.
+#
+#   scripts/make-encrypted-demo
+#
+# The result is fixture material for the simulator and emulator: a
+# app.waffle.temp.video record with encryptedMedia, its blobs under
+# blobs/<cid>, and a poster. It is never real data and its key is committed.
+#
+# Needs ffmpeg with libx265 (FFMPEG, FFPROBE override the defaults). Re-running
+# it rewrites the fixture; the sealed bytes (and so the CIDs) depend on the
+# ffmpeg build, so commit them together with the record.
+set -e
+root="$(cd "$(dirname "$0")/.." && pwd)"
+ffmpeg="${FFMPEG:-/opt/homebrew/bin/ffmpeg}"
+ffprobe="${FFPROBE:-/opt/homebrew/bin/ffprobe}"
+clips="anna leo mia mum"
+out="$root/fixtures/media/demo-encrypted"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# ffmpeg's concat demuxer reads one file line per clip, with absolute paths.
+: > "$work/clips.txt"
+for clip in $clips; do
+	printf "file '%s'\n" "$root/fixtures/videos/demo/$clip.mp4" >> "$work/clips.txt"
+done
+
+# One encode. The source clips are 360x640 at 24 fps, inside the recording
+# limits (spec/media.md), so the scale filter keeps the size and the aspect
+# ratio and only enforces the bounds for other inputs. Keyframe every 2 s and
+# segments cut at the first keyframe after 6 s; a separate init file; AAC-LC at
+# 64 kbps.
+"$ffmpeg" -hide_banner -loglevel warning -y \
+	-f concat -safe 0 -i "$work/clips.txt" \
+	-map 0:v:0 -map 0:a:0 \
+	-c:v libx265 -tag:v hvc1 -pix_fmt yuv420p \
+	-vf "scale='if(gt(iw,ih),min(1280,iw),min(720,iw))':'if(gt(iw,ih),min(720,ih),min(1280,ih))':force_original_aspect_ratio=decrease:force_divisible_by=2" \
+	-fps_mode cfr -r 24 \
+	-b:v 900k -maxrate 2500k -bufsize 5000k \
+	-x265-params "keyint=48:min-keyint=48:scenecut=0:open-gop=0:log-level=error" \
+	-c:a aac -profile:a aac_low -b:a 64k -ac 2 -ar 44100 \
+	-f hls -hls_time 6 -hls_playlist_type vod -hls_list_size 0 \
+	-hls_segment_type fmp4 \
+	-hls_fmp4_init_filename init.mp4 \
+	-hls_segment_filename "$work/seg%d.m4s" \
+	"$work/index.m3u8"
+
+# A poster from the first frame. A segment is only readable after the init, so
+# glue the playlist together in order first.
+: > "$work/all.mp4"
+cat "$work/init.mp4" >> "$work/all.mp4"
+for segment in $(ls "$work"/seg*.m4s | sort -V); do
+	cat "$segment" >> "$work/all.mp4"
+done
+"$ffmpeg" -hide_banner -loglevel warning -y \
+	-i "$work/all.mp4" -frames:v 1 -update 1 -q:v 5 "$work/poster.jpg"
+
+# Probe the encode and refuse to seal it if it breaks the recording limits: a
+# fixture that lies about the format would waste a playback spike.
+probe() {
+	"$ffprobe" -v error -select_streams "$1" -show_entries "$2" -of csv=p=0 "$work/all.mp4"
+}
+video="$(probe v:0 stream=codec_name,codec_tag_string,width,height,avg_frame_rate)"
+audio="$(probe a:0 stream=codec_name,profile)"
+echo "video: $video"
+echo "audio: $audio"
+case "$video" in
+hevc,hvc1,*) ;;
+*) echo "make-encrypted-demo: video is not HEVC with the hvc1 tag: $video" >&2; exit 1 ;;
+esac
+case "$audio" in
+aac,LC*) ;;
+*) echo "make-encrypted-demo: audio is not AAC-LC: $audio" >&2; exit 1 ;;
+esac
+width="$(echo "$video" | cut -d, -f3)"
+height="$(echo "$video" | cut -d, -f4)"
+fps="${video##*,}"
+fps="${fps%%/*}"
+long="$width"
+short="$height"
+if [ "$height" -gt "$width" ]; then
+	long="$height"
+	short="$width"
+fi
+if [ "$long" -gt 1280 ] || [ "$short" -gt 720 ]; then
+	echo "make-encrypted-demo: ${width}x${height} is over 720p" >&2
+	exit 1
+fi
+if [ "${fps:-99}" -gt 30 ]; then
+	echo "make-encrypted-demo: ${fps} fps is over 30" >&2
+	exit 1
+fi
+
+# Seal every blob under the public demo key and write the record.
+cd "$root/core"
+go run ./cmd/encdemo -in "$work" -out "$out" -width "$width" -height "$height"
+
+echo "fixture: $(du -sh "$out" | cut -f1) in $out"
