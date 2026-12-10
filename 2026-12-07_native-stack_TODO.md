@@ -338,3 +338,15 @@ lists were fully allocated before the limit, unpadded `$bytes` dropped; fixed by
 me (`6b973e0`). Waived: the reviewer's "use base64url" — the atproto data model
 specifies standard base64; the core now reads padded and unpadded and writes
 unpadded. Next: Snowglobe upload test (2) and simulator playback (3).
+
+### 2026-12-10 (media spike parts 2 and 3a)
+
+3a merged: encrypted demo fixture (35 s HEVC, 6 segments, 3.2 MB) and the core's
+local `MediaSource`; review found unbounded blob reads, fixed by me (`66c0166`).
+2 merged: live Snowglobe test uploads 22 sealed blobs (40 MiB) in 2.5 s and a
+cross-PDS member reads and decrypts them all; `Range` not honoured (segments
+were the right call); a blob can still be attached after 5 min unreferenced.
+Review: Range result is version-specific and the orphan check proves attachment,
+not an unreferenced read; spec scoped accordingly (`1ce695d`). Waived: making the
+test read the blob before referencing it — attaching after a wait is the
+property uploads rely on. Running: 3b playback on iOS and Android.
