@@ -42,10 +42,18 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Waffles(ids *StringList) *WaffleList                 // in the order given
 (c) Unseen(conversationID string, nowMs int64, tz string) (*WaffleList, error)
 (c) MarkSeen(ids *StringList) error
-(c) MediaInfo(waffleID string) (*MediaInfo, error)        // segment count, start times, durations (media.md)
-(c) MediaInit(waffleID string) ([]byte, error)            // decrypted fMP4 init
-(c) MediaSegment(waffleID string, index int) ([]byte, error) // decrypted fMP4 segment
 (c) Poster(waffleID string) ([]byte, error)
+
+// Player media (spike: reads blobs from a local directory, no network yet)
+OpenEncryptedMedia(recordJSON []byte, blobDir string, key []byte) (*MediaSource, error)
+  (m) SegmentCount() int              // segments in play order
+  (m) SegmentDurationMs(i int) int64  // from the record
+  (m) SegmentStartMs(i int) int64     // sum of the durations before i (media.md)
+  (m) DurationMs() int64
+  (m) SegmentAt(positionMs int64) int // the segment covering a position
+  (m) CodecInit() ([]byte, error)     // decrypted fMP4 init
+  (m) Segment(i int) ([]byte, error)  // decrypted fMP4 segment
+DemoMediaKey() []byte                 // TEMPORARY: the committed demo fixture's public key
 
 // Send (the app runs the background transfer)
 (c) AddLocalWaffle(conversationID, localPath string, createdAtMs, durationMs, aspectWidth, aspectHeight int64) (*Waffle, error) // wave 3a: cache only, until PrepareSend
@@ -185,6 +193,34 @@ The demo's waffles have a `LocalPath` of `demo:<clip>.mp4` (`demo:anna.mp4`,
 `demo:leo.mp4`, `demo:mia.mp4`, `demo:mum.mp4`), which each app resolves to a
 clip in its own bundle (`fixtures/videos/demo`). Only demo data uses that
 prefix: a `local` waffle added for a recording carries a plain file path.
+
+## Media spike: the player's read path
+
+The player's media calls for the [media.md](media.md) playback spike. They are
+**(spike)**: they read the blobs from a local directory, which stands in for the
+network fetcher, so the call shape will change when fetching lands; the
+decryption, the CID check and the timeline are the final rules.
+
+`OpenEncryptedMedia` decodes a record and validates it before reading anything,
+then requires the media to be encrypted and playable by this build. It returns
+a `MediaSource` that computes the timeline the way the record describes it
+(`SegmentStartMs` is the sum of the durations before a segment, never a stored
+value) and decrypts one blob on demand:
+
+- `blobDir` holds one file per blob, named by its raw CID. Each file is hashed
+  before use; bytes that do not hash to the record's CID are rejected, so
+  untrusted local storage cannot feed the player something else.
+- `key` is the 32-byte content key, passed in: the record's `keyRef` and
+  `wrappedKey` are placeholders until `spec/group-keys.md`.
+- `Segment(i)` fails with the segment-index error for an index outside
+  `[0, SegmentCount())`, and `SegmentDurationMs`/`SegmentStartMs` answer 0 there
+  so a manifest builder needs no bounds checks of its own.
+- `SegmentAt(positionMs)` clamps to the first and last segment, which is what a
+  seek to either end needs.
+
+`DemoMediaKey` returns the committed demo fixture's key
+(`fixtures/media/demo-encrypted`, built by `scripts/make-encrypted-demo`):
+public test material for the simulator and emulator, never used for real media.
 
 ## Build order
 
