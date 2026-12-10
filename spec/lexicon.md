@@ -72,9 +72,9 @@ These are the constraints that make lexicon mistakes expensive. Sources at the e
   `app.bsky.embed.defs#aspectRatio`), `alt`.
 - `alt` is currently **plaintext even when the media is encrypted**, which leaks
   the description. See Q2.
-- Record key `tid`. The existing core (`core/waffle/records.go`) still reads the
-  older shape (`video`/`poster` blobs at top level, `app.waffle.video`) and must
-  be ported to this one when the media union lands.
+- Record key `tid`. The core (`core/waffle/records.go`) reads this shape: it
+  decodes the union, validates `plainMedia` and treats `encryptedMedia` as
+  recognised but not yet decodable. See [records.md](records.md).
 
 ### `app.waffle.temp.defs`
 
