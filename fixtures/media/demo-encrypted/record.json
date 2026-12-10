@@ -1,0 +1,98 @@
+{
+  "$type": "app.waffle.temp.video",
+  "createdAt": "2026-12-10T20:00:00.000Z",
+  "media": {
+    "$type": "app.waffle.temp.defs#encryptedMedia",
+    "scheme": "app.waffle.temp.defs#schemeSegmentedAesGcmV1",
+    "init": {
+      "$type": "blob",
+      "ref": {
+        "$link": "bafkreibnzngiqrus2no63dkcz27zmi5y4mv2nipkmqzxrcshsfmvoiecge"
+      },
+      "mimeType": "application/octet-stream",
+      "size": 3879
+    },
+    "segments": [
+      {
+        "blob": {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreihbdqqembcmuwzkd4baaizl5h7h2x4ly6ra7uhms42phg7tvcryhi"
+          },
+          "mimeType": "application/octet-stream",
+          "size": 576452
+        },
+        "durationMs": 6000
+      },
+      {
+        "blob": {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreiehnabbeyrjfwryukogv4zcnu5m3dg2vxayaffwe4y7xpnlr56jcq"
+          },
+          "mimeType": "application/octet-stream",
+          "size": 598671
+        },
+        "durationMs": 6000
+      },
+      {
+        "blob": {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreiepgeoml5e5ntcsj7eiwlcfwoej2vr4dwnyflb5pvkjbd6vj6c3ja"
+          },
+          "mimeType": "application/octet-stream",
+          "size": 489759
+        },
+        "durationMs": 6000
+      },
+      {
+        "blob": {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreihgsc4wncslqa7fgf766237iq5do2j4ej5abk2wn7l2ytx7r3rac4"
+          },
+          "mimeType": "application/octet-stream",
+          "size": 671392
+        },
+        "durationMs": 6000
+      },
+      {
+        "blob": {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreiex6a472da23slxwjqxepcpd3gt6tzzj6clhr4hmvbp54egd3z6xy"
+          },
+          "mimeType": "application/octet-stream",
+          "size": 563423
+        },
+        "durationMs": 6000
+      },
+      {
+        "blob": {
+          "$type": "blob",
+          "ref": {
+            "$link": "bafkreigkexj7khje3w4dwvcqadzweskhgbm4wstmgtaem52d6npnfgyd2e"
+          },
+          "mimeType": "application/octet-stream",
+          "size": 433163
+        },
+        "durationMs": 5042
+      }
+    ],
+    "poster": {
+      "$type": "blob",
+      "ref": {
+        "$link": "bafkreifkcu5ogbc7yirvaexz7zyiqxfudueavqvq4pk55q5dlahpnekdtu"
+      },
+      "mimeType": "application/octet-stream",
+      "size": 2143
+    },
+    "keyRef": "demo"
+  },
+  "durationMs": 35042,
+  "aspectRatio": {
+    "width": 360,
+    "height": 640
+  }
+}

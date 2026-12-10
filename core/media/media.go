@@ -164,6 +164,19 @@ func associatedData(kind Kind, index, count uint32) []byte {
 	return ad
 }
 
+// demoContentKey is the fixed content key of the demo fixtures in
+// fixtures/media/demo-encrypted. It is public test material, spelled out so it
+// can never be mistaken for a secret: never seal real media with it.
+const demoContentKey = "waffle-demo-media-key-32-bytes!!"
+
+// DemoKey returns a copy of the demo fixtures' content key. It exists so the
+// apps and the fixture generator can open the committed demo media; real keys
+// come from the record's group key (spec/group-keys.md). TEMPORARY: demo and
+// test material only.
+func DemoKey() []byte {
+	return []byte(demoContentKey)
+}
+
 // SegmentStarts returns the start time of every segment in milliseconds, the
 // sum of the durations before it, and the total duration. Starts are computed,
 // never stored, so a record cannot disagree with itself. An empty list has no
