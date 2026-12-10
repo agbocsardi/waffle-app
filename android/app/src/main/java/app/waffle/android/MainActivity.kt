@@ -22,8 +22,8 @@ import androidx.compose.ui.Modifier
 import app.waffle.android.auth.AuthUiState
 import app.waffle.android.auth.AuthViewModel
 import app.waffle.android.auth.OAuthConfig
-import app.waffle.android.sample.Preferences
-import app.waffle.android.sample.SampleStore
+import app.waffle.android.data.Preferences
+import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.SignedInNav
 import app.waffle.android.ui.SignedOutNav
 import app.waffle.android.ui.theme.WaffleTheme
@@ -31,7 +31,7 @@ import app.waffle.android.ui.theme.WaffleTheme
 class MainActivity : ComponentActivity() {
     private val viewModel: AuthViewModel by viewModels()
     private val preferences: Preferences by lazy { (application as WaffleApplication).preferences }
-    private val sample: SampleStore by lazy { (application as WaffleApplication).sample }
+    private val store: WaffleStore by lazy { (application as WaffleApplication).store }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
             WaffleTheme {
                 WaffleApp(
                     state = state,
-                    store = sample,
+                    store = store,
                     preferences = preferences,
                     onSignIn = viewModel::signIn,
                     onSignOut = viewModel::signOut,
@@ -58,6 +58,13 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleCallback(intent)
+    }
+
+    // Returning to the foreground reloads the screens; on a new day the store
+    // reseeds the demo data first, so the app never shows yesterday's waffles.
+    override fun onStart() {
+        super.onStart()
+        store.refresh()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -87,17 +94,20 @@ class MainActivity : ComponentActivity() {
 }
 
 // WaffleApp picks the signed-out or signed-in graph from the auth state: a null
-// did means onboarding, a did means the two tabs. The sample store and
-// preferences are passed in so previews never touch the Application.
+// did means onboarding, a did means the two tabs. The store and preferences are
+// passed in so previews never touch the Application.
 @Composable
 fun WaffleApp(
     state: AuthUiState,
-    store: SampleStore,
+    store: WaffleStore,
     preferences: Preferences,
     onSignIn: (String) -> Unit,
     onSignOut: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
+    // The session decides whose cache the screens read: opening the core client
+    // and seeding it run off the main thread inside the store.
+    LaunchedEffect(state.did) { store.start(state.did) }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
             !state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

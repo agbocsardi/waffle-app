@@ -48,11 +48,12 @@ struct AccountsExplainerSheet: View {
             Button {
                 dismiss()
             } label: {
-                Text("Got it").frame(maxWidth: .infinity)
+                Text("Got it")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .tint(Theme.ink)
+            .buttonStyle(WaffleButtonStyle(kind: .primary))
         }
         .padding(20)
         .background(Theme.paper)

@@ -44,14 +44,25 @@ struct ProfileView: View {
 
             Section {
                 Toggle("Set automatically", isOn: $preferences.autoTimeZone)
-                NavigationLink {
-                    TimeZonePicker()
-                } label: {
+                if preferences.autoTimeZone {
+                    // Nothing to choose: the device's zone, shown, not a link.
                     HStack {
                         Text(preferences.effectiveTimeZone.wafflePlaceName)
                         Spacer()
                         Text(Formats.time(.now, in: preferences.effectiveTimeZone))
                             .foregroundStyle(Theme.sub)
+                    }
+                    .accessibilityElement(children: .combine)
+                } else {
+                    NavigationLink {
+                        TimeZonePicker()
+                    } label: {
+                        HStack {
+                            Text(preferences.effectiveTimeZone.wafflePlaceName)
+                            Spacer()
+                            Text(Formats.time(.now, in: preferences.effectiveTimeZone))
+                                .foregroundStyle(Theme.sub)
+                        }
                     }
                 }
             } header: {
@@ -87,21 +98,26 @@ struct ProfileView: View {
                 }
             }
             HStack(spacing: 8) {
-                Button("Use it") {
+                Button {
                     preferences.displayName = store.me.name
                     preferences.blueskyImportDismissed = true
+                } label: {
+                    Text("Use it")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.ink)
-                .controlSize(.small)
+                .buttonStyle(WaffleButtonStyle(kind: .primary))
 
-                Button("Not now") {
+                Button {
                     preferences.blueskyImportDismissed = true
+                } label: {
+                    Text("Not now")
+                        .font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .tint(Theme.ink)
-                .controlSize(.small)
+                .buttonStyle(WaffleButtonStyle(kind: .secondary))
             }
         }
         .padding(.vertical, 2)

@@ -68,6 +68,7 @@ struct TodayView: View {
                     .foregroundStyle(Theme.sub)
                 Text(Date.now.formatted(Date.FormatStyle(timeZone: preferences.effectiveTimeZone).weekday(.wide)))
                     .font(.system(size: 31, weight: .bold))
+                    .tracking(-0.5)
             }
             Spacer(minLength: 12)
             Button {
@@ -126,7 +127,10 @@ struct TodayView: View {
                             Text(store.subtitle(for: turn))
                                 .font(.caption)
                                 .foregroundStyle(Theme.sub)
-                                .lineLimit(1)
+                                // "Already sent · 11:19 pm there" wraps rather
+                                // than losing the end of the line.
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 8)
                         Button {
@@ -136,11 +140,10 @@ struct TodayView: View {
                                 Circle().fill(Theme.rec).frame(width: 8, height: 8)
                                 Text("Record").font(.footnote.weight(.semibold))
                             }
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 8)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                        .tint(Theme.ink)
+                        .buttonStyle(WaffleButtonStyle(kind: .primary))
                     }
                     .padding(.vertical, 11)
 

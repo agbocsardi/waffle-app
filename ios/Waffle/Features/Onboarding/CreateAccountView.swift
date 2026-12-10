@@ -54,6 +54,7 @@ struct CreateAccountView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Create an account")
                         .font(.system(size: 26, weight: .bold))
+                        .tracking(-0.5)
                     Text("Pick where your account lives. It works in Waffle, Bluesky and other apps, and you can move it later.")
                         .font(.callout)
                         .foregroundStyle(Theme.sub)
@@ -66,7 +67,7 @@ struct CreateAccountView: View {
                             } label: {
                                 ProviderRow(provider: provider)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(WaffleButtonStyle(kind: .card))
                         }
                     }
                     .padding(.top, 20)
@@ -122,10 +123,6 @@ private struct ProviderRow: View {
                 .foregroundStyle(Theme.sub)
         }
         .padding(14)
-        .background(Theme.card, in: .rect(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line, lineWidth: 1)
-        }
         .contentShape(.rect)
     }
 }

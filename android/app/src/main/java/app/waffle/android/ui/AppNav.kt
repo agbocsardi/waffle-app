@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -22,8 +23,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import app.waffle.android.sample.Preferences
-import app.waffle.android.sample.SampleStore
+import app.waffle.android.data.Preferences
+import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.components.FriendsIcon
 import app.waffle.android.ui.components.TodayIcon
 import app.waffle.android.ui.friends.ConversationScreen
@@ -38,6 +39,7 @@ import app.waffle.android.ui.onboarding.WelcomeScreen
 import app.waffle.android.ui.settings.ProfileScreen
 import app.waffle.android.ui.settings.SettingsScreen
 import app.waffle.android.ui.today.TodayScreen
+import kotlinx.coroutines.launch
 
 // Every route in one place so a deep link, a notification and a button all name
 // the same screen.
@@ -114,7 +116,7 @@ fun SignedOutNav(
 
 @Composable
 fun SignedInNav(
-    store: SampleStore,
+    store: WaffleStore,
     preferences: Preferences,
     pdsUrl: String?,
     busy: Boolean,
@@ -153,16 +155,13 @@ fun SignedInNav(
             route = Routes.Conversation,
             arguments = listOf(navArgument(ID_ARG) { type = NavType.StringType }),
         ) { entry ->
-            val conversation = store.conversation(entry.arguments?.getString(ID_ARG).orEmpty())
-            if (conversation != null) {
-                ConversationScreen(
-                    store = store,
-                    conversation = conversation,
-                    onBack = { navController.popBackStack() },
-                    onPlay = { navController.navigate(Routes.player(it)) },
-                    onRecord = { navController.navigate(Routes.record(it.id)) },
-                )
-            }
+            ConversationScreen(
+                store = store,
+                conversationID = entry.arguments?.getString(ID_ARG).orEmpty(),
+                onBack = { navController.popBackStack() },
+                onPlay = { navController.navigate(Routes.player(it)) },
+                onRecord = { navController.navigate(Routes.record(it.id)) },
+            )
         }
         composable(Routes.Settings) {
             SettingsScreen(
@@ -186,13 +185,17 @@ fun SignedInNav(
             route = Routes.Player,
             arguments = listOf(navArgument(IDS_ARG) { type = NavType.StringType; defaultValue = "" }),
         ) { entry ->
+            val scope = rememberCoroutineScope()
             val ids = entry.arguments
                 ?.getString(IDS_ARG)
                 .orEmpty()
                 .split(',')
                 .filter { it.isNotBlank() }
+                // A player opened without a playlist plays what is new, which is
+                // Today's state the core filled.
+                val playlist = ids.ifEmpty { store.today?.new?.map { it.id }.orEmpty() }
             PlayerScreen(
-                waffles = if (ids.isEmpty()) store.newWaffles else store.waffles(ids),
+                ids = playlist,
                 store = store,
                 pauseWhileTyping = preferences.pauseWhileTyping,
                 onClose = { navController.popBackStack() },
@@ -204,10 +207,11 @@ fun SignedInNav(
                 onPlayConversation = { conversation ->
                     // Replacing the player keeps one exit from a run of waffles
                     // to the next: the sheet is a door, not a stack.
-                    navController.navigate(
-                        Routes.player(store.unseenIn(conversation.id).map { it.id }),
-                    ) {
-                        popUpTo(Routes.Player) { inclusive = true }
+                    scope.launch {
+                        val unseen = store.unseen(conversation.id).map { it.id }
+                        navController.navigate(Routes.player(unseen)) {
+                            popUpTo(Routes.Player) { inclusive = true }
+                        }
                     }
                 },
             )

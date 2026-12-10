@@ -13,7 +13,7 @@ struct WelcomeView: View {
                 MosaicLogo()
                 Text("Waffle")
                     .font(.system(size: 34, weight: .heavy))
-                    .tracking(-1)
+                    .tracking(-0.5)
                     .padding(.top, 26)
                 Text("A short video for each friend, once a week.")
                     .font(.callout)
@@ -26,24 +26,28 @@ struct WelcomeView: View {
                     NavigationLink {
                         SignInView(model: model)
                     } label: {
-                        Text("Sign in").frame(maxWidth: .infinity)
+                        Text("Sign in")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(WaffleButtonStyle(kind: .primary))
 
                     NavigationLink {
                         CreateAccountView(model: model)
                     } label: {
-                        Text("Create an account").frame(maxWidth: .infinity)
+                        Text("Create an account")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+                    .buttonStyle(WaffleButtonStyle(kind: .secondary))
 
                     Button("How accounts work") { showExplainer = true }
                         .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
                         .padding(.top, 4)
                 }
-                .tint(Theme.ink)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 24)
             }

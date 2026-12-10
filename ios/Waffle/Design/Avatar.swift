@@ -39,13 +39,15 @@ extension Avatar {
     }
 }
 
-/// Overlapping avatars for a group: the first two members, like the sketch.
+/// Overlapping avatars for a group: the first two members, like the sketch
+/// (`.stack`): the back one top-left, the front one smaller, at the bottom-right
+/// and ringed in the background colour, so both initials read.
 struct StackedAvatars: View {
     let members: [Person]
     var size: CGFloat = 40
 
     var body: some View {
-        let small = size * 0.7
+        let small = size * 0.62
         ZStack(alignment: .topLeading) {
             if let first = members.first {
                 Avatar(person: first, size: small)
@@ -54,7 +56,7 @@ struct StackedAvatars: View {
                 Avatar(person: members[1], size: small)
                     .padding(2)
                     .background(Theme.paper, in: .circle)
-                    .offset(x: size - small - 4, y: size - small - 4)
+                    .offset(x: size - small - 2, y: size - small - 2)
             }
         }
         .frame(width: size, height: size, alignment: .topLeading)

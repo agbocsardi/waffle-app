@@ -23,7 +23,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.waffle.android.sample.Person
+import app.waffle.android.data.Person
 import kotlin.math.absoluteValue
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
