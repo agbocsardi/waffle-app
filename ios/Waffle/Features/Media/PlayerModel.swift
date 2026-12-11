@@ -296,7 +296,9 @@ final class PlayerModel {
 /// frame back on the main thread. So they all run on one serial queue, in
 /// order, and nothing waits for them.
 enum MediaAudio {
-    private static let queue = DispatchQueue(label: "app.waffle.audio", qos: .userInitiated)
+    /// Capture uses this queue too: an earlier playback request cannot land
+    /// after a later camera start and take the microphone's audio category.
+    static let queue = DispatchQueue(label: "app.waffle.media", qos: .userInitiated)
 
     /// At launch: the category only. Activating would stop other apps' audio
     /// just for opening Waffle.

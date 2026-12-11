@@ -121,6 +121,7 @@ struct RecordView: View {
             }
             .buttonStyle(PressableButtonStyle())
             .animation(.spring(duration: 0.2), value: model.isRecording)
+            .disabled(model.status != .ready || model.isStartingRecording)
             .accessibilityLabel(model.isRecording ? "Stop recording" : "Start recording")
 
             HStack {
@@ -135,8 +136,8 @@ struct RecordView: View {
                         .background(.black.opacity(0.28), in: .circle)
                 }
                 .buttonStyle(PressableButtonStyle())
-                .disabled(model.isRecording)
-                .opacity(model.isRecording ? 0 : 1)
+                .disabled(model.status != .ready || model.isRecording || model.isStartingRecording)
+                .opacity(model.isRecording || model.isStartingRecording ? 0 : 1)
                 .accessibilityLabel("Flip camera")
                 .padding(.trailing, 20)
             }
@@ -195,7 +196,7 @@ struct RecordView: View {
     // MARK: - Actions
 
     private func retake() {
-        model?.retake()
+        Task { await model?.retake() }
     }
 
     /// Review's X: the take goes and so does the recording flow, exactly as if
@@ -258,7 +259,7 @@ struct RecordView: View {
 
 /// Elapsed only, "m:ss": 2:00 is a target, not a limit, so the line turns honey
 /// there and keeps counting (`spec/media.md`, "Recording"). Its own view, so the
-/// 10 Hz count redraws only this line, not the camera screen around it.
+/// once-per-second count redraws only this line, not the camera screen around it.
 private struct RecordTimer: View {
     let model: CameraModel
 

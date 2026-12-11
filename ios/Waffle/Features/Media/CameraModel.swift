@@ -30,7 +30,7 @@ final class CameraModel {
     private(set) var position: AVCaptureDevice.Position = .front
     private(set) var isRecording = false
     /// The shutter was pressed and the camera has not answered yet.
-    private var isStartingRecording = false
+    private(set) var isStartingRecording = false
     /// When the file output reported the first frame written; nil until then.
     private var recordingStarted: ContinuousClock.Instant?
     private(set) var elapsed: TimeInterval = 0
@@ -39,9 +39,9 @@ final class CameraModel {
     /// Something went wrong and is worth saying on screen.
     private(set) var problem: String?
 
-    /// One session for the whole app: it stays configured between recordings
-    /// (and is configured ahead of the first, see `CameraEngine.prewarm`), so
-    /// opening Record only has to start it running.
+    /// One session for the whole app: it stays configured between recordings,
+    /// so reopening Record only has to start it running. Initial configuration
+    /// waits for Record, so launching never touches another app's audio.
     private let engine = CameraEngine.shared
     private var ticker: Task<Void, Never>?
     private var isDiscarded = false
@@ -54,15 +54,17 @@ final class CameraModel {
             status = .deniedCamera
             return
         }
+        guard !isDiscarded, !Task.isCancelled else { return }
         guard await Self.requestAccess(.audio) else {
             status = .deniedMicrophone
             return
         }
+        guard !isDiscarded, !Task.isCancelled else { return }
         status = await engine.start(position: position)
     }
 
     func flip() async {
-        guard !isRecording else { return }
+        guard !isRecording, !isStartingRecording, !isDiscarded else { return }
         let next: AVCaptureDevice.Position = position == .front ? .back : .front
         let opened = await engine.start(position: next)
         guard opened == .ready else {
@@ -76,9 +78,17 @@ final class CameraModel {
     /// Starts the take. The camera queue may still be starting the session, so
     /// this waits for it off the main thread instead of blocking the UI.
     func startRecording() async {
-        guard status == .ready, !isRecording, !isStartingRecording, recordedURL == nil else { return }
+        guard status == .ready, !isRecording, !isStartingRecording,
+              !isDiscarded, recordedURL == nil else { return }
         isStartingRecording = true
         defer { isStartingRecording = false }
+        elapsed = 0
+        // The delegate may reach the main actor before startRecording resumes.
+        // Clear this before handing the take over, never after its callback.
+        recordingStarted = nil
+        // A very short or failed take can finish before the await resumes too.
+        // Its delegate must be able to clear this without us restoring it later.
+        isRecording = true
         let url = Recordings.newMovieURL()
         let started = await engine.startRecording(
             to: url,
@@ -89,14 +99,14 @@ final class CameraModel {
                 self?.finished(finished)
             }
         )
+        guard !isDiscarded else { return }
         guard started else {
+            isRecording = false
             problem = "The camera is not ready to record."
             return
         }
+        guard isRecording else { return }
         problem = nil
-        isRecording = true
-        elapsed = 0
-        recordingStarted = nil
         // The timer is cosmetic: it counts from the first written frame on the
         // main thread rather than asking the camera queue, and wakes once per
         // shown second, on the second, instead of polling.
@@ -119,13 +129,16 @@ final class CameraModel {
     }
 
     /// Retake: the clip is thrown away and the camera comes back.
-    func retake() {
+    func retake() async {
+        guard !isDiscarded else { return }
         if let recordedURL {
             try? FileManager.default.removeItem(at: recordedURL)
         }
         recordedURL = nil
         elapsed = 0
         isRecording = false
+        status = .preparing
+        status = await engine.start(position: position)
     }
 
     /// A stand-in clip for a machine without a camera (DEBUG only, see
@@ -154,6 +167,11 @@ final class CameraModel {
     }
 
     private func finished(_ url: URL?) {
+        // Review owns playback audio. Stop capture first, on the same queue
+        // as playback setup; Retake starts the configured session again.
+        // A failed take stays on the camera with Try again, so keep capture
+        // running; there is no Review/Retake transition to restart it.
+        if url != nil, !isDiscarded { engine.stop() }
         isRecording = false
         ticker?.cancel()
         ticker = nil
@@ -196,22 +214,12 @@ final class CameraEngine: NSObject, @unchecked Sendable {
     /// opened again can never reach the new screen.
     private let handlers = Mutex<[URL: Handlers]>([:])
 
-    private let queue = DispatchQueue(label: "app.waffle.camera.session")
+    // Audio category changes and capture transitions must stay in order.
+    private let queue = MediaAudio.queue
     private let output = AVCaptureMovieFileOutput()
     private var hasAudioInput = false
     /// The camera the session is set up with; nil until a configuration worked.
     private var configuredPosition: AVCaptureDevice.Position?
-
-    /// Configures the session ahead of the first Record, without running it
-    /// (so no camera light), when both permissions are already granted. Asking
-    /// for permission stays Record's job.
-    func prewarm() {
-        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
-              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
-        queue.async {
-            _ = self.configure(position: .front)
-        }
-    }
 
     func start(position: AVCaptureDevice.Position) async -> CameraStatus {
         await withCheckedContinuation { continuation in
@@ -265,8 +273,8 @@ final class CameraEngine: NSObject, @unchecked Sendable {
     // MARK: - Configuration
 
     private func configure(position: AVCaptureDevice.Position) -> CameraStatus {
-        // Already set up for this camera (prewarmed, or the last Record): the
-        // session only needs to run.
+        // Already set up for this camera on the last Record: the session
+        // only needs to run.
         if configuredPosition == position {
             return .ready
         }
