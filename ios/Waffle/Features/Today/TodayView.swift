@@ -228,6 +228,12 @@ struct TodayView: View {
     /// A New tile opens its conversation's unseen waffles, in the order they
     /// arrived.
     private func open(_ conversationID: Conversation.ID) {
+        // Usually read with Today already: the player opens on this tap.
+        if let ready = store.readyUnseen(in: conversationID) {
+            status = nil
+            presentation = .player(ready)
+            return
+        }
         Task {
             guard let unseen = await store.unseen(in: conversationID) else {
                 status = "Couldn't open that one. Try again."

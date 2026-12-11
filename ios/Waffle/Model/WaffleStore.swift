@@ -304,6 +304,10 @@ final class WaffleStore {
     /// Friends row was on screen) draws at once; the screen still refreshes it.
     private(set) var details: [Conversation.ID: ConversationDetailData] = [:]
 
+    /// Each New conversation's unseen waffles in play order, read with Today,
+    /// so tapping a New tile opens the player without asking the core first.
+    @ObservationIgnored private var unseenByConversation: [Conversation.ID: [Waffle]] = [:]
+
     /// Why Today has nothing to show: the core could not open the cache or read
     /// the day. It is not the same as `today == nil`, which means the first read
     /// has not come back yet, or as an empty day, which is still a read.
@@ -388,6 +392,7 @@ final class WaffleStore {
             today = nil
             conversations = []
             details = [:]
+            unseenByConversation = [:]
             friendsError = nil
         }
         // The viewer is remembered before the attempt, so Retry can ask again.
@@ -414,8 +419,14 @@ final class WaffleStore {
         let now = Date.now
         let tz = zone.identifier
         do {
-            today = try await core.today(now: now, tz: tz)
+            let day = try await core.today(now: now, tz: tz)
+            today = day
             todayError = nil
+            var unseen: [Conversation.ID: [Waffle]] = [:]
+            for id in Set(day.newWaffles.map(\.conversationID)) {
+                unseen[id] = try? await core.unseen(conversationID: id, now: now, tz: tz)
+            }
+            unseenByConversation = unseen
         } catch {
             todayError = "Couldn't load today."
         }
@@ -472,7 +483,16 @@ final class WaffleStore {
     /// The conversation's unseen waffles, in play order: what a New tile opens.
     /// Nil when the core could not answer, which is not the same as none left.
     func unseen(in conversationID: Conversation.ID) async -> [Waffle]? {
-        try? await core.unseen(conversationID: conversationID, now: .now, tz: zone.identifier)
+        if let ready = readyUnseen(in: conversationID) {
+            return ready
+        }
+        return try? await core.unseen(conversationID: conversationID, now: .now, tz: zone.identifier)
+    }
+
+    /// The same, when it was already read with Today: no wait at all.
+    func readyUnseen(in conversationID: Conversation.ID) -> [Waffle]? {
+        guard let ready = unseenByConversation[conversationID], !ready.isEmpty else { return nil }
+        return ready
     }
 
     // MARK: - Changes
@@ -483,6 +503,9 @@ final class WaffleStore {
     /// player is already gone by the time it could be read.
     func markSeen(_ ids: [Waffle.ID]) {
         guard !ids.isEmpty else { return }
+        // At once, so a tile tapped before the reload below never replays them.
+        let seen = Set(ids)
+        unseenByConversation = unseenByConversation.mapValues { $0.filter { !seen.contains($0.id) } }
         Task {
             await lock.acquire()
             await recordSeen(ids)
