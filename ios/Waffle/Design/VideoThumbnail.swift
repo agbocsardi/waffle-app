@@ -64,6 +64,9 @@ final class ThumbnailCache: Sendable {
 
     private let memory = MemoryCache()
     private let running = Mutex<[URL: Task<UIImage?, Never>]>([:])
+    /// One speculative load at a time; rows appearing together must not spawn
+    /// a decoder for every clip and compete with playback or the first frame.
+    private let pendingPrefetch = Mutex<Set<URL>?>(nil)
     private let directory: URL
 
     private init() {
@@ -100,10 +103,31 @@ final class ThumbnailCache: Sendable {
     /// Warms the cache for clips about to be shown, so their tiles appear
     /// with a frame rather than a placeholder.
     func prefetch(_ urls: some Sequence<URL>) {
-        for url in Set(urls) where memory.image(for: url) == nil {
-            Task.detached(priority: .utility) { [self] in
+        let missing = Set(urls.filter { memory.image(for: $0) == nil })
+        guard !missing.isEmpty else { return }
+        let shouldStart = pendingPrefetch.withLock { pending in
+            if pending != nil {
+                pending?.formUnion(missing)
+                return false
+            }
+            pending = missing
+            return true
+        }
+        guard shouldStart else { return }
+        Task.detached(priority: .utility) { [self] in
+            while let url = nextPrefetch() {
                 _ = await frame(at: url)
             }
+        }
+    }
+
+    private func nextPrefetch() -> URL? {
+        pendingPrefetch.withLock { pending in
+            guard let url = pending?.popFirst() else {
+                pending = nil
+                return nil
+            }
+            return url
         }
     }
 
