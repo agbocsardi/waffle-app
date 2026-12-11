@@ -102,8 +102,19 @@ final class AuthModel {
 
     /// Runs on launch: loads the stored session and refreshes it when it is near
     /// expiry, so the first real request does not fail on an expired token (§7).
-    func load() async {
+    /// `onStored` runs as soon as the Keychain has answered, before any
+    /// refresh, so the screens can start loading without waiting on the network.
+    func load(onStored: @escaping @MainActor () async -> Void = {}) async {
         defer { hasLoaded = true }
+        await readStored()
+        let stored = Task { await onStored() }
+        if let current = session, current.needsRefresh {
+            await refresh(current)
+        }
+        await stored.value
+    }
+
+    private func readStored() async {
         do {
             // A Keychain read is a round trip to securityd: off the main
             // thread, so the first frames are not held up by it.
@@ -113,10 +124,6 @@ final class AuthModel {
         } catch {
             session = nil
             status = error.localizedDescription
-            return
-        }
-        if let current = session, current.needsRefresh {
-            await refresh(current)
         }
     }
 
