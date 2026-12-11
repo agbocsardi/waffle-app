@@ -252,7 +252,10 @@ struct PlayerView: View {
     /// After the last waffle, or on closing with notes: the sheet when it has
     /// something to offer, otherwise straight out.
     private func endSitting(_ model: PlayerModel) {
-        let hasNext = !(store.today?.newWaffles.isEmpty ?? true)
+        // MarkSeen is still committing off-main. The sitting just finished
+        // must not count as its own Next and briefly open an empty sheet.
+        let conversationID = model.waffles.first?.conversationID
+        let hasNext = store.today?.newWaffles.contains { $0.conversationID != conversationID } ?? false
         let myTurn = store.today?.yourTurn.contains { $0.id == model.waffles.first?.conversationID } ?? false
         guard !model.notes.isEmpty || hasNext || myTurn else {
             dismiss()
