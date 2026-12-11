@@ -290,18 +290,33 @@ final class PlayerModel {
 }
 
 /// The app plays clips with the silent switch on, like any video player.
+///
+/// Every audio session call is a round trip to the media server: setting the
+/// category measured 60-95 ms on the simulator, which held the player's first
+/// frame back on the main thread. So they all run on one serial queue, in
+/// order, and nothing waits for them.
 enum MediaAudio {
+    private static let queue = DispatchQueue(label: "app.waffle.audio", qos: .userInitiated)
+
+    /// At launch: the category only. Activating would stop other apps' audio
+    /// just for opening Waffle.
+    static func setUp() {
+        queue.async { setCategory() }
+    }
+
+    /// Before playing. The camera changes the category, so it is checked
+    /// again each time.
     static func prepareForPlayback() {
+        queue.async {
+            setCategory()
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    private static func setCategory() {
         let session = AVAudioSession.sharedInstance()
-        // Setting the category is a round trip to the media server, so it is
-        // only made when something (the camera) changed it.
         if session.category != .playback || session.mode != .moviePlayback {
             try? session.setCategory(.playback, mode: .moviePlayback)
-        }
-        // Activating can block for a noticeable moment, and playback would
-        // activate the session itself, so it never holds up the main thread.
-        Task.detached(priority: .userInitiated) {
-            try? AVAudioSession.sharedInstance().setActive(true)
         }
     }
 }

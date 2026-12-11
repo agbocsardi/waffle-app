@@ -9,6 +9,7 @@ struct WaffleApp: App {
         // up the first frame. `AuthService` waits for it before it builds an
         // OAuth client.
         CoreSetup.start()
+        MediaAudio.setUp()
         // Large titles sit a touch tighter than the system's
         // (`design/ui-build.md`, "Polish (round 1c)"). Only the tracking is set,
         // so the system font, weight and Dynamic Type stay.
