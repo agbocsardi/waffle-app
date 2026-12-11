@@ -29,10 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -44,7 +40,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.waffle.android.data.Conversation
-import app.waffle.android.data.ConversationDetail
 import app.waffle.android.data.Round
 import app.waffle.android.data.Waffle
 import app.waffle.android.data.WaffleStore
@@ -71,10 +66,13 @@ fun ConversationScreen(
     onPlay: (List<String>) -> Unit,
     onRecord: (Conversation) -> Unit,
 ) {
-    // The rounds are a core read, so the screen fills in once the cache has
-    // answered; the back arrow is there from the first frame.
-    var detail by remember(conversationID) { mutableStateOf<ConversationDetail?>(null) }
-    LaunchedEffect(conversationID) { detail = store.detail(conversationID) }
+    // The store reads every conversation's rounds after each read of the
+    // lists, so this is usually there on the first frame and follows sends and
+    // watches. Only a conversation the lists have not reached yet is read here.
+    val detail = store.detailNow(conversationID)
+    LaunchedEffect(conversationID) {
+        if (store.detailNow(conversationID) == null) store.loadDetail(conversationID)
+    }
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},

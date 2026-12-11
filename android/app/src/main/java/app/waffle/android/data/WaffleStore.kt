@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.waffle.core.mobile.Mobile
@@ -18,6 +19,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
@@ -148,6 +150,12 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     private var unseenByConversation: Map<String, List<Waffle>> = emptyMap()
     private var shown: Map<String, Waffle> = emptyMap()
 
+    // Every conversation's screen as of the last read, so opening one draws its
+    // rounds on the first frame. Re-read after every read of the lists, so an
+    // open conversation shows a send or a watch without being reopened.
+    private val details = mutableStateMapOf<String, ConversationDetail>()
+    private var detailsJob: Job? = null
+
     /// What the screens draw in place of data they do not have yet, or cannot
     /// get at all.
     var loadState: LoadState by mutableStateOf(LoadState.Loading)
@@ -187,6 +195,8 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             conversations = emptyList()
             unseenByConversation = emptyMap()
             shown = emptyMap()
+            detailsJob?.cancel()
+            details.clear()
             loadState = LoadState.Loading
             return
         }
@@ -215,8 +225,17 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     /// cache does not know it.
     fun conversation(id: String): Conversation? = conversations.firstOrNull { it.id == id }
 
-    /// detail is one conversation's screen: its rounds, newest first.
-    suspend fun detail(id: String): ConversationDetail? = withContext(Dispatchers.IO) {
+    /// One conversation's screen as of the last read, or null before it is in.
+    fun detailNow(id: String): ConversationDetail? = details[id]
+
+    /// loadDetail reads one conversation's screen now, for a conversation the
+    /// lists have not reached yet.
+    suspend fun loadDetail(id: String) {
+        readDetail(id)?.let { details[id] = it }
+    }
+
+    // readDetail is one conversation's screen: its rounds, newest first.
+    private suspend fun readDetail(id: String): ConversationDetail? = withContext(Dispatchers.IO) {
         val client = client ?: return@withContext null
         val detail = runCatching { client.conversation(id, nowMs(), zone.id) }
             .onFailure { Log.w(TAG, "could not read conversation $id", it) }
@@ -345,7 +364,19 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             conversations.forEach { add(it.latest) }
             loaded.unseen.values.forEach { it.forEach(::add) }
         }
+        refreshDetails(conversations.map { it.id })
         loadState = if (today == null) LoadState.Failed else LoadState.Loaded
+    }
+
+    // refreshDetails re-reads each conversation's screen after the lists have
+    // landed, one at a time off the lock, so Today never waits on them. A newer
+    // read replaces an older one still running.
+    private fun refreshDetails(ids: List<String>) {
+        detailsJob?.cancel()
+        detailsJob = scope.launch {
+            ids.forEach { id -> readDetail(id)?.let { details[id] = it } }
+            details.keys.retainAll(ids.toSet())
+        }
     }
 
     // readViews is the read both tabs come from; call it with the lock held.

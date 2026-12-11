@@ -19,8 +19,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.waffle.android.data.Conversation
@@ -29,6 +31,7 @@ import app.waffle.android.data.friendSubtitle
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
+import app.waffle.android.ui.components.prefetchVideoFrames
 
 // Friends is the archive: one row per conversation, newest waffle on the right.
 // The doing happens on Today; this is for rewatch and for starting a new one
@@ -59,6 +62,18 @@ fun FriendsScreen(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 28.dp),
         ) {
             items(store.conversations, key = { it.id }) { conversation ->
+                // A row on screen is a conversation that may be opened next:
+                // the stills of its newest rounds load now, so it opens with
+                // pictures rather than placeholders.
+                val detail = store.detailNow(conversation.id)
+                val context = LocalContext.current
+                LaunchedEffect(detail) {
+                    detail ?: return@LaunchedEffect
+                    prefetchVideoFrames(
+                        context,
+                        detail.rounds.take(PREFETCH_ROUNDS).flatMap { round -> round.waffles.map { it.localPath } },
+                    )
+                }
                 FriendRow(conversation, onClick = { onOpenConversation(conversation) })
             }
         }
@@ -107,3 +122,5 @@ private fun FriendRow(conversation: Conversation, onClick: () -> Unit) {
         }
     }
 }
+
+private const val PREFETCH_ROUNDS = 3
