@@ -98,14 +98,18 @@ final class CameraModel {
         elapsed = 0
         recordingStarted = nil
         // The timer is cosmetic: it counts from the first written frame on the
-        // main thread rather than asking the camera queue ten times a second.
+        // main thread rather than asking the camera queue, and wakes once per
+        // shown second, on the second, instead of polling.
         ticker = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
                 guard let self, self.isRecording else { return }
-                guard let start = self.recordingStarted else { continue }
-                let seconds = (ContinuousClock.now - start) / .seconds(1)
-                self.elapsed = min(Self.maximumDuration, seconds)
+                guard let start = self.recordingStarted else {
+                    try? await Task.sleep(for: .milliseconds(20))
+                    continue
+                }
+                let whole = Int((ContinuousClock.now - start) / .seconds(1))
+                self.elapsed = min(Self.maximumDuration, TimeInterval(whole))
+                try? await Task.sleep(until: start + .seconds(whole + 1), clock: .continuous)
             }
         }
     }

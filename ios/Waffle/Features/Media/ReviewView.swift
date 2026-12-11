@@ -19,6 +19,9 @@ struct ReviewView: View {
     /// every redraw of the screen that shows this one, only to throw it away.
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
+    /// Only for a send that takes a while: a local save is usually done before
+    /// a spinner could be seen, and flashing one makes it feel slower.
+    @State private var showsSpinner = false
 
     var body: some View {
         ZStack {
@@ -64,7 +67,7 @@ struct ReviewView: View {
 
                     Button(action: onSend) {
                         Group {
-                            if isSending {
+                            if showsSpinner {
                                 ProgressView()
                             } else {
                                 Text("Send")
@@ -93,6 +96,12 @@ struct ReviewView: View {
         }
         .onDisappear {
             player?.pause()
+        }
+        .task(id: isSending) {
+            showsSpinner = false
+            guard isSending else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { showsSpinner = true }
         }
     }
 }
