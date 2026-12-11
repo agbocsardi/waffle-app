@@ -28,6 +28,10 @@ final class PlayerModel {
     private(set) var index = 0
     private(set) var currentTime: TimeInterval = 0
     private(set) var isPlaying = false
+    /// The current waffle has played past its first frame, so the player
+    /// layer is showing video rather than black. Until then the screen shows
+    /// the waffle's still.
+    private(set) var hasFirstFrame = false
     /// True once the last waffle has ended: the After sheet.
     private(set) var hasReachedEnd = false
     private(set) var notes: [Note] = []
@@ -185,6 +189,7 @@ final class PlayerModel {
         removeEndObserver()
         index = newIndex
         currentTime = 0
+        hasFirstFrame = false
         typingAnchor = nil
 
         let waffle = waffles[newIndex]
@@ -267,6 +272,10 @@ final class PlayerModel {
         let seconds = CMTimeGetSeconds(time)
         guard seconds.isFinite else { return }
         currentTime = min(max(0, seconds), max(duration, 0))
+        // Assigned once per waffle, so the still's view is not redrawn per tick.
+        if !hasFirstFrame, seconds > 0 {
+            hasFirstFrame = true
+        }
     }
 
     private func removeEndObserver() {

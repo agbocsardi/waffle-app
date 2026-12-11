@@ -24,8 +24,23 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // The cover's first frames come before the model: the first
+            // waffle's still, so the screen opens on the video, not on black.
+            if model == nil, let first = waffles.first,
+               let still = ThumbnailCache.shared.cached(first.fileURL) {
+                GeometryReader { proxy in
+                    Image(uiImage: still)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+                .ignoresSafeArea()
+            }
+
             if let model {
                 video(model)
+                PlayerPoster(model: model)
                 VideoShade()
                 overlay(model)
             }
@@ -283,6 +298,33 @@ struct PlayerView: View {
         }
         parts.append(Formats.duration(model.duration))
         return parts.joined(separator: " · ")
+    }
+}
+
+/// The waffle's still over the player until its first frame has played, so
+/// opening or moving on never shows a black screen. Only for portrait clips:
+/// the still is aspect-filled, and a landscape clip is letterboxed.
+private struct PlayerPoster: View {
+    let model: PlayerModel
+
+    var body: some View {
+        GeometryReader { proxy in
+            // Only a still already in memory (the tile that was tapped had
+            // it): a placeholder would flash lighter than the black it hides.
+            if let waffle = model.current, !model.hasFirstFrame, model.isPortrait,
+               let still = ThumbnailCache.shared.cached(waffle.fileURL) {
+                Image(uiImage: still)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .id(waffle.id)
+                    .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.15), value: model.hasFirstFrame)
     }
 }
 
