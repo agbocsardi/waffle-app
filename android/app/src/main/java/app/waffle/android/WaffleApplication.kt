@@ -38,6 +38,9 @@ class WaffleApplication : Application() {
             } finally {
                 coreSetup.countDown()
             }
+            // The Go runtime is up now, so opening the cache costs only the
+            // open itself; doing it here takes it off the path to Today.
+            store.prewarm()
             // The demo data is reseeded on launch, so no waffle of the cache
             // points at a recording any more: whatever is left belongs to a
             // process that is gone (killed mid-take or never sent).

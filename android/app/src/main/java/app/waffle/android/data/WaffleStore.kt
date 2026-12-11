@@ -179,6 +179,10 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     // are behind the sign-in graph.
     private var signedIn = false
 
+    // The viewer start last read for, so a repeated start is a no-op. Not the
+    // open client: prewarm opens that before any viewer is known.
+    private var startedFor: String? = null
+
     // seededFor is the viewer, day and zone the cache was last seeded for, since
     // the demo's days are built from all three: any of them changing reseeds,
     // while a plain refresh does not.
@@ -189,6 +193,7 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     fun start(viewerDID: String?) {
         signedIn = viewerDID != null
         if (viewerDID == null) {
+            startedFor = null
             this.viewerDID = DEMO_VIEWER_DID
             seededFor = null
             today = null
@@ -200,9 +205,19 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             loadState = LoadState.Loading
             return
         }
-        if (viewerDID == this.viewerDID && client != null) return
+        if (viewerDID == startedFor) return
+        startedFor = viewerDID
         this.viewerDID = viewerDID
         refresh()
+    }
+
+    /// prewarm opens the core's cache ahead of the first read, so at launch it
+    /// overlaps the session load instead of following it. Opening needs no
+    /// viewer; seeding still waits for start.
+    fun prewarm() {
+        scope.launch(Dispatchers.IO) {
+            mutex.withLock { if (client == null) client = open() }
+        }
     }
 
     /// refresh reloads both tabs from the cache. It is also the foreground hook:
