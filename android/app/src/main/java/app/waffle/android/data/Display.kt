@@ -14,10 +14,18 @@ import java.util.Locale
 // show, all built from fields the core returns. No rule lives here (AGENTS.md):
 // what is new, whose turn it is and which day is due are the core's.
 
-/// "10 December". The formatter is built per call so a locale change is picked
-/// up without a restart.
-fun formatDate(day: LocalDate): String =
-    day.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault()))
+/// "10 December". Every round label calls this, so the formatter is built once
+/// per locale rather than per call; a locale change still builds a new one.
+fun formatDate(day: LocalDate): String = dateFormatter().format(day)
+
+@Volatile
+private var cachedDateFormatter: Pair<Locale, DateTimeFormatter>? = null
+
+private fun dateFormatter(): DateTimeFormatter {
+    val locale = Locale.getDefault()
+    cachedDateFormatter?.let { (cachedLocale, formatter) -> if (cachedLocale == locale) return formatter }
+    return DateTimeFormatter.ofPattern("d MMMM", locale).also { cachedDateFormatter = locale to it }
+}
 
 fun formatWeekday(day: LocalDate): String =
     day.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.getDefault())

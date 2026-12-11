@@ -265,8 +265,9 @@ private fun PhotoBlock(preferences: Preferences) {
 @Composable
 private fun TimeZoneSheet(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
+    // Sorted once per sheet, not on every keystroke: there are ~600 zones.
+    val all = remember { ZoneId.getAvailableZoneIds().sorted() }
     val zones = remember(query) {
-        val all = ZoneId.getAvailableZoneIds().sorted()
         if (query.isBlank()) all else all.filter { it.contains(query, ignoreCase = true) }
     }
     ModalBottomSheet(onDismissRequest = onDismiss) {
