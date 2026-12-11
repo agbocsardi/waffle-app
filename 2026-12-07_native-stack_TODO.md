@@ -49,6 +49,7 @@
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
   - [x] Android: the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
 - [x] Android performance pass 1 (branch `android/perf`): R8 + baseline profile, Go start off main, thumbnail disk cache, instant player open, quick motion
+- [x] Android performance pass 2 (branch `android/perf`, tricks from the iOS pass): conversations preloaded and refreshed after sends, cache opened during the session load, codec query off main, cached formatter and zone list
 - [ ] Android performance: measure on a real phone (cold start, New tap to first frame); macrobenchmark-generated profile if the wildcard one falls short
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
@@ -389,3 +390,12 @@ emulator's software GPU, not app code. Signed-in flows checked by eye on an
 R8 release with a temporary local demo session (not committed): Today, New to
 player (no black frame), Record, Review, Send, Friends. Not on a real phone.
 
+Pass 2, borrowing from the iOS pass: the store re-reads every conversation's
+rounds after each read of the lists, so a conversation opens whole and an open
+one follows sends; Friends rows prefetch their newest rounds' stills. The core
+cache opens on the setup thread while the session loads (start() now tracks
+the viewer it started for, since an open client no longer means started).
+CameraX's codec query runs once off main and is warmed with the camera. Date
+formatter and zone list are cached. Checked on the emulator with the same
+temporary demo session: a conversation shows rounds and stills on its first
+frame, and after Record → Send the new waffle is there on the next open.
