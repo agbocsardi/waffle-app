@@ -89,6 +89,8 @@ struct ReviewView: View {
         .task(id: url) {
             MediaAudio.prepareForPlayback()
             let player = self.player ?? AVQueuePlayer()
+            // A local take: nothing to buffer against.
+            player.automaticallyWaitsToMinimizeStalling = false
             player.removeAllItems()
             looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
             self.player = player

@@ -54,6 +54,9 @@ final class PlayerModel {
         self.waffles = waffles
         self.store = store
         MediaAudio.prepareForPlayback()
+        // Every clip here is a local file: there is no network to buffer
+        // against, so start on the first decodable frame.
+        player.automaticallyWaitsToMinimizeStalling = false
         addTimeObserver()
         load(0, autoplay: true)
     }
