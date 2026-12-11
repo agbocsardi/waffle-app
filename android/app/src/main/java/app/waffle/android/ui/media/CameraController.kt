@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /// Two minutes is the target, not a limit: the timer changes colour there and
 /// recording carries on (design/sketches/main-loop.html).
@@ -34,6 +36,17 @@ const val MAX_RECORDING_MS = 6_000_000L
 /// track: the picture is the point (spec/media.md).
 private const val VIDEO_BITRATE = 2_500_000
 private const val AUDIO_BITRATE = 64_000
+
+// Whether this device can record HEVC. Asking walks the whole codec list, slow
+// the first time, so it is asked once per process and never on the main thread.
+private val hevcRecordable: Boolean by lazy {
+    MediaFormat.MIMETYPE_VIDEO_HEVC in Recorder.getSupportedVideoMimeTypes()
+}
+
+/// Answers the codec question ahead of the first Record, off the main thread.
+suspend fun warmRecorder() {
+    withContext(Dispatchers.Default) { hevcRecordable }
+}
 
 /// CameraController is the whole CaptureX side of recording: one preview, one
 /// VideoCapture<Recorder> at 720p, front camera first, bound to the screen's
@@ -70,18 +83,19 @@ class CameraController(
         private set
     private var boundHevc = false
 
-    /// The CameraX recorder, asked for HEVC when the library can: the pinned
-    /// version exposes the codec and a bitrate cap on `Recorder.Builder`, so a
-    /// waffle is recorded straight into the format the spec publishes and never
-    /// needs a transcoding pass (spec/media.md, "Recording").
-    private fun recorder(hevc: Boolean = true): Recorder = Recorder.Builder()
+    /// The CameraX recorder, asked for HEVC when hevc is set (bind checks the
+    /// device can): the pinned version exposes the codec and a bitrate cap on
+    /// `Recorder.Builder`, so a waffle is recorded straight into the format the
+    /// spec publishes and never needs a transcoding pass (spec/media.md,
+    /// "Recording").
+    private fun recorder(hevc: Boolean): Recorder = Recorder.Builder()
         // 720p at most (published video stays <= 720p); a device without it
         // falls back to a lower quality, never a higher one.
         .setQualitySelector(
             QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityThan(Quality.HD)),
         )
         .apply {
-            if (hevc && MediaFormat.MIMETYPE_VIDEO_HEVC in Recorder.getSupportedVideoMimeTypes()) {
+            if (hevc) {
                 setVideoMimeType(MediaFormat.MIMETYPE_VIDEO_HEVC)
             }
             setTargetVideoEncodingBitRate(VIDEO_BITRATE)
@@ -123,8 +137,9 @@ class CameraController(
         val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
         // A device (or an emulator) whose encoder refuses HEVC still records,
         // just in the library's default codec.
-        val recorder = runCatching { recorder(hevc = !hevcRefused) }
-            .onSuccess { boundHevc = !hevcRefused }
+        val hevc = !hevcRefused && withContext(Dispatchers.Default) { hevcRecordable }
+        val recorder = runCatching { recorder(hevc = hevc) }
+            .onSuccess { boundHevc = hevc }
             .recoverCatching { recorder(hevc = false).also { boundHevc = false } }
             .getOrNull()
         if (recorder == null) {

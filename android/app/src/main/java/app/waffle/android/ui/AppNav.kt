@@ -48,6 +48,7 @@ import app.waffle.android.ui.friends.FriendsScreen
 import app.waffle.android.ui.friends.InviteSheet
 import app.waffle.android.ui.media.PlayerScreen
 import app.waffle.android.ui.media.RecordScreen
+import app.waffle.android.ui.media.warmRecorder
 import app.waffle.android.ui.media.spike.EncryptedPlaybackScreen
 import app.waffle.android.ui.onboarding.AccountsExplainerSheet
 import app.waffle.android.ui.onboarding.CreateAccountScreen
@@ -299,6 +300,7 @@ fun SignedInNav(
     LaunchedEffect(Unit) {
         withFrameNanos {}
         ProcessCameraProvider.getInstance(context.applicationContext)
+        warmRecorder()
     }
 
     if (showInvite) InviteSheet(onDismiss = { showInvite = false })
