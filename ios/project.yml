@@ -29,7 +29,10 @@ targets:
       path: Waffle/Info.plist
       properties:
         CFBundleDisplayName: Waffle
-        UILaunchScreen: {}
+        # Theme.paper in both appearances (Assets.xcassets), so launch goes
+        # straight into the first screen without a white or black flash.
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         NSCameraUsageDescription: Waffle records short videos for your friends.
         NSMicrophoneUsageDescription: Waffle records sound with your videos.
         # The custom-scheme OAuth callback (spec/oauth.md §3) is intercepted by
@@ -45,6 +48,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.waffle.ios
+        # The catalog holds only the launch colour; there is no icon yet.
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
         # The C resolver API Swift cannot import (Waffle/Infrastructure).
         SWIFT_OBJC_BRIDGING_HEADER: Waffle/Infrastructure/WaffleBridging.h
         # The Go core reaches back into the generated ObjC classes that the
