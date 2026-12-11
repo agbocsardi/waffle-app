@@ -49,7 +49,9 @@
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
   - [x] Android: the app reads Today, Friends, conversation rounds and the player from `WaffleClient`; `SampleStore` deleted, wording stays in the app
 - [x] iOS performance pass 1 (branch `ios-perf`): formatters, thumbnails, avatars, player, camera, launch, conversations
-- [ ] iOS performance on a physical phone: camera prewarm, open-to-record and tap-to-next latency, scroll hitches (Instruments)
+- [x] iOS performance pass 2: off-main network/audio setup, instant cached New taps, posters, 1 Hz record timer, local-file playback, atomic launch snapshots and bounded thumbnail prefetch
+- [x] Independent iOS performance review: two rounds; all five reported findings addressed, none waived
+- [ ] iOS performance on a physical phone: open-to-record and tap-to-next latency, scroll hitches (Instruments), audio across playback/Record/Review/Retake and failed-take recovery
 - [ ] Decide `spec/core-api.md` provisional answers
 - [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
@@ -391,3 +393,56 @@ not committed): Today, Friends, a conversation, player to After sheet, demo
 record → Review → Send. 19 unit tests pass; Debug and Release build. Not
 verified: anything needing a real camera (prewarm, shutter, timer), timings on a
 phone, and whether configuring the session early touches other apps' audio.
+
+### 2026-12-11 (iOS performance pass 2 finished, branch `ios-perf`)
+
+Finished the interrupted launch refactor: each seed/write plus screen read is
+one non-suspending core-actor operation, returning a sequence-numbered snapshot.
+It replaces the cross-actor lock and several main-actor hops. Stored-session
+loading starts this alongside token refresh; the initial tabs are built only
+once their local data has answered. Duplicate launch requests do not seed twice.
+Viewer checks protect both publication and actor-side operations from late
+requests after an account switch. Cached unseen lists are valid only in the
+same local day and time zone; otherwise the core answers again.
+
+The preceding pass-2 commits moved core network configuration and all playback
+audio calls off-main, opened cached New playlists in the tap handler, kept a
+poster over startup, used immediate local-file playback, matched the launch
+colour, ticked the recording clock once per shown second, and delayed Send's
+spinner. The earlier simulator probes reported player model setup falling from
+70–130 ms to about 5 ms after moving audio category setup; these are historical
+simulator observations, not a physical-device benchmark or a fresh comparison.
+
+Borrowed the newest-round thumbnail prefetch from Android: a visible Friends
+row now warms its first three rounds, not only its latest clip. Speculative
+thumbnail work is deduplicated and drained by one worker instead of spawning a
+decoder per URL. Visible requests still share the normal in-flight cache.
+
+Independent review found four P2 issues: playback/capture audio queue races,
+Flip during shutter startup, a recording-start timestamp erased after await,
+and cached unseen lists surviving a day/zone change. All addressed. Capture and
+playback now share a serial queue, and capture stops for Review and restarts on
+Retake. Re-review found failed takes would then leave capture stopped without a
+Retake button; capture now stops only on success. No findings waived. Also
+protected the fast-failure callback ordering and permission completion after
+dismissal. Removed launch camera prewarming: retaining the configured session
+still speeds subsequent opens, without speculative microphone setup at launch.
+
+Runtime found another race: the last watched conversation could briefly count
+as its own Next before MarkSeen committed, leaving an empty After sheet. Both
+the sheet and its presentation decision now exclude the current conversation.
+
+Validation: `scripts/test-ios` passes all 19 existing tests; Debug and Release
+simulator builds pass (existing gomobile nullability warnings remain). Walked
+Today → Friends → conversation; demo Record → Review → Retake → Review → Send;
+the sent waffle appeared in the already-open conversation and left Your turn.
+Walked New → playback → After → Next → last playback → Today without an empty
+sheet. This used a temporary simulator-only demo-shell source edit, removed
+before final builds/tests; no authentication bypass or probes are committed.
+The iPhone 18 Pro simulator started for this check was shut down afterward.
+
+Still needs a physical iPhone: capture, startup/flip/timer callback races under
+real hardware, microphone/audio transitions and failure recovery, measured
+latency and Instruments scrolling. Physical-device validation was not run,
+and no new speedup numbers are claimed. Work remains on `ios-perf`, not merged
+into main.
