@@ -367,3 +367,8 @@ Android unit tests/debug build and both platforms' Debug/Release builds pass.
 iOS tests and post-fix runtime playback were not run to keep all emulators and
 simulators shut down. Physical-device decoding, visible-frame latency, audio by
 ear and hardware-encoder segmentation remain to verify.
+
+### 2026-12-12 (free PWA experiment, shared media)
+
+- [x] Prepare encrypted drafts a fragment at a time in Go, independently of
+  filesystem or PDS. Share the blob verifier with mobile. Core tests pass.

@@ -264,3 +264,13 @@ heavy load from other emulators (load average ~100).
   ear.
 
 - [x] 2 (Android, emulator) — plays and seeks anywhere in about a second.
+
+### Browser staging
+
+The browser uses the same wire format. Once muxing determines all durations,
+`waffle.NewSealer` fixes the count and creates a fresh key. Feed the init at
+index -1, then segments from 0 in order. Persist the returned ciphertext for
+retries. Only a complete set yields a record and a separate local key. As in
+the playback spike, key distribution is outside this format. No group key,
+plaintext key or demo key is published. `VideoRecord.OpenPart` checks the
+record, size, raw CID and GCM tag before returning player bytes.

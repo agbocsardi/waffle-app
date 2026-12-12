@@ -9,7 +9,6 @@ package mobile
 // so only the fetch swaps out later.
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,10 +29,10 @@ var (
 	// ErrBlobCID means a blob file's content does not hash to the CID the
 	// record names: local storage changed under the record, so it is not the
 	// blob that was sealed.
-	ErrBlobCID = errors.New("mobile: blob content does not match its CID")
+	ErrBlobCID = waffle.ErrBlobCID
 	// ErrBlobSize means a blob file is not the size the record declares. The
 	// declared size is bounded by the lexicon, so reading stops there.
-	ErrBlobSize = errors.New("mobile: blob file size does not match the record")
+	ErrBlobSize = waffle.ErrBlobSize
 )
 
 // MediaSource is the player's view of one encrypted waffle: the timeline the
@@ -159,7 +158,7 @@ func (m *MediaSource) Segment(i int) ([]byte, error) {
 // open reads the blob a reference names and decrypts it as its place in the
 // record: kind and index, with the record's segment count.
 func (m *MediaSource) open(kind media.Kind, index uint32, ref spaces.BlobRef) ([]byte, error) {
-	sealed, err := m.readBlob(ref.Ref.Link, ref.Size)
+	sealed, err := m.readBlob(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +174,8 @@ func (m *MediaSource) open(kind media.Kind, index uint32, ref spaces.BlobRef) ([
 // not, for example, a path traversal. The record's size is already bounded by
 // the lexicon, and at most one byte more is read, so an oversized file is never
 // held in memory whole.
-func (m *MediaSource) readBlob(cid string, size int64) ([]byte, error) {
+func (m *MediaSource) readBlob(ref spaces.BlobRef) ([]byte, error) {
+	cid, size := ref.Ref.Link, ref.Size
 	if err := blob.ValidateCID(cid); err != nil {
 		return nil, fmt.Errorf("mobile: blob reference: %w", err)
 	}
@@ -188,15 +188,8 @@ func (m *MediaSource) readBlob(cid string, size int64) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mobile: read blob %s: %w", cid, err)
 	}
-	if int64(len(sealed)) != size {
-		return nil, fmt.Errorf("%w: %s", ErrBlobSize, cid)
-	}
-	actual, err := blob.CIDForRaw(bytes.NewReader(sealed))
-	if err != nil {
-		return nil, fmt.Errorf("mobile: hash blob %s: %w", cid, err)
-	}
-	if actual != cid {
-		return nil, fmt.Errorf("%w: %s", ErrBlobCID, cid)
+	if err := waffle.VerifyBlob(ref, sealed); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, cid)
 	}
 	return sealed, nil
 }
