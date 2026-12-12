@@ -67,12 +67,16 @@ final class ThumbnailCache: Sendable {
     /// One speculative load at a time; rows appearing together must not spawn
     /// a decoder for every clip and compete with playback or the first frame.
     private let pendingPrefetch = Mutex<Set<URL>?>(nil)
-    private let directory: URL
-
-    private init() {
-        directory = URL.cachesDirectory.appending(path: "thumbnails", directoryHint: .isDirectory)
+    private let decoder = FrameDecoder()
+    // First touched by a disk lookup on the worker, never by a view's
+    // synchronous memory lookup.
+    private static let directory: URL = {
+        let directory = URL.cachesDirectory.appending(path: "thumbnails", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    }
+        return directory
+    }()
+
+    private init() {}
 
     /// The frame when it is already in memory. Cheap enough for a view's body.
     func cached(_ url: URL) -> UIImage? {
@@ -89,15 +93,17 @@ final class ThumbnailCache: Sendable {
             if let task = running[url] {
                 return task
             }
-            let task = Task.detached(priority: .userInitiated) { [self] in
-                await load(url)
+            let task = Task<UIImage?, Never>.detached(priority: .userInitiated) { [self] in
+                // Only the producer removes its entry. A late waiter must
+                // never remove a retry that started after a failed load.
+                defer { self.running.withLock { $0[url] = nil } }
+                if let image = memory.image(for: url) { return image }
+                return await load(url)
             }
             running[url] = task
             return task
         }
-        let image = await task.value
-        running.withLock { $0[url] = nil }
-        return image
+        return await task.value
     }
 
     /// Warms the cache for clips about to be shown, so their tiles appear
@@ -138,7 +144,7 @@ final class ThumbnailCache: Sendable {
             memory.set(decoded, for: url)
             return decoded
         }
-        guard let frame = await Self.grab(url) else { return nil }
+        guard let frame = await decoder.grab(url) else { return nil }
         let image = UIImage(cgImage: frame)
         memory.set(image, for: url)
         if let file, let data = image.jpegData(compressionQuality: 0.8) {
@@ -157,18 +163,37 @@ final class ThumbnailCache: Sendable {
         let stamp = values.contentModificationDate?.timeIntervalSince1970 ?? 0
         let key = "\(url.path(percentEncoded: false))|\(size)|\(stamp)|\(Self.maximumSize)"
         let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appending(path: "\(digest).jpg")
+        return Self.directory.appending(path: "\(digest).jpg")
     }
 
-    /// A frame half a second in, which is past the fade-in of these clips.
-    private static func grab(_ url: URL) async -> CGImage? {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = maximumSize
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.3, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.3, preferredTimescale: 600)
-        let time = CMTime(seconds: 0.5, preferredTimescale: 600)
-        return try? await generator.image(at: time).image
+    // Disk hits bypass the video decoder. On a cold scroll, allow two
+    // extractions in flight, including the single speculative worker.
+    private actor FrameDecoder {
+        private var available = 2
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+
+        func grab(_ url: URL) async -> CGImage? {
+            if available > 0 {
+                available -= 1
+            } else {
+                await withCheckedContinuation { waiting.append($0) }
+            }
+            defer {
+                if waiting.isEmpty {
+                    available += 1
+                } else {
+                    waiting.removeFirst().resume()
+                }
+            }
+
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = maximumSize
+            generator.requestedTimeToleranceBefore = CMTime(seconds: 0.3, preferredTimescale: 600)
+            generator.requestedTimeToleranceAfter = CMTime(seconds: 0.3, preferredTimescale: 600)
+            let time = CMTime(seconds: 0.5, preferredTimescale: 600)
+            return try? await generator.image(at: time).image
+        }
     }
 }
 
