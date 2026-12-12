@@ -15,7 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -37,6 +37,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // VideoThumbnail is one still from a clip: a bundled demo clip ("demo:anna.mp4"
 // in the cache) or something recorded on this device (a file path). The frame is
@@ -59,7 +61,9 @@ fun VideoThumbnail(
     ) {
         if (frame != null) {
             val alpha = remember(localPath) { Animatable(if (frame.fromMemory) 1f else 0f) }
-            LaunchedEffect(alpha) { alpha.animateTo(1f, tween(FADE_IN_MS)) }
+            if (!frame.fromMemory) {
+                LaunchedEffect(alpha) { alpha.animateTo(1f, tween(FADE_IN_MS)) }
+            }
             Image(
                 bitmap = frame.image,
                 contentDescription = null,
@@ -88,7 +92,7 @@ fun VideoPoster(localPath: String, modifier: Modifier = Modifier) {
 
 /// Starts fetching stills a screen is about to show, so they are in memory by
 /// the time it draws (the Friends tab, say, while Today is up).
-fun prefetchVideoFrames(context: Context, localPaths: Collection<String>) {
+suspend fun prefetchVideoFrames(context: Context, localPaths: Collection<String>) {
     val app = context.applicationContext
     localPaths.forEach { VideoFrames.prefetch(app, it) }
 }
@@ -97,8 +101,10 @@ private const val FADE_IN_MS = 150
 
 private class Frame(val image: ImageBitmap, val fromMemory: Boolean)
 
+// produceState retains its value across producer key changes. Reset the
+// state itself when a reused row or player starts showing a different clip.
 @Composable
-private fun rememberVideoFrame(localPath: String): Frame? {
+private fun rememberVideoFrame(localPath: String): Frame? = key(localPath) {
     val context = LocalContext.current.applicationContext
     val state = produceState(
         initialValue = VideoFrames.peek(localPath)?.let { Frame(it, fromMemory = true) },
@@ -108,8 +114,7 @@ private fun rememberVideoFrame(localPath: String): Frame? {
             value = VideoFrames.get(context, localPath)?.let { Frame(it, fromMemory = false) }
         }
     }
-    val frame by state
-    return frame
+    state.value
 }
 
 /// VideoFrames finds a clip's still the cheapest way it can: memory, then a
@@ -142,8 +147,13 @@ private object VideoFrames {
 
     fun peek(localPath: String): ImageBitmap? = cache.get(localPath)
 
-    fun prefetch(context: Context, localPath: String) {
-        if (peek(localPath) == null) fetch(context, localPath)
+    // Submit one speculative request at a time across all rows. Visible
+    // tiles bypass this lock and share any decode already in progress.
+    private val prefetchLock = Mutex()
+
+    suspend fun prefetch(context: Context, localPath: String) {
+        if (peek(localPath) != null) return
+        prefetchLock.withLock { get(context, localPath) }
     }
 
     suspend fun get(context: Context, localPath: String): ImageBitmap? =
