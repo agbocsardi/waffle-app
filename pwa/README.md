@@ -1,8 +1,13 @@
-# Wednesday Waffle for the web
+# Sippy for the web
 
 A free, installable private preview alongside the native apps. The same Go core
 runs on the device as WebAssembly. A static origin serves files, and the
-browser talks directly to AT Protocol providers. There is no Waffle backend.
+browser talks directly to AT Protocol providers. There is no app backend.
+
+The Sippy pilot uses the studio’s check-in artwork and color roles from
+`ae46776`. The assets live in this checkout and are included in the offline
+shell. Sign-in may still show Wednesday Waffle. The provider identity, app
+ID, storage, and protocol names remain unchanged.
 
 ## Try it locally
 
@@ -74,7 +79,7 @@ No group key agreement, friend delivery or cross-device recovery is implemented.
   byte arrays. OAuth uses the [public web configuration](../spec/oauth.md)
   with a per-login software DPoP key. Tokens are in worker memory for this
   tab only. Reload requires another login. Same-origin scripts can access
-  device data, so keep this origin dedicated to Waffle.
+  device data, so keep this origin dedicated to this app.
 - Uploads retry individual encrypted blobs, check each returned reference
   against the expected CID, size and MIME type, then create the record.
   Retrying after a reload resends the same ciphertext with the same record

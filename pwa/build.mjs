@@ -104,9 +104,9 @@ writeFileSync(
   out + '/licenses/index.html',
   `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Waffle · Software licenses</title><link rel="stylesheet" href="/style.css">
+<title>Sippy · Software licenses</title><link rel="stylesheet" href="/style.css">
 <main><h1>Software licenses</h1><ul>${notices.join('\n')}</ul>
-<a href="/">Back to Waffle</a></main></html>`,
+<a href="/">Back to Sippy</a></main></html>`,
 )
 if (software)
   for (const file of ['codec.worker.js', 'hevc.js', 'hevc-mt.js'])

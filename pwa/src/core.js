@@ -12,7 +12,7 @@ export function call(op, params = {}, bytes = new Uint8Array()) {
     }
     worker.onerror = () => {
       for (const p of waiting.values())
-        p.reject(Error('Could not load the Waffle engine. Reload to try again.'))
+        p.reject(Error('Could not load the video engine. Reload to try again.'))
       waiting.clear()
       worker.terminate()
       worker = null

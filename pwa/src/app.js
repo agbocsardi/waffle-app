@@ -161,7 +161,7 @@ async function render() {
 }
 
 async function watch(clip, remote) {
-  const signal = studio(remote ? 'Private upload' : clip ? 'Your video' : 'Example waffle')
+  const signal = studio(remote ? 'Private upload' : clip ? 'Your video' : 'Example check-in')
   video.controls = true
   report(remote ? 'Downloading from your PDS…' : 'Opening encrypted video…')
   try {
@@ -179,7 +179,7 @@ async function transfer(clip, operation) {
   const saving = operation === download
   const signal = studio(saving ? 'Save offline' : 'Private upload')
   video.hidden = true
-  report('Keep Waffle open until the transfer finishes.')
+  report('Keep Sippy open until the transfer finishes.')
   try {
     if (saving) await download(clip, report, signal)
     else await upload(clip, did, report, signal)
@@ -201,7 +201,7 @@ async function transfer(clip, operation) {
 }
 
 async function camera() {
-  const signal = studio('New waffle')
+  const signal = studio('New check-in')
   try {
     const tracks = await navigator.mediaDevices.getUserMedia({
       video: {
@@ -306,7 +306,7 @@ function toggleRecord() {
 }
 
 function review(blob, fromCamera) {
-  studio('Review your waffle')
+  studio('Review your check-in')
   file = blob
   recorded = fromCamera
   video.controls = true
