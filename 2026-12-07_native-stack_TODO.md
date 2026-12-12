@@ -479,3 +479,13 @@ real hardware, microphone/audio transitions and failure recovery, measured
 latency and Instruments scrolling. Physical-device validation was not run,
 and no new speedup numbers are claimed. Work remains on `ios-perf`, not merged
 into main.
+
+### 2026-12-12 (combined mobile performance, perf/mobile-smooth)
+
+Combined android/perf and ios-perf from local main. Both now share an index
+per core snapshot, with video offsets grouped by conversation. Seen flags
+stay live. On an M1 Pro with GOMAXPROCS=2, BenchmarkMobileRead (Friends,
+50 person lookups and one detail, 2,000 videos, warm cache) went from a
+median 10.93 ms to 0.069 ms over three runs. Allocations dropped from
+41.69 MB to 47 KB per iteration. This measures Go reads only. Core tests
+and the race detector for mobile and store passed.

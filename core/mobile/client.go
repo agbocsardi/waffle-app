@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/agbocsardi/waffle-app/core/store"
@@ -19,7 +20,10 @@ import (
 // Every view is built from one snapshot read, so a view never mixes two
 // snapshots. Lists in the views are never nil: an empty view holds empty lists.
 type WaffleClient struct {
-	store *store.Store
+	store    *store.Store
+	indexMu  sync.Mutex
+	revision uint64
+	index    *snapshotView
 }
 
 // OpenWaffleClient opens the cache in cacheDir. A missing, corrupt or
@@ -66,7 +70,7 @@ func (c *WaffleClient) Today(nowMs int64, tz string) (*TodayView, error) {
 	}
 	for _, video := range day.New {
 		if cached, ok := view.videos[video.ID]; ok {
-			out.New.add(view.waffleAt(cached, video.CreatedAt))
+			out.New.add(view.waffleAt(view.snap.Videos[cached], video.CreatedAt))
 		}
 	}
 	for _, turn := range day.YourTurn {
@@ -101,7 +105,7 @@ func (c *WaffleClient) Today(nowMs int64, tz string) (*TodayView, error) {
 func (c *WaffleClient) Conversations() *ConversationList {
 	view := c.snapshotView()
 	out := NewConversationList()
-	for _, conversation := range view.order {
+	for _, conversation := range view.snap.Conversations {
 		out.add(view.conversation(conversation))
 	}
 	return out
@@ -120,7 +124,7 @@ func (c *WaffleClient) Conversation(id string, nowMs int64, tz string) (*Convers
 		return nil, fmt.Errorf("mobile: unknown conversation %q", id)
 	}
 	now := time.UnixMilli(nowMs)
-	rounds := waffle.Rounds(dayConversation(conversation), view.dayVideos(), now, loc)
+	rounds := waffle.Rounds(dayConversation(conversation), view.roundVideos(id), now, loc)
 
 	detail := &ConversationDetail{
 		Conversation: view.conversation(conversation),
@@ -144,7 +148,7 @@ func (c *WaffleClient) Conversation(id string, nowMs int64, tz string) (*Convers
 		}
 		for _, video := range round.Videos {
 			if cached, ok := view.videos[video.ID]; ok {
-				viewRound.Waffles.add(view.waffleAt(cached, video.CreatedAt))
+				viewRound.Waffles.add(view.waffleAt(view.snap.Videos[cached], video.CreatedAt))
 			}
 		}
 		detail.Rounds.add(viewRound)
@@ -170,8 +174,9 @@ func (c *WaffleClient) Unseen(conversationID string, nowMs int64, tz string) (*W
 	members := view.members[conversation.ID]
 
 	var unseen []store.Video
-	for _, video := range view.snap.Videos {
-		if video.ConversationID != conversation.ID || video.AuthorDID == view.snap.ViewerDID {
+	for _, i := range view.byConversation[conversation.ID] {
+		video := view.snap.Videos[i]
+		if video.AuthorDID == view.snap.ViewerDID {
 			continue
 		}
 		if _, ok := members[video.AuthorDID]; !ok {
@@ -211,7 +216,7 @@ func (c *WaffleClient) Waffle(id string) *Waffle {
 	if !ok {
 		return nil
 	}
-	return view.waffle(video)
+	return view.waffle(view.snap.Videos[video])
 }
 
 // Waffles returns the waffles of ids in the order given, skipping IDs the cache
@@ -221,7 +226,7 @@ func (c *WaffleClient) Waffles(ids *StringList) *WaffleList {
 	out := NewWaffleList()
 	for i := 0; i < ids.Len(); i++ {
 		if video, ok := view.videos[ids.Get(i)]; ok {
-			out.add(view.waffle(video))
+			out.add(view.waffle(view.snap.Videos[video]))
 		}
 	}
 	return out
@@ -564,41 +569,50 @@ func (l *RoundList) Get(i int) *Round {
 
 // snapshotView is one read of the cache, indexed for the views.
 type snapshotView struct {
-	client  *WaffleClient
-	snap    store.Snapshot
-	people  map[string]store.Person
-	convs   map[string]store.Conversation
-	members map[string]map[string]struct{}
-	videos  map[string]store.Video
-	order   []store.Conversation
+	client         *WaffleClient
+	snap           store.Snapshot
+	people         map[string]store.Person
+	convs          map[string]store.Conversation
+	members        map[string]map[string]struct{}
+	videos         map[string]int
+	byConversation map[string][]int
 }
 
 func (c *WaffleClient) snapshotView() *snapshotView {
-	snap := c.store.Snapshot()
+	// Publish an immutable index once per snapshot. Concurrent readers can
+	// finish using the previous one while a write invalidates it.
+	c.indexMu.Lock()
+	defer c.indexMu.Unlock()
+	snap, revision := c.store.SnapshotSince(c.revision)
+	if revision == c.revision {
+		return c.index
+	}
 	view := &snapshotView{
-		client:  c,
-		snap:    snap,
-		people:  make(map[string]store.Person, len(snap.People)),
-		convs:   make(map[string]store.Conversation, len(snap.Conversations)),
-		members: make(map[string]map[string]struct{}, len(snap.Conversations)),
-		videos:  make(map[string]store.Video, len(snap.Videos)),
-		order:   make([]store.Conversation, 0, len(snap.Conversations)),
+		client:         c,
+		snap:           snap,
+		people:         make(map[string]store.Person, len(snap.People)),
+		convs:          make(map[string]store.Conversation, len(snap.Conversations)),
+		members:        make(map[string]map[string]struct{}, len(snap.Conversations)),
+		videos:         make(map[string]int, len(snap.Videos)),
+		byConversation: make(map[string][]int, len(snap.Conversations)),
 	}
 	for _, person := range snap.People {
 		view.people[person.DID] = person
 	}
 	for _, conversation := range snap.Conversations {
 		view.convs[conversation.ID] = conversation
-		view.order = append(view.order, conversation)
+
 		members := make(map[string]struct{}, len(conversation.MemberDIDs))
 		for _, did := range conversation.MemberDIDs {
 			members[did] = struct{}{}
 		}
 		view.members[conversation.ID] = members
 	}
-	for _, video := range snap.Videos {
-		view.videos[video.ID] = video
+	for i, video := range snap.Videos {
+		view.videos[video.ID] = i
+		view.byConversation[video.ConversationID] = append(view.byConversation[video.ConversationID], i)
 	}
+	c.index, c.revision = view, revision
 	return view
 }
 
@@ -606,6 +620,17 @@ func (v *snapshotView) dayConversations() []waffle.DayConversation {
 	out := make([]waffle.DayConversation, 0, len(v.snap.Conversations))
 	for _, conversation := range v.snap.Conversations {
 		out = append(out, dayConversation(conversation))
+	}
+	return out
+}
+
+// Rounds only buckets videos. The output waffles read live seen flags.
+func (v *snapshotView) roundVideos(id string) []waffle.DayVideo {
+	indices := v.byConversation[id]
+	out := make([]waffle.DayVideo, 0, len(indices))
+	for _, i := range indices {
+		video := v.snap.Videos[i]
+		out = append(out, waffle.DayVideo{ID: video.ID, ConversationID: video.ConversationID, AuthorDID: video.AuthorDID, CreatedAt: video.CreatedAt})
 	}
 	return out
 }
@@ -683,10 +708,8 @@ func (v *snapshotView) latest(conversation store.Conversation) *Waffle {
 	members := v.members[conversation.ID]
 	found := false
 	var newest store.Video
-	for _, video := range v.snap.Videos {
-		if video.ConversationID != conversation.ID {
-			continue
-		}
+	for _, i := range v.byConversation[conversation.ID] {
+		video := v.snap.Videos[i]
 		if _, ok := members[video.AuthorDID]; !ok {
 			continue
 		}

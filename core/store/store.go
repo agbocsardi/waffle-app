@@ -103,9 +103,10 @@ type Store struct {
 	// dir is the directory given to Open.
 	dir string
 
-	mu   sync.Mutex
-	snap Snapshot
-	seen map[string]struct{}
+	mu       sync.Mutex
+	snap     Snapshot
+	revision uint64
+	seen     map[string]struct{}
 }
 
 // Open opens the cache in dir, creating the directory when it is missing. A
@@ -118,7 +119,7 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
-	s := &Store{dir: dir, snap: Snapshot{Version: SnapshotVersion}, seen: make(map[string]struct{})}
+	s := &Store{dir: dir, revision: 1, snap: Snapshot{Version: SnapshotVersion}, seen: make(map[string]struct{})}
 	s.load()
 	return s, nil
 }
@@ -161,6 +162,7 @@ func (s *Store) Replace(snap Snapshot) error {
 		return err
 	}
 	s.snap = snap
+	s.revision++
 	return nil
 }
 
@@ -169,6 +171,18 @@ func (s *Store) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.snap.clone()
+}
+
+// SnapshotSince returns a copy and its in-memory revision, or an empty
+// value and the same revision if unchanged. Start at zero. Seen flags
+// live outside the snapshot and do not invalidate its indexes.
+func (s *Store) SnapshotSince(revision uint64) (Snapshot, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if revision == s.revision {
+		return Snapshot{}, revision
+	}
+	return s.snap.clone(), s.revision
 }
 
 // AddVideo adds one video to the cached snapshot and persists it. It keeps the
@@ -205,6 +219,7 @@ func (s *Store) AddVideo(video Video) error {
 		return err
 	}
 	s.snap = next
+	s.revision++
 	return nil
 }
 
