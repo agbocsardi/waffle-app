@@ -147,3 +147,23 @@ allowed the tested preflights. Still needed before a public launch:
 - Implement shared group keys and recovery in Go before friend delivery.
   Preserve the paid apps' advantages in hardware-backed keys, dependable
   background work and native camera and playback integration.
+
+## Distribution checklist (2026-12-12)
+
+- Build with `WAFFLE_ORIGIN` set and `WAFFLE_SOFTWARE_CODECS=0` for the
+  browser-codec edition. Keep the entire `licenses/` directory. The footer
+  links to Go's BSD terms, idb's ISC notice and Mediabunny's MPL 2.0 terms
+  and versioned source. The build uses `tar` to package the installed MPL
+  source. Verify the download on the deployed origin. See
+  [Mozilla's MPL FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/).
+- Keep the software-codec build local pending distribution review. The MIT
+  HEVC wrapper embeds FFmpeg and x265 in the threaded worker. The separate
+  AAC worker embeds LGPL FFmpeg. Bundling wrapper sources alone does not
+  provide the underlying codecs' corresponding source or relinking materials.
+  Review [FFmpeg's licensing guidance](https://ffmpeg.org/legal.html) and
+  [x265's licensing options](https://x265.readthedocs.io/en/stable/introduction.html).
+- Patent coverage is a separate question. Confirm how the platform codecs,
+  the paid apps, and private video sent directly between users' PDSes are
+  treated in launch markets. [Access Advance](https://accessadvance.com/vdp-pool-license-scope/)
+  lists messaging in its distribution program. [Via LA](https://www.via-la.com/licensing-programs/aac/)
+  distinguishes AAC codec products from distributing encoded audio.

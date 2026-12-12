@@ -208,6 +208,11 @@ input {
   background: var(--paper);
   border-color: var(--line);
 }
+footer a,
+main li a,
+main > a {
+  color: inherit;
+}
 footer {
   margin: 40px 0;
   padding-top: 20px;

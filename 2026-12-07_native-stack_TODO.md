@@ -386,3 +386,6 @@ ear and hardware-encoder segmentation remain to verify.
   browser tests passed with the optional live test enabled.
 - [ ] Verify authenticated web transfers on live Spaces, installed phones,
   long-clip memory, codec redistribution, key recovery and friend delivery.
+- [x] Review the web distribution packages and expose licenses and matching
+  MPL sources from the footer. Confirmed the hosted default excludes the
+  optional codec workers. Patent coverage and software codec clearance remain open.

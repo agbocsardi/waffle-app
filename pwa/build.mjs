@@ -67,8 +67,47 @@ if (software) {
     recursive: true,
   })
 }
-for (const name of packages)
-  cpSync('node_modules/' + name + '/LICENSE', out + '/licenses/' + name.split('/').pop() + '.txt')
+// Keep source downloads next to the exact build they accompany. They are
+// outside the service worker's shell, so installation never downloads them.
+const notices = ['<li><a href="Go.txt">Go runtime and standard library (BSD)</a></li>']
+for (const name of packages) {
+  const dir = 'node_modules/' + name
+  const { version, license } = JSON.parse(readFileSync(dir + '/package.json', 'utf8'))
+  const base = name.split('/').pop()
+  cpSync(dir + '/LICENSE', out + '/licenses/' + base + '.txt')
+  let source = ''
+  if (license === 'MPL-2.0') {
+    const archive = base + '-' + version + '.tar.gz'
+    execFileSync('tar', [
+      '-czf',
+      out + '/licenses/' + archive,
+      '-C',
+      dir,
+      'src',
+      'LICENSE',
+      'README.md',
+      'package.json',
+    ])
+    source = ' · <a download href="' + archive + '">Original source (tar.gz)</a>'
+  }
+  notices.push(`<li><a href="${base}.txt">${name} ${version} (${license})</a>${source}</li>`)
+}
+if (software) {
+  notices.push(
+    '<li><a href="ffmpeg/COPYING.LGPLv2.1">FFmpeg in the AAC encoder (LGPL 2.1+)</a></li>',
+  )
+  notices.push(
+    '<li>Experimental HEVC worker includes FFmpeg and <a href="https://x265.readthedocs.io/en/stable/introduction.html">x265</a>. The wrapper’s MIT license applies only to the wrapper.</li>',
+  )
+}
+writeFileSync(
+  out + '/licenses/index.html',
+  `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Waffle · Software licenses</title><link rel="stylesheet" href="/style.css">
+<main><h1>Software licenses</h1><ul>${notices.join('\n')}</ul>
+<a href="/">Back to Waffle</a></main></html>`,
+)
 if (software)
   for (const file of ['codec.worker.js', 'hevc.js', 'hevc-mt.js'])
     cpSync('node_modules/@snazzah/mediabunny-hevc/dist/' + file, out + '/' + file)
