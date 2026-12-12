@@ -17,6 +17,7 @@ import (
 )
 
 type request struct {
+	Offline                                       bool
 	Op, Origin, Input, Callback, DID, Space, RKey string
 	Pending                                       browser.Pending
 	Record                                        waffle.VideoRecord
@@ -91,11 +92,7 @@ func run(q request, data []byte) (any, error) {
 		case "read":
 			return nil, client.Read(ctx, q.Space, q.RKey, q.Record)
 		case "download":
-			sealed, err := client.Download(ctx, q.Record, q.Index)
-			if err != nil {
-				return nil, err
-			}
-			return q.Record.OpenPart(q.Key, q.Index, sealed)
+			return client.Download(ctx, q.Record, q.Key, q.Index, q.Offline)
 		}
 	}
 	return nil, errors.New("unexpected worker command")

@@ -58,3 +58,25 @@ func TestRecordKey(t *testing.T) {
 		t.Fatal("not chronological")
 	}
 }
+
+func TestVerifiedDownload(t *testing.T) {
+	s, _ := waffle.NewSealer([]int64{1000})
+	init, _ := s.Add(-1, []byte("init"))
+	s.Add(0, []byte("video"))
+	r, key, _ := s.Finish()
+	for _, offline := range []bool{false, true} {
+		want := []byte("init")
+		if offline {
+			want = init
+		}
+		got, err := verifiedDownload(r, key, -1, init, offline)
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("offline=%v, got %x, err %v", offline, got, err)
+		}
+		wrong := append([]byte(nil), key...)
+		wrong[0] ^= 1
+		if data, err := verifiedDownload(r, wrong, -1, init, offline); err == nil || data != nil {
+			t.Fatal("returned unauthenticated data")
+		}
+	}
+}

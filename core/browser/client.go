@@ -225,7 +225,7 @@ func (c *Client) Read(ctx context.Context, space, rkey string, expected waffle.V
 	return nil
 }
 
-func (c *Client) Download(ctx context.Context, r waffle.VideoRecord, i int) ([]byte, error) {
+func (c *Client) Download(ctx context.Context, r waffle.VideoRecord, key []byte, i int, offline bool) ([]byte, error) {
 	ref, err := r.PartRef(i)
 	if err != nil {
 		return nil, err
@@ -235,5 +235,21 @@ func (c *Client) Download(ctx context.Context, r waffle.VideoRecord, i int) ([]b
 		return nil, err
 	}
 	defer body.Close()
-	return io.ReadAll(io.LimitReader(body, ref.Size+1))
+	sealed, err := io.ReadAll(io.LimitReader(body, ref.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	return verifiedDownload(r, key, i, sealed, offline)
+}
+
+// Even the offline path must authenticate before replacing cached ciphertext.
+func verifiedDownload(r waffle.VideoRecord, key []byte, i int, sealed []byte, offline bool) ([]byte, error) {
+	plain, err := r.OpenPart(key, i, sealed)
+	if err != nil {
+		return nil, err
+	}
+	if offline {
+		return sealed, nil
+	}
+	return plain, nil
 }

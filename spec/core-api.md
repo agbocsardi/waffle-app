@@ -253,3 +253,7 @@ read it. `demo` is read-only. `login/complete/logout` own a tab session.
 `space/upload/publish` use the signed-in author's private space.
 `read/download` get a space credential, check the remote record against the
 saved draft and open bounded blobs. A content key stays local to the browser.
+
+For offline storage, `download` with `offline: true` still authenticates the
+part but returns the original ciphertext. A player request returns plaintext.
+Neither path releases any bytes on a size, CID or authentication failure.

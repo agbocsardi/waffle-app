@@ -374,3 +374,5 @@ ear and hardware-encoder segmentation remain to verify.
   filesystem or PDS. Share the blob verifier with mobile. Core tests pass.
 - [x] Compile public OAuth, signed private space reads, upload and encrypted
   media to a Go/Wasm worker. Core tests pass. Live browser CORS still to test.
+- [x] Add an authenticated download mode for the browser's offline cache.
+  Both output modes reject incorrect keys before returning data.
