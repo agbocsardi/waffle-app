@@ -274,3 +274,18 @@ retries. Only a complete set yields a record and a separate local key. As in
 the playback spike, key distribution is outside this format. No group key,
 plaintext key or demo key is published. `VideoRecord.OpenPart` checks the
 record, size, raw CID and GCM tag before returning player bytes.
+
+### Free web preview
+
+The browser transcodes after review, using WebCodecs and Mediabunny to
+produce the same fragmented MP4 as the apps. The optional software path
+trades resolution for encoding time (360p at 24 fps). Both paths request
+two-second keyframes and accept up to 50 ms of audio alignment around a
+six-second fragment boundary. The last duration uses the muxed track end.
+The two-minute indicator changes color while recording continues. The
+browser learns the final count during muxing and rejects over 1,000 parts.
+
+Playback uses MediaSource or ManagedMediaSource when the recorded codecs
+are supported. The fallback uses a local Blob and may transcode a temporary
+playback copy. Only the authenticated HEVC/AAC fragments are uploaded.
+See the [web preview notes](../pwa/README.md) for measurements and limits.

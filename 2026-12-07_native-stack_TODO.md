@@ -376,3 +376,13 @@ ear and hardware-encoder segmentation remain to verify.
   media to a Go/Wasm worker. Core tests pass. Live browser CORS still to test.
 - [x] Add an authenticated download mode for the browser's offline cache.
   Both output modes reject incorrect keys before returning data.
+- [x] Add an installable static web preview with camera and file input,
+  HEVC/AAC transcoding, encrypted offline storage, private uploads,
+  streaming, eviction and signed re-download. Native-codec builds exclude
+  the software codec packages. See pwa/README.md for hosting and tradeoffs.
+- [x] Test desktop Chrome and WebKit, the shared fixture, a mock camera,
+  offline reload, software codecs, a 128-second clip, mock PDS retry and
+  corruption handling. Live Snowglobe preflight and PAR passed. All ten
+  browser tests passed with the optional live test enabled.
+- [ ] Verify authenticated web transfers on live Spaces, installed phones,
+  long-clip memory, codec redistribution, key recovery and friend delivery.
