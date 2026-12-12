@@ -489,3 +489,14 @@ stay live. On an M1 Pro with GOMAXPROCS=2, BenchmarkMobileRead (Friends,
 median 10.93 ms to 0.069 ms over three runs. Allocations dropped from
 41.69 MB to 47 KB per iteration. This measures Go reads only. Core tests
 and the race detector for mobile and store passed.
+
+Both apps now limit video thumbnail extraction to two concurrent requests
+and prefetch one clip at a time. iOS creates the cache directory off the
+UI thread. Android resets posters when the clip changes, builds the playlist
+lookup off main, checks the session/day/zone before reusing New, and skips
+history reloads on watch-only updates.
+
+Passed scripts/test-ios (20 tests including concurrent thumbnails) and
+scripts/test-android (10 tests and debug APK). Release builds passed for
+iOS Simulator and Android R8. Verified baseline.prof and baseline.profm in
+the APK. Physical-device frame pacing, camera and playback timings remain open.
