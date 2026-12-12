@@ -33,7 +33,11 @@ struct AfterSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if let next = store.today?.newWaffles.first {
+                // The watch update may still be committing. Next is another
+                // conversation, never the sitting whose sheet this is.
+                if let next = store.today?.newWaffles.first(where: {
+                    $0.conversationID != waffles.first?.conversationID
+                }) {
                     nextChip(next)
                         .padding(.bottom, 14)
                 }

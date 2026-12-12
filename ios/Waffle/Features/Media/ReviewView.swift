@@ -15,15 +15,22 @@ struct ReviewView: View {
     var onSend: () -> Void
     var onClose: () -> Void
 
-    @State private var player = AVQueuePlayer()
+    /// Made once, in `task`: a `@State` default would build a new player on
+    /// every redraw of the screen that shows this one, only to throw it away.
+    @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
+    /// Only for a send that takes a while: a local save is usually done before
+    /// a spinner could be seen, and flashing one makes it feel slower.
+    @State private var showsSpinner = false
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            PlayerSurface(player: player, fills: true)
-                .ignoresSafeArea()
+            if let player {
+                PlayerSurface(player: player, fills: true)
+                    .ignoresSafeArea()
+            }
 
             VideoShade()
 
@@ -60,7 +67,7 @@ struct ReviewView: View {
 
                     Button(action: onSend) {
                         Group {
-                            if isSending {
+                            if showsSpinner {
                                 ProgressView()
                             } else {
                                 Text("Send")
@@ -81,12 +88,22 @@ struct ReviewView: View {
         }
         .task(id: url) {
             MediaAudio.prepareForPlayback()
+            let player = self.player ?? AVQueuePlayer()
+            // A local take: nothing to buffer against.
+            player.automaticallyWaitsToMinimizeStalling = false
             player.removeAllItems()
             looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            self.player = player
             player.play()
         }
         .onDisappear {
-            player.pause()
+            player?.pause()
+        }
+        .task(id: isSending) {
+            showsSpinner = false
+            guard isSending else { return }
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled { showsSpinner = true }
         }
     }
 }

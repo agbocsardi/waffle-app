@@ -174,11 +174,14 @@ enum Schedule {
     }
 
     private static func symbol(_ weekday: Int, short: Bool) -> String {
-        let formatter = DateFormatter()
-        let symbols = short ? formatter.shortWeekdaySymbols : formatter.weekdaySymbols
-        guard let symbols, symbols.indices.contains(weekday - 1) else { return "?" }
+        let symbols = short ? shortSymbols : longSymbols
+        guard symbols.indices.contains(weekday - 1) else { return "?" }
         return symbols[weekday - 1]
     }
+
+    /// Read once: every Friends row asks for them on every render.
+    private static let longSymbols = DateFormatter().weekdaySymbols ?? []
+    private static let shortSymbols = DateFormatter().shortWeekdaySymbols ?? []
 }
 
 extension TimeZone {

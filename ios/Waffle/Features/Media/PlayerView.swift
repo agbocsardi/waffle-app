@@ -24,8 +24,23 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
+            // The cover's first frames come before the model: the first
+            // waffle's still, so the screen opens on the video, not on black.
+            if model == nil, let first = waffles.first,
+               let still = ThumbnailCache.shared.cached(first.fileURL) {
+                GeometryReader { proxy in
+                    Image(uiImage: still)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: proxy.size.width, height: proxy.size.height)
+                        .clipped()
+                }
+                .ignoresSafeArea()
+            }
+
             if let model {
                 video(model)
+                PlayerPoster(model: model)
                 VideoShade()
                 overlay(model)
             }
@@ -99,23 +114,11 @@ struct PlayerView: View {
         .padding(.bottom, 8)
     }
 
+    /// Its own view, so the 10 Hz playback clock only redraws the bar, not
+    /// the notes and the field under it.
     private func segments(_ model: PlayerModel) -> some View {
-        HStack(spacing: 3) {
-            ForEach(model.waffles.indices, id: \.self) { segment in
-                GeometryReader { proxy in
-                    Capsule()
-                        .fill(.white.opacity(0.35))
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(.white)
-                                .frame(width: proxy.size.width * model.progress(at: segment))
-                        }
-                }
-                .frame(height: 3)
-            }
-        }
-        .animation(.linear(duration: 0.1), value: model.currentTime)
-        .padding(.top, 4)
+        PlayerSegments(model: model)
+            .padding(.top, 4)
     }
 
     private func header(_ model: PlayerModel) -> some View {
@@ -249,7 +252,10 @@ struct PlayerView: View {
     /// After the last waffle, or on closing with notes: the sheet when it has
     /// something to offer, otherwise straight out.
     private func endSitting(_ model: PlayerModel) {
-        let hasNext = !(store.today?.newWaffles.isEmpty ?? true)
+        // MarkSeen is still committing off-main. The sitting just finished
+        // must not count as its own Next and briefly open an empty sheet.
+        let conversationID = model.waffles.first?.conversationID
+        let hasNext = store.today?.newWaffles.contains { $0.conversationID != conversationID } ?? false
         let myTurn = store.today?.yourTurn.contains { $0.id == model.waffles.first?.conversationID } ?? false
         guard !model.notes.isEmpty || hasNext || myTurn else {
             dismiss()
@@ -295,6 +301,56 @@ struct PlayerView: View {
         }
         parts.append(Formats.duration(model.duration))
         return parts.joined(separator: " · ")
+    }
+}
+
+/// The waffle's still over the player until its first frame has played, so
+/// opening or moving on never shows a black screen. Only for portrait clips:
+/// the still is aspect-filled, and a landscape clip is letterboxed.
+private struct PlayerPoster: View {
+    let model: PlayerModel
+
+    var body: some View {
+        GeometryReader { proxy in
+            // Only a still already in memory (the tile that was tapped had
+            // it): a placeholder would flash lighter than the black it hides.
+            if let waffle = model.current, !model.hasFirstFrame, model.isPortrait,
+               let still = ThumbnailCache.shared.cached(waffle.fileURL) {
+                Image(uiImage: still)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                    .id(waffle.id)
+                    .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .animation(.easeOut(duration: 0.15), value: model.hasFirstFrame)
+    }
+}
+
+/// One bar per waffle in the sitting, filled as it plays.
+private struct PlayerSegments: View {
+    let model: PlayerModel
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(model.waffles.indices, id: \.self) { segment in
+                Capsule()
+                    .fill(.white.opacity(0.35))
+                    .overlay {
+                        GeometryReader { proxy in
+                            Capsule()
+                                .fill(.white)
+                                .frame(width: proxy.size.width * model.progress(at: segment))
+                        }
+                    }
+                    .frame(height: 3)
+            }
+        }
+        .animation(.linear(duration: 0.1), value: model.currentTime)
     }
 }
 

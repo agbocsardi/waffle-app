@@ -7,7 +7,6 @@ struct ConversationView: View {
     /// Handed down so a Send can land on Today, whichever tab recorded it.
     @Binding var tab: AppTab
     @Environment(WaffleStore.self) private var store
-    @State private var rounds: [Round] = []
     /// Why the rounds are the ones already on screen, said where the screen has
     /// room for it instead of emptying them.
     @State private var status: String?
@@ -15,7 +14,9 @@ struct ConversationView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
+            // Lazy: a long friendship has a year of rounds, and each tile
+            // loads a frame.
+            LazyVStack(alignment: .leading, spacing: 0) {
                 header
                 if let status {
                     Text(status)
@@ -33,11 +34,12 @@ struct ConversationView: View {
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: conversation.id) {
-            guard let detail = await store.detail(for: conversation.id) else {
-                status = "Couldn't load this conversation."
+            guard await store.refreshDetail(conversation.id) else {
+                status = store.details[conversation.id] == nil
+                    ? "Couldn't load this conversation."
+                    : "Couldn't refresh. Showing what we had."
                 return
             }
-            rounds = detail.rounds
             status = nil
         }
         .fullScreenCover(item: $presentation) { presented in
@@ -52,6 +54,11 @@ struct ConversationView: View {
                 })
             }
         }
+    }
+
+    /// What the store last read, drawn at once; the task above refreshes it.
+    private var rounds: [Round] {
+        store.details[conversation.id]?.rounds ?? []
     }
 
     private var header: some View {
@@ -132,7 +139,7 @@ struct ConversationView: View {
 
     private func groupRow(_ round: Round) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            LazyHStack(spacing: 10) {
                 ForEach(round.waffles) { waffle in
                     Button {
                         presentation = .player([waffle])

@@ -28,6 +28,10 @@ final class PlayerModel {
     private(set) var index = 0
     private(set) var currentTime: TimeInterval = 0
     private(set) var isPlaying = false
+    /// The current waffle has played past its first frame, so the player
+    /// layer is showing video rather than black. Until then the screen shows
+    /// the waffle's still.
+    private(set) var hasFirstFrame = false
     /// True once the last waffle has ended: the After sheet.
     private(set) var hasReachedEnd = false
     private(set) var notes: [Note] = []
@@ -38,6 +42,9 @@ final class PlayerModel {
     private let store: WaffleStore
     private var clipDurations: [Waffle.ID: TimeInterval] = [:]
     private var portraitClips: [Waffle.ID: Bool] = [:]
+    /// Parsed clips, so moving to the next or previous waffle starts at once
+    /// instead of reading the file's header first.
+    private var assets: [Waffle.ID: AVURLAsset] = [:]
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var pausedForTyping = false
@@ -47,6 +54,9 @@ final class PlayerModel {
         self.waffles = waffles
         self.store = store
         MediaAudio.prepareForPlayback()
+        // Every clip here is a local file: there is no network to buffer
+        // against, so start on the first decodable frame.
+        player.automaticallyWaitsToMinimizeStalling = false
         addTimeObserver()
         load(0, autoplay: true)
     }
@@ -182,9 +192,11 @@ final class PlayerModel {
         removeEndObserver()
         index = newIndex
         currentTime = 0
+        hasFirstFrame = false
         typingAnchor = nil
 
-        let item = AVPlayerItem(url: waffles[newIndex].fileURL)
+        let waffle = waffles[newIndex]
+        let item = AVPlayerItem(asset: asset(for: waffle))
         player.replaceCurrentItem(with: item)
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -193,8 +205,21 @@ final class PlayerModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.itemDidEnd() }
         }
-        inspect(item, id: waffles[newIndex].id)
+        inspect(waffle)
         if autoplay { play() }
+        // The next waffle is the likely tap: have it parsed before then.
+        if waffles.indices.contains(newIndex + 1) {
+            inspect(waffles[newIndex + 1])
+        }
+    }
+
+    private func asset(for waffle: Waffle) -> AVURLAsset {
+        if let asset = assets[waffle.id] {
+            return asset
+        }
+        let asset = AVURLAsset(url: waffle.fileURL)
+        assets[waffle.id] = asset
+        return asset
     }
 
     private func itemDidEnd() {
@@ -220,9 +245,12 @@ final class PlayerModel {
     }
 
     /// Asks the clip how long it is and which way up, so the segment bar and the
-    /// fill rule match the file rather than the store's estimate.
-    private func inspect(_ item: AVPlayerItem, id: Waffle.ID) {
-        let asset = item.asset
+    /// fill rule match the file rather than the store's estimate. Loading these
+    /// also parses the file, which is what makes a preloaded clip start at once.
+    private func inspect(_ waffle: Waffle) {
+        let id = waffle.id
+        guard clipDurations[id] == nil else { return }
+        let asset = asset(for: waffle)
         Task { [weak self] in
             guard let track = try? await asset.loadTracks(withMediaType: .video).first else { return }
             guard let size = try? await track.load(.naturalSize),
@@ -247,6 +275,10 @@ final class PlayerModel {
         let seconds = CMTimeGetSeconds(time)
         guard seconds.isFinite else { return }
         currentTime = min(max(0, seconds), max(duration, 0))
+        // Assigned once per waffle, so the still's view is not redrawn per tick.
+        if !hasFirstFrame, seconds > 0 {
+            hasFirstFrame = true
+        }
     }
 
     private func removeEndObserver() {
@@ -258,10 +290,35 @@ final class PlayerModel {
 }
 
 /// The app plays clips with the silent switch on, like any video player.
+///
+/// Every audio session call is a round trip to the media server: setting the
+/// category measured 60-95 ms on the simulator, which held the player's first
+/// frame back on the main thread. So they all run on one serial queue, in
+/// order, and nothing waits for them.
 enum MediaAudio {
+    /// Capture uses this queue too: an earlier playback request cannot land
+    /// after a later camera start and take the microphone's audio category.
+    static let queue = DispatchQueue(label: "app.waffle.media", qos: .userInitiated)
+
+    /// At launch: the category only. Activating would stop other apps' audio
+    /// just for opening Waffle.
+    static func setUp() {
+        queue.async { setCategory() }
+    }
+
+    /// Before playing. The camera changes the category, so it is checked
+    /// again each time.
     static func prepareForPlayback() {
+        queue.async {
+            setCategory()
+            try? AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    private static func setCategory() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback)
-        try? session.setActive(true)
+        if session.category != .playback || session.mode != .moviePlayback {
+            try? session.setCategory(.playback, mode: .moviePlayback)
+        }
     }
 }

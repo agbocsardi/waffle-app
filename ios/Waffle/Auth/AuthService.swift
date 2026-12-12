@@ -72,7 +72,12 @@ actor AuthService {
     /// so this is what keeps a single-use refresh token from being spent twice.
     private var refreshing: Task<StoredSession, Error>?
 
-    private func oauthClient() throws -> MobileOAuthClient {
+    private func oauthClient() async throws -> MobileOAuthClient {
+        if let client {
+            return client
+        }
+        // The client's transport reads the DNS servers and dev network once.
+        await CoreSetup.ready()
         if let client {
             return client
         }
@@ -88,7 +93,7 @@ actor AuthService {
     /// authorization request, and persists the pending login before the browser
     /// opens. Returns the URL for ASWebAuthenticationSession.
     func startLogin(input: String) async throws -> URL {
-        let client = try oauthClient()
+        let client = try await oauthClient()
         // A login abandoned by a force-quit left its pending record and key;
         // drop both before minting this attempt's key.
         abandonLogin()
@@ -125,7 +130,7 @@ actor AuthService {
     /// Finishes the sign-in the browser just completed, and stores the session
     /// before returning so the tokens survive a crash right after sign-in.
     func completeLogin(callbackURL: String) async throws -> StoredSession {
-        let client = try oauthClient()
+        let client = try await oauthClient()
         let pending: PendingLogin?
         do {
             pending = try PendingLoginStore.take()
@@ -174,7 +179,7 @@ actor AuthService {
     }
 
     private func performRefresh(_ session: StoredSession) async throws -> StoredSession {
-        let client = try oauthClient()
+        let client = try await oauthClient()
         guard let signer = try? KeychainSigner.load(keyID: session.dpopKeyID) else {
             throw AuthError.keyUnavailable
         }

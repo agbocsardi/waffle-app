@@ -76,8 +76,12 @@ struct ProfileView: View {
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
             Task {
-                if let data = try? await item.loadTransferable(type: Data.self) {
-                    preferences.photoData = data
+                guard let picked = try? await item.loadTransferable(type: Data.self) else { return }
+                let stored = await Task.detached(priority: .userInitiated) {
+                    AvatarPhoto.storable(picked)
+                }.value
+                if let stored {
+                    preferences.photoData = stored
                 }
             }
         }
@@ -173,10 +177,12 @@ private struct TimeZonePicker: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    /// Sorted once, not on every keystroke.
+    private static let all = TimeZone.knownTimeZoneIdentifiers.sorted()
+
     private var filtered: [String] {
-        let all = TimeZone.knownTimeZoneIdentifiers.sorted()
         let needle = query.trimmingCharacters(in: .whitespaces)
-        guard !needle.isEmpty else { return all }
-        return all.filter { $0.localizedCaseInsensitiveContains(needle) }
+        guard !needle.isEmpty else { return Self.all }
+        return Self.all.filter { $0.localizedCaseInsensitiveContains(needle) }
     }
 }
