@@ -38,8 +38,22 @@ for (const [engine, force] of [
             () => {},
             new AbortController().signal,
             force,
+            true,
           )
           const encoded = performance.now()
+          if (!force) {
+            const copied = await encode(
+              new Blob(parts),
+              () => {},
+              new AbortController().signal,
+              false,
+              true,
+            )
+            if (!copied.direct || copied.parts.length !== parts.length)
+              throw Error('HEVC capture was re-encoded')
+            parts.splice(0, parts.length, ...copied.parts)
+            durations.splice(0, durations.length, ...copied.durations)
+          }
           await call('begin', { durations })
           const sealed = []
           for (const [i, part] of parts.entries())

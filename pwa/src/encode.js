@@ -1,5 +1,6 @@
 import {
   VideoSample,
+  EncodedPacketSink,
   Input,
   MP4,
   QTFF,
@@ -29,7 +30,27 @@ function size(width, height, software) {
   }
 }
 
-async function encode(file, forceSoftware) {
+async function verifyFragments(parts, durations) {
+  if (parts[0].size > 200000 - 16) throw Error('Large initialization segment')
+  for (const [i, duration] of durations.entries()) {
+    const part = parts[i + 1]
+    if (duration < 1 || duration > 8200 || part.size > 5000000 - 16)
+      throw Error('Incompatible recording segment')
+    const fragment = new Input({
+      formats: [MP4],
+      source: new BlobSource(new Blob([parts[0], part])),
+    })
+    try {
+      const sink = new EncodedPacketSink(await fragment.getPrimaryVideoTrack())
+      const first = await sink.getFirstPacket({ verifyKeyPackets: true })
+      if (first?.type !== 'key') throw Error('Missing random access frame')
+    } finally {
+      fragment.dispose()
+    }
+  }
+}
+
+async function encode(file, forceSoftware, direct = false) {
   const input = new Input({ formats: [MP4, QTFF, WEBM, MATROSKA], source: new BlobSource(file) })
   try {
     const video = await input.getPrimaryVideoTrack(),
@@ -37,7 +58,20 @@ async function encode(file, forceSoftware) {
     if (!video || !audio) throw Error('Choose a video with sound.')
     const w = await video.getDisplayWidth(),
       h = await video.getDisplayHeight()
-    const software = forceSoftware || !(await canEncodeVideo('hevc', size(w, h, false)))
+    if (direct) {
+      if (
+        Math.max(w, h) > 1280 ||
+        Math.min(w, h) > 720 ||
+        !/^(hvc1|hev1)\.1\./.test(await video.getCodecParameterString()) ||
+        (await audio.getCodecParameterString()) !== 'mp4a.40.2'
+      )
+        throw Error('Capture needs conversion')
+      const stats = await video.computePacketStats()
+      if (!(stats.averagePacketRate <= 30 && stats.averageBitrate <= 2500000))
+        throw Error('Capture exceeds video limits')
+    }
+    const software =
+      !direct && (forceSoftware || !(await canEncodeVideo('hevc', size(w, h, false))))
     if (software && !SOFTWARE_CODECS)
       throw Error('HEVC encoding is unavailable on this device. Try a different browser or device.')
     if (SOFTWARE_CODECS && software) {
@@ -46,12 +80,17 @@ async function encode(file, forceSoftware) {
       const { registerHevcEncoder } = await import('@snazzah/mediabunny-hevc')
       registerHevcEncoder({ threads: Math.min(4, navigator.hardwareConcurrency || 2) })
     }
-    if (SOFTWARE_CODECS && (await video.getCodec()) === 'hevc' && !(await video.canDecode())) {
+    if (
+      !direct &&
+      SOFTWARE_CODECS &&
+      (await video.getCodec()) === 'hevc' &&
+      !(await video.canDecode())
+    ) {
       const { registerHevcDecoder } = await import('@snazzah/mediabunny-hevc')
       registerHevcDecoder({ threads: 2 })
     }
     const sound = { bitrate: 64000, sampleRate: 48000, numberOfChannels: 1 }
-    if (SOFTWARE_CODECS && (forceSoftware || !(await canEncodeAudio('aac', sound)))) {
+    if (!direct && SOFTWARE_CODECS && (forceSoftware || !(await canEncodeAudio('aac', sound)))) {
       const { registerAacEncoder } = await import('@mediabunny/aac-encoder')
       registerAacEncoder()
     }
@@ -83,15 +122,18 @@ async function encode(file, forceSoftware) {
       output,
       tracks: 'primary',
       tags: {},
-      video: {
-        codec: 'hevc',
-        process: SOFTWARE_CODECS && software ? planar : undefined,
-        ...size(w, h, software),
-        keyFrameInterval: 2,
-        allowTransformationMetadata: false,
-        fit: 'contain',
-      },
-      audio: { codec: 'aac', ...sound, forceTranscode: true },
+      copy: direct ? { mode: 'forced' } : undefined,
+      video: direct
+        ? { codec: 'hevc' }
+        : {
+            codec: 'hevc',
+            process: SOFTWARE_CODECS && software ? planar : undefined,
+            ...size(w, h, software),
+            keyFrameInterval: 2,
+            allowTransformationMetadata: false,
+            fit: 'contain',
+          },
+      audio: direct ? { codec: 'aac' } : { codec: 'aac', ...sound, forceTranscode: true },
     })
     if (!conversion.isValid || conversion.utilizedTracks.length !== 2)
       throw Error(
@@ -100,7 +142,7 @@ async function encode(file, forceSoftware) {
     let percent = -1
     conversion.onProgress = (p) => {
       const next = Math.floor(100 * p)
-      if (next !== percent) postMessage({ percent: (percent = next), software })
+      if (next !== percent) postMessage({ percent: (percent = next), direct, software })
     }
     await conversion.execute()
     if (!starts.length || starts.length !== parts.length - 1)
@@ -115,7 +157,8 @@ async function encode(file, forceSoftware) {
         throw Error('The encoder did not produce HEVC Main and AAC-LC.')
       starts[0] = 0
       const durations = starts.map((start, i) => (starts[i + 1] ?? end) - start)
-      postMessage({ parts, durations, software })
+      if (direct) await verifyFragments(parts, durations)
+      postMessage({ parts, durations, software, direct })
     } finally {
       result.dispose()
     }
@@ -124,8 +167,16 @@ async function encode(file, forceSoftware) {
   }
 }
 
-onmessage = ({ data }) =>
-  encode(data.file, data.forceSoftware).catch((e) => postMessage({ error: e.message }))
+onmessage = async ({ data }) => {
+  if (data.recorded && !data.forceSoftware) {
+    try {
+      return await encode(data.file, false, true)
+    } catch {
+      /* Browser capture settings are advisory. Convert from the original. */
+    }
+  }
+  await encode(data.file, data.forceSoftware).catch((e) => postMessage({ error: e.message }))
+}
 
 // WebCodecs only guarantees explicit conversion to RGB. The software
 // encoder expects tightly packed I420 even after a canvas resize.

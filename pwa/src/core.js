@@ -25,7 +25,7 @@ export function call(op, params = {}, bytes = new Uint8Array()) {
   })
 }
 
-export function encode(file, progress, signal, forceSoftware = false) {
+export function encode(file, progress, signal, forceSoftware = false, recorded = false) {
   return new Promise((resolve, reject) => {
     const encoder = new Worker('/encode.js', { type: 'module' })
     const abort = () => finish(reject, signal.reason)
@@ -41,6 +41,6 @@ export function encode(file, progress, signal, forceSoftware = false) {
       else progress(data)
     }
     encoder.onerror = (event) => finish(reject, Error(event.message || 'Encoder unavailable.'))
-    encoder.postMessage({ file, forceSoftware })
+    encoder.postMessage({ file, forceSoftware, recorded })
   })
 }

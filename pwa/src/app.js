@@ -233,6 +233,37 @@ async function camera() {
   }
 }
 
+let tryHevc = true
+
+function startCapture(stream) {
+  const preferred = [
+    'video/mp4;codecs=hvc1.1.6.L93.B0,mp4a.40.2',
+    'video/mp4;codecs=hvc1,mp4a.40.2',
+  ]
+  for (const mimeType of [
+    ...(tryHevc ? preferred : []),
+    'video/webm;codecs=vp8,opus',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4',
+    '',
+  ]) {
+    if (mimeType && !MediaRecorder.isTypeSupported(mimeType)) continue
+    const direct = preferred.includes(mimeType)
+    try {
+      const capture = new MediaRecorder(stream, {
+        ...(mimeType && { mimeType }),
+        videoBitsPerSecond: direct ? 1800000 : 2500000,
+        audioBitsPerSecond: direct ? 64000 : 96000,
+        ...(direct && { videoKeyFrameIntervalDuration: 2000 }),
+      })
+      capture.start(1000)
+      return { capture, direct }
+    } catch (error) {
+      if (!mimeType) throw error
+    }
+  }
+}
+
 function toggleRecord() {
   if (recorder) {
     el('record').disabled = true
@@ -242,31 +273,26 @@ function toggleRecord() {
   const signal = task.signal
   try {
     const chunks = []
-    const mimeType = [
-      'video/webm;codecs=vp8,opus',
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/mp4',
-    ].find((m) => MediaRecorder.isTypeSupported(m))
-    const capture = (recorder = new MediaRecorder(stream, {
-      ...(mimeType ? { mimeType } : {}),
-      videoBitsPerSecond: 2500000,
-      audioBitsPerSecond: 96000,
-    }))
+    const { capture, direct } = startCapture(stream)
+    recorder = capture
     capture.ondataavailable = (e) => {
       if (e.data.size) chunks.push(e.data)
     }
     capture.onerror = () => {
-      if (!signal.aborted) home('Recording interrupted. Please try again.')
+      if (signal.aborted) return
+      if (direct) tryHevc = false
+      home('Recording interrupted. Please try again.')
     }
     capture.onstop = () => {
       if (signal.aborted) return
       if (!chunks.length) {
+        if (direct) tryHevc = false
         home('No recording captured. Please try again.')
         return
       }
       review(new Blob(chunks, { type: capture.mimeType }), true)
     }
-    capture.start(1000)
+    if (direct) report('Recording in HEVC')
     const start = performance.now()
     el('record').textContent = 'Stop recording'
     timer = setInterval(() => {
@@ -298,8 +324,13 @@ async function encrypt() {
   show('cancel')
   report('Preparing video…')
   try {
-    await save(file, report, signal)
-    if (!signal.aborted) await home('Saved and encrypted on this device.')
+    const { direct } = await save(file, report, signal, recorded)
+    if (!signal.aborted)
+      await home(
+        direct
+          ? 'Saved and encrypted on this device without re-encoding.'
+          : 'Saved and encrypted on this device.',
+      )
   } catch (err) {
     if (signal.aborted) return
     show('cancel', false)

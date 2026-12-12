@@ -43,8 +43,16 @@ No group key agreement, friend delivery or cross-device recovery is implemented.
 
 ## How it works
 
-- The camera uses MediaRecorder for temporary capture. A worker uses
-  Mediabunny and WebCodecs to transcode and fragment the result, applying
+- The camera first requests HEVC Main and AAC-LC from MediaRecorder.
+  [Safari 18.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/)
+  and [Chrome 136](https://developer.chrome.com/release-notes/136) added
+  HEVC recording. Availability depends on the phone and browser.
+  Compatible camera clips are repackaged without decoding or encoding.
+  To check a phone, record 10 seconds, save, look for “without re-encoding”,
+  then play and seek past six seconds. Test Chrome and Samsung Internet
+  separately on Galaxy phones. No account or upload is needed.
+- Other captures and imported files use Mediabunny and WebCodecs
+  to transcode and fragment the result, applying
   rotation and preserving aspect ratio. It targets HEVC Main (hvc1), up to
   1280×720 or 720×1280 at 30 fps and 1.8 Mbps, with 64 kbps mono AAC-LC.
   Keyframes are requested every two seconds. A small allowance for audio

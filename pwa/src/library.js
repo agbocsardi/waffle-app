@@ -71,14 +71,19 @@ export async function remove(id) {
   ])
 }
 
-export async function save(file, report, signal) {
+export async function save(file, report, signal, recorded = false) {
   const store = await db
   const id = crypto.randomUUID()
-  const progress = ({ software, percent }) =>
-    report((software ? 'Software encoding' : 'Encoding') + ' · ' + percent + '%')
+  const progress = ({ software, percent, direct }) =>
+    report(
+      (direct ? 'Packaging HEVC' : software ? 'Software encoding' : 'Encoding') +
+        ' · ' +
+        percent +
+        '%',
+    )
   let result
   try {
-    result = await encode(file, progress, signal)
+    result = await encode(file, progress, signal, false, recorded)
   } catch (err) {
     signal.throwIfAborted()
     if (
@@ -111,7 +116,7 @@ export async function save(file, report, signal) {
       const clip = { record, rkey, id, created: Date.now(), envelope: await protect(id, key) }
       signal.throwIfAborted()
       await store.add('clips', clip, id)
-      return clip
+      return { clip, direct: result.direct }
     } catch (err) {
       await remove(id)
       throw err

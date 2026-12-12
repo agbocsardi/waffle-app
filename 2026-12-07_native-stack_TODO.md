@@ -389,3 +389,8 @@ ear and hardware-encoder segmentation remain to verify.
 - [x] Review the web distribution packages and expose licenses and matching
   MPL sources from the footer. Confirmed the hosted default excludes the
   optional codec workers. Patent coverage and software codec clearance remain open.
+- [x] Prefer direct HEVC/AAC camera recording in the PWA and verify the
+  remuxed segments before encryption. Tested synthetic Chrome capture and
+  Chromium/WebKit remuxing. Physical phone coverage remains unverified.
+- [ ] Check direct recording, saving, playback and seeking on Galaxy S and A
+  phones in Chrome and Samsung Internet, plus iPhone Safari.

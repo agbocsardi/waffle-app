@@ -277,9 +277,14 @@ record, size, raw CID and GCM tag before returning player bytes.
 
 ### Free web preview
 
-The browser transcodes after review, using WebCodecs and Mediabunny to
-produce the same fragmented MP4 as the apps. The optional software path
-trades resolution for encoding time (360p at 24 fps). Both paths request
+The browser first requests HEVC Main and AAC-LC from MediaRecorder.
+After review, camera captures within the dimension, average frame rate
+and average video bitrate limits can be remuxed without re-encoding.
+The worker checks the resulting codec strings, fragment sizes, durations
+and opening video keyframes before handing the fragments to the core.
+If copying fails or a check fails, the original capture follows the same
+WebCodecs conversion path as imported files. The optional software path
+trades resolution for encoding time (360p at 24 fps). The recorders request
 two-second keyframes and accept up to 50 ms of audio alignment around a
 six-second fragment boundary. The last duration uses the muxed track end.
 The two-minute indicator changes color while recording continues. The
