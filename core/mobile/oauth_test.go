@@ -781,15 +781,15 @@ func TestParseCallbackAcceptsBothRedirectForms(t *testing.T) {
 		"app.waffle.ios:/oauth/callback",
 		"https://agbocsardi.github.io/waffle/oauth/android/callback",
 	} {
-		cb, err := parseCallback(redirect+"?code=c&state=s&iss=https%3A%2F%2Fas.example.com", redirect)
+		cb, err := oauth.ParseCallback(redirect+"?code=c&state=s&iss=https%3A%2F%2Fas.example.com", redirect)
 		if err != nil {
-			t.Fatalf("parseCallback(%s): %v", redirect, err)
+			t.Fatalf("oauth.ParseCallback(%s): %v", redirect, err)
 		}
 		if cb.Code != "c" || cb.State != "s" || cb.Iss != "https://as.example.com" {
-			t.Fatalf("parseCallback(%s) = %+v", redirect, cb)
+			t.Fatalf("oauth.ParseCallback(%s) = %+v", redirect, cb)
 		}
 	}
-	if _, err := parseCallback("https://agbocsardi.github.io/waffle/oauth/android/callback/extra?code=c&state=s", "https://agbocsardi.github.io/waffle/oauth/android/callback"); err == nil {
+	if _, err := oauth.ParseCallback("https://agbocsardi.github.io/waffle/oauth/android/callback/extra?code=c&state=s", "https://agbocsardi.github.io/waffle/oauth/android/callback"); err == nil {
 		t.Fatal("parseCallback accepted a longer path")
 	}
 }

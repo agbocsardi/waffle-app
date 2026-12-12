@@ -372,3 +372,5 @@ ear and hardware-encoder segmentation remain to verify.
 
 - [x] Prepare encrypted drafts a fragment at a time in Go, independently of
   filesystem or PDS. Share the blob verifier with mobile. Core tests pass.
+- [x] Compile public OAuth, signed private space reads, upload and encrypted
+  media to a Go/Wasm worker. Core tests pass. Live browser CORS still to test.
