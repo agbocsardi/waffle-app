@@ -148,13 +148,20 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     // conversation's unseen waffles in the core's play order, and every waffle
     // the screens have shown, by id. Both are replaced on every read.
     private var unseenByConversation: Map<String, List<Waffle>> = emptyMap()
+    private var publishedKey: ReadKey? = null
     private var shown: Map<String, Waffle> = emptyMap()
 
     // Every conversation's screen as of the last read, so opening one draws its
-    // rounds on the first frame. Re-read after every read of the lists, so an
-    // open conversation shows a send or a watch without being reopened.
+    // rounds on the first frame. Android rounds contain no seen flags,
+    // so watching a clip alone never needs to reload the entire history.
     private val details = mutableStateMapOf<String, ConversationDetail>()
     private var detailsJob: Job? = null
+    // Assign versions under the cache mutex, apply them on main. A watch
+    // can overtake a send on dispatch and must carry its refresh forward.
+    private var readVersion = 0L
+    private var detailVersion = 0L
+    private var appliedVersion = 0L
+    private var appliedDetailVersion = 0L
 
     /// What the screens draw in place of data they do not have yet, or cannot
     /// get at all.
@@ -181,32 +188,36 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
 
     // The viewer start last read for, so a repeated start is a no-op. Not the
     // open client: prewarm opens that before any viewer is known.
-    private var startedFor: String? = null
+    private class Session(val did: String)
+    private data class ReadKey(val session: Session, val date: LocalDate, val zoneId: String)
+
+    @Volatile
+    private var session: Session? = null
 
     // seededFor is the viewer, day and zone the cache was last seeded for, since
     // the demo's days are built from all three: any of them changing reseeds,
     // while a plain refresh does not.
-    private var seededFor: Triple<String, LocalDate, String>? = null
+    private var seededFor: ReadKey? = null
 
     /// start follows the session: a signed-in DID opens the client and seeds the
     /// demo data, a signed-out app drops what it showed.
     fun start(viewerDID: String?) {
         signedIn = viewerDID != null
         if (viewerDID == null) {
-            startedFor = null
+            session = null
             this.viewerDID = DEMO_VIEWER_DID
-            seededFor = null
             today = null
             conversations = emptyList()
             unseenByConversation = emptyMap()
+            publishedKey = null
             shown = emptyMap()
             detailsJob?.cancel()
             details.clear()
             loadState = LoadState.Loading
             return
         }
-        if (viewerDID == startedFor) return
-        startedFor = viewerDID
+        if (viewerDID == session?.did) return
+        session = Session(viewerDID)
         this.viewerDID = viewerDID
         refresh()
     }
@@ -263,7 +274,12 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
 
     /// The unseen waffles of a conversation on Today's New row as of the last
     /// read, or null when that read did not include them.
-    fun unseenNow(conversationID: String): List<Waffle>? = unseenByConversation[conversationID]
+    fun unseenNow(conversationID: String): List<Waffle>? {
+        val currentZone = zone
+        val current = session ?: return null
+        if (publishedKey != ReadKey(current, LocalDate.now(currentZone), currentZone.id)) return null
+        return unseenByConversation[conversationID]
+    }
 
     /// The waffles in the order given if the last read returned all of them,
     /// else null; the player starts from these and reads the core otherwise.
@@ -300,7 +316,7 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
                 ids.forEach { watched.add(it) }
                 runCatching { cache.markSeen(watched) }
                     .onFailure { Log.w(TAG, "could not mark seen", it) }
-                readViews(cache)
+                readViews(cache, seenOnly = true)
             }
             publish(views)
         }
@@ -343,43 +359,41 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     // onCache is the one door to the cache: opening it, seeding it, changing it
     // and reading it back all happen under the same mutex, so a send and a
     // foreground reseed cannot interleave. Null means the cache could not be had.
-    private suspend fun <T> onCache(block: (WaffleClient) -> T): T? =
-        withContext(Dispatchers.IO) {
+    private suspend fun <T> onCache(block: (WaffleClient) -> T): T? {
+        val current = session ?: return null
+        return withContext(Dispatchers.IO) {
             mutex.withLock {
+                if (current !== session) return@withLock null
                 val cache = client ?: open() ?: return@withLock null
                 client = cache
-                if (!seedIfNeeded(cache)) return@withLock null
+                if (!seedIfNeeded(cache, current)) return@withLock null
                 block(cache)
             }
         }
+    }
 
     // publish lands one locked read in the screens' state. A read that failed
     // keeps the last good state rather than blanking it; only a first read with
     // nothing to fall back on becomes a failure.
     private fun publish(loaded: Loaded?) {
+        if (!signedIn) return
         if (loaded == null) {
             // Nothing new to show: a cache that cannot be had leaves screens that
             // already have data alone, and only a first read becomes a failure.
             loadState = if (today == null) LoadState.Failed else LoadState.Loaded
             return
         }
+        if (loaded.key.session !== session || loaded.version <= appliedVersion) return
+        appliedVersion = loaded.version
+        publishedKey = loaded.key
         loaded.today?.let { today = it }
         conversations = loaded.conversations
         unseenByConversation = loaded.unseen
-        shown = buildMap {
-            fun add(waffle: Waffle?) {
-                if (waffle != null) put(waffle.id, waffle)
-            }
-            today?.let { view ->
-                view.new.forEach(::add)
-                view.recent.forEach(::add)
-                view.yourTurn.forEach { add(it.conversation.latest) }
-                view.nextDue.forEach { add(it.latest) }
-            }
-            conversations.forEach { add(it.latest) }
-            loaded.unseen.values.forEach { it.forEach(::add) }
+        shown = loaded.shown
+        if (appliedDetailVersion != loaded.detailVersion) {
+            appliedDetailVersion = loaded.detailVersion
+            refreshDetails(conversations.map { it.id })
         }
-        refreshDetails(conversations.map { it.id })
         loadState = if (today == null) LoadState.Failed else LoadState.Loaded
     }
 
@@ -397,20 +411,26 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     // readViews is the read both tabs come from; call it with the lock held.
     // It also reads what each New tile opens, in the core's play order, so a
     // tap on one plays at once (unseenNow).
-    private fun readViews(cache: WaffleClient): Loaded {
+    private fun readViews(cache: WaffleClient, seenOnly: Boolean = false): Loaded {
+        readVersion++
+        if (!seenOnly) detailVersion = readVersion
+        val key = checkNotNull(seededFor)
         val now = nowMs()
-        val today = runCatching { cache.today(now, zone.id) }
+        val today = runCatching { cache.today(now, key.zoneId) }
             .onFailure { Log.w(TAG, "could not read Today", it) }
             .getOrNull()
             ?.toModel(cache)
         val unseen = today?.new.orEmpty().map { it.conversationId }.distinct().associateWith { id ->
-            runCatching { cache.unseen(id, now, zone.id) }
+            runCatching { cache.unseen(id, now, key.zoneId) }
                 .onFailure { Log.w(TAG, "could not read unseen waffles", it) }
                 .getOrNull()
                 ?.map { it.toModel(cache) }
                 .orEmpty()
         }
         return Loaded(
+            key = key,
+            version = readVersion,
+            detailVersion = detailVersion,
             today = today,
             conversations = cache.conversations()?.map { it.toModel(cache) }.orEmpty(),
             unseen = unseen,
@@ -418,10 +438,27 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
     }
 
     private class Loaded(
+        val key: ReadKey,
+        val version: Long,
+        val detailVersion: Long,
         val today: TodayData?,
         val conversations: List<Conversation>,
         val unseen: Map<String, List<Waffle>>,
-    )
+    ) {
+        val shown = buildMap<String, Waffle> {
+            fun add(waffle: Waffle?) {
+                if (waffle != null) put(waffle.id, waffle)
+            }
+            today?.let { view ->
+                view.new.forEach(::add)
+                view.recent.forEach(::add)
+                view.yourTurn.forEach { add(it.conversation.latest) }
+                view.nextDue.forEach { add(it.latest) }
+            }
+            conversations.forEach { add(it.latest) }
+            unseen.values.forEach { it.forEach(::add) }
+        }
+    }
 
     private fun open(): WaffleClient? = runCatching {
         Mobile.openWaffleClient(File(appContext.filesDir, CACHE_DIR).absolutePath)
@@ -429,12 +466,16 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
 
     // seedIfNeeded loads the demo data (spec/core-api.md, wave 3a) on launch and
     // whenever the calendar day has moved on in the viewer's zone.
-    private fun seedIfNeeded(client: WaffleClient): Boolean {
-        val key = Triple(viewerDID, LocalDate.now(zone), zone.id)
+    private fun seedIfNeeded(client: WaffleClient, current: Session): Boolean {
+        val currentZone = zone
+        val key = ReadKey(current, LocalDate.now(currentZone), currentZone.id)
         if (seededFor == key) return true
         return runCatching {
-            client.loadSample(viewerDID, preferences.handle, nowMs(), zone.id)
-        }.onSuccess { seededFor = key }
+            client.loadSample(current.did, preferences.handle, nowMs(), key.zoneId)
+        }.onSuccess {
+            seededFor = key
+            detailVersion = readVersion + 1
+        }
             .onFailure { Log.w(TAG, "could not seed the demo data", it) }
             .isSuccess
     }
