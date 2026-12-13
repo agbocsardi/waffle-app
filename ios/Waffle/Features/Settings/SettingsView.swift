@@ -35,27 +35,30 @@ struct SettingsView: View {
                                 if !store.me.handle.isEmpty {
                                     Text("@\(store.me.handle)")
                                         .font(.caption)
-                                        .foregroundStyle(Theme.sub)
+                                        .foregroundStyle(Theme.Today.sub)
                                 }
                             }
                         }
                         .padding(.vertical, 2)
                     }
                 }
+                .listRowBackground(Theme.Today.raised)
 
                 Section("Notifications") {
-                    Toggle("Waffle day reminder", isOn: $preferences.reminderOn)
+                    Toggle("Check-in reminder", isOn: $preferences.reminderOn)
                     DatePicker(
                         "Remind me at",
                         selection: $preferences.reminderTime,
                         displayedComponents: .hourAndMinute
                     )
-                    Toggle("New waffles", isOn: $preferences.newWafflesOn)
+                    Toggle("New videos", isOn: $preferences.newWafflesOn)
                 }
+                .listRowBackground(Theme.Today.raised)
 
                 Section("Watching") {
                     Toggle("Pause while I type", isOn: $preferences.pauseWhileTyping)
                 }
+                .listRowBackground(Theme.Today.raised)
 
                 #if DEBUG
                 // Spike only (spec/media.md): the encrypted demo from the Go
@@ -65,6 +68,7 @@ struct SettingsView: View {
                         showEncryptedPlayback = true
                     }
                 }
+                .listRowBackground(Theme.Today.raised)
                 #endif
 
                 Section("Account") {
@@ -77,7 +81,11 @@ struct SettingsView: View {
                     }
                     .disabled(model.isBusy)
                 }
+                .listRowBackground(Theme.Today.raised)
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.Today.paper)
+            .tint(Theme.Today.moss)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

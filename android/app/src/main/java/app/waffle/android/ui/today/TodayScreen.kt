@@ -60,7 +60,6 @@ import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.theme.TodayHoney
 import app.waffle.android.ui.theme.TodayOnHoney
 import app.waffle.android.ui.theme.Rec
-import app.waffle.android.ui.theme.SippyTheme
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.launch
@@ -75,19 +74,19 @@ fun TodayScreen(
     onPlay: (List<String>) -> Unit,
     onRecord: (Conversation) -> Unit,
     onOpenConversation: (Conversation) -> Unit,
-) = SippyTheme {
+) {
     val today = store.today
     if (store.loadState == LoadState.Failed) {
         // A failed open or seed will not end by waiting, so say so and offer the
         // one thing that can help, inline rather than on a dialog.
         LoadFailed(onRetry = { store.retry() })
-        return@SippyTheme
+        return
     }
     if (today == null) {
         // The core reads the cache off the main thread, so the first frame has
         // nothing yet; it is one local read, not a wait.
         LoadingIndicator()
-        return@SippyTheme
+        return
     }
     val scope = rememberCoroutineScope()
     LazyColumn(

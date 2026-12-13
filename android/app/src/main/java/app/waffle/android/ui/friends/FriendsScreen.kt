@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.waffle.android.data.LoadState
 import app.waffle.android.data.Conversation
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.data.friendSubtitle
@@ -61,6 +63,27 @@ fun FriendsScreen(
         LazyColumn(
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 28.dp),
         ) {
+            if (store.conversations.isEmpty()) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        when (store.loadState) {
+                            LoadState.Loading -> Text("Loading friends…")
+                            LoadState.Failed -> {
+                                Text("Couldn’t load your conversations.")
+                                TextButton(onClick = { store.retry() }) { Text("Try again") }
+                            }
+                            LoadState.Loaded -> {
+                                Text("No conversations yet", style = MaterialTheme.typography.titleMedium)
+                                Text("Your weekly check-ins with friends will appear here.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
             items(store.conversations, key = { it.id }) { conversation ->
                 // A row on screen is a conversation that may be opened next:
                 // the stills of its newest rounds load now, so it opens with

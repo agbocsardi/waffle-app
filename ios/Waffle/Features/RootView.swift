@@ -51,7 +51,7 @@ struct RootView: View {
                 Theme.paper.ignoresSafeArea()
             }
         }
-        .tint(Theme.honey)
+        .tint(Theme.Today.moss)
         .environment(store)
         .environment(preferences)
         .task {

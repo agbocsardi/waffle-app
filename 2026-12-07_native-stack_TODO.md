@@ -539,3 +539,4 @@ Kept the original browser data and protocol identifiers.
 - [x] Try Sippy on Today in SwiftUI and Compose. Show the mug only on quiet days. Keep the Waffle identifiers intact.
 - [ ] Check playback and interrupted recording on hardware before expanding the rename.
 - [x] Match the Welcome screen to Today on both platforms. Keep sign-in and account creation unchanged.
+- [x] Match Friends, tab selection and Settings to Today. Checked Friends and Settings with demo data.

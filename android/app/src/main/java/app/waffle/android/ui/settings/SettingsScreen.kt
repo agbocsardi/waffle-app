@@ -43,6 +43,7 @@ import app.waffle.android.BuildConfig
 import app.waffle.android.data.Person
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.formatTime
+import app.waffle.android.ui.theme.SippyTheme
 import app.waffle.android.ui.components.Avatar
 import java.net.URI
 
@@ -60,7 +61,7 @@ fun SettingsScreen(
     onOpenEncryptedPlaybackTest: () -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
-) {
+) = SippyTheme {
     var showTimePicker by remember { mutableStateOf(false) }
     val providerHost = remember(pdsUrl) {
         pdsUrl?.let { runCatching { URI(it).host }.getOrNull() }
@@ -117,9 +118,9 @@ fun SettingsScreen(
             SectionHeader("Notifications")
             SettingsGroup {
                 SwitchRow(
-                    title = "Waffle day reminder",
+                    title = "Check-in reminder",
                     subtitle = if (preferences.reminderEnabled) {
-                        "Reminds you when a waffle is due"
+                        "On your check-in day"
                     } else {
                         "Off"
                     },
@@ -149,7 +150,7 @@ fun SettingsScreen(
                     )
                 }
                 SwitchRow(
-                    title = "New waffles",
+                    title = "New videos",
                     subtitle = null,
                     checked = preferences.newWafflesEnabled,
                     onCheckedChange = { preferences.newWafflesEnabled = it },
@@ -160,7 +161,7 @@ fun SettingsScreen(
             SettingsGroup {
                 SwitchRow(
                     title = "Pause while I type",
-                    subtitle = "Only while you write a note on a waffle",
+                    subtitle = "While you write a note on a video",
                     checked = preferences.pauseWhileTyping,
                     onCheckedChange = { preferences.pauseWhileTyping = it },
                 )

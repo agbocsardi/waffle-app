@@ -12,6 +12,21 @@ struct FriendsView: View {
             List {
                 if let error = store.friendsError {
                     failure(error)
+                } else if store.conversations.isEmpty {
+                    if let error = store.todayError {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(error)
+                            Button("Try again") { Task { await store.retry() } }
+                        }
+                        .listRowBackground(Theme.Today.raised)
+                    } else if store.today != nil {
+                        ContentUnavailableView("No conversations yet", systemImage: "person.2",
+                            description: Text("Your weekly check-ins with friends will appear here."))
+                            .listRowBackground(Theme.Today.paper)
+                            .listRowSeparator(.hidden)
+                    } else {
+                        ProgressView("Loading friends…").listRowBackground(Theme.Today.paper)
+                    }
                 }
                 ForEach(store.conversations) { conversation in
                     NavigationLink {
@@ -19,14 +34,14 @@ struct FriendsView: View {
                     } label: {
                         row(for: conversation)
                     }
-                    .listRowBackground(Theme.paper)
+                    .listRowBackground(Theme.Today.paper)
                     // Read ahead of the tap, so the conversation opens full.
                     .task { await store.prefetchDetail(conversation.id) }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(Theme.paper)
+            .background(Theme.Today.paper)
             .navigationTitle("Friends")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -51,18 +66,19 @@ struct FriendsView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(message)
                 .font(.caption)
-                .foregroundStyle(Theme.sub)
+                .foregroundStyle(Theme.Today.sub)
             if store.conversations.isEmpty {
-                Button("Retry") {
+                Button("Try again") {
                     Task { await store.retryFriends() }
                 }
                 .font(.subheadline.weight(.semibold))
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.ink)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .foregroundStyle(Theme.Today.moss)
             }
         }
         .padding(.vertical, 2)
-        .listRowBackground(Theme.paper)
+        .listRowBackground(Theme.Today.paper)
     }
 
     private func row(for conversation: Conversation) -> some View {
@@ -70,10 +86,11 @@ struct FriendsView: View {
             ConversationAvatar(conversation: conversation)
             VStack(alignment: .leading, spacing: 2) {
                 Text(conversation.title)
+                    .foregroundStyle(Theme.Today.ink)
                     .font(.subheadline.weight(.semibold))
                 Text(store.archiveSubtitle(for: conversation))
                     .font(.caption)
-                    .foregroundStyle(Theme.sub)
+                    .foregroundStyle(Theme.Today.sub)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)

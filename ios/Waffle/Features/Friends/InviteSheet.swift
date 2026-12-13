@@ -11,7 +11,7 @@ struct InviteSheet: View {
             Form {
                 Section {
                     HStack(spacing: 2) {
-                        Text("@").foregroundStyle(Theme.sub)
+                        Text("@").foregroundStyle(Theme.Today.sub)
                         TextField("handle", text: $handle)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -26,9 +26,11 @@ struct InviteSheet: View {
                 } header: {
                     Text("Invite by handle")
                 } footer: {
-                    Text("Coming soon.")
+                    Text("Invites aren’t available yet.")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.Today.paper)
             .navigationTitle("Invite by handle")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

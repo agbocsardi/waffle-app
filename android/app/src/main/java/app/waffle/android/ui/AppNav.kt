@@ -44,6 +44,7 @@ import app.waffle.android.ui.components.FriendsIcon
 import app.waffle.android.ui.components.TodayIcon
 import app.waffle.android.ui.components.prefetchVideoFrames
 import app.waffle.android.ui.friends.ConversationScreen
+import app.waffle.android.ui.theme.SippyTheme
 import app.waffle.android.ui.friends.FriendsScreen
 import app.waffle.android.ui.friends.InviteSheet
 import app.waffle.android.ui.media.PlayerScreen
@@ -360,7 +361,7 @@ private fun MainShell(
     navController: NavHostController,
     selected: Tab,
     content: @Composable (PaddingValues) -> Unit,
-) {
+) = SippyTheme {
     Scaffold(
         bottomBar = {
             NavigationBar {

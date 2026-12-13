@@ -110,12 +110,12 @@ fun WaffleTheme(
 val TodayHoney = Color(0xFFEDB956)
 val TodayOnHoney = Color(0xFF243529)
 
-// Use the studio palette on onboarding and Today. Keep the player, camera and the rest of the
+// Use the studio palette on onboarding, the main tabs and settings. Keep the player, camera and the rest of the
 // navigation stack on their existing scheme.
 @Composable
 fun SippyTheme(content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val today = if (colors.surface == DarkColors.surface) {
+    val today = if (colors.surface == DarkColors.surface || colors.surface == Color(0xFF1D2924)) {
         colors.copy(
             surface = Color(0xFF1D2924),
             background = Color(0xFF1D2924),
@@ -126,6 +126,8 @@ fun SippyTheme(content: @Composable () -> Unit) {
             onSurface = Color(0xFFFAF6E9),
             onSurfaceVariant = Color(0xFFBDC7B5),
             surfaceContainer = Color(0xFF293831),
+            secondaryContainer = Color(0xFFB3CD98),
+            onSecondaryContainer = Color(0xFF1D2924),
             primary = Color(0xFFB3CD98),
             onPrimary = Color(0xFF1D2924),
         )
@@ -140,6 +142,8 @@ fun SippyTheme(content: @Composable () -> Unit) {
             onSurface = Color(0xFF243529),
             onSurfaceVariant = Color(0xFF646A58),
             surfaceContainer = Color(0xFFFFFAEB),
+            secondaryContainer = Color(0xFF48683D),
+            onSecondaryContainer = Color(0xFFFFFAEB),
             primary = Color(0xFF48683D),
             onPrimary = Color(0xFFFFFAEB),
         )
