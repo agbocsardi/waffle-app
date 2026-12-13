@@ -2,6 +2,7 @@ package app.waffle.android.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -104,4 +105,46 @@ fun WaffleTheme(
         typography = WaffleTypography,
         content = content,
     )
+}
+
+val TodayHoney = Color(0xFFEDB956)
+val TodayOnHoney = Color(0xFF243529)
+
+// Scope the studio pilot to Today. Keep the player, camera and the rest of the
+// navigation stack on their existing scheme.
+@Composable
+fun TodayTheme(content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val today = if (colors.surface == DarkColors.surface) {
+        colors.copy(
+            surface = Color(0xFF1D2924),
+            background = Color(0xFF1D2924),
+            surfaceVariant = Color(0xFF293831),
+            surfaceContainerHigh = Color(0xFF293831),
+            outline = Color(0xFFBDC7B5),
+            outlineVariant = Color(0xFF4E6256),
+            onSurface = Color(0xFFFAF6E9),
+            onSurfaceVariant = Color(0xFFBDC7B5),
+            surfaceContainer = Color(0xFF293831),
+            primary = Color(0xFFB3CD98),
+            onPrimary = Color(0xFF1D2924),
+        )
+    } else {
+        colors.copy(
+            surface = Color(0xFFFAF6E9),
+            background = Color(0xFFFAF6E9),
+            surfaceVariant = Color(0xFFFFFAEB),
+            surfaceContainerHigh = Color(0xFFFFFAEB),
+            outline = Color(0xFF646A58),
+            outlineVariant = Color(0xFFBFC1A9),
+            onSurface = Color(0xFF243529),
+            onSurfaceVariant = Color(0xFF646A58),
+            surfaceContainer = Color(0xFFFFFAEB),
+            primary = Color(0xFF48683D),
+            onPrimary = Color(0xFFFFFAEB),
+        )
+    }
+    MaterialTheme(colorScheme = today) {
+        Surface(content = content)
+    }
 }

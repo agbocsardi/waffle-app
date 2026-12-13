@@ -6,6 +6,18 @@ import UIKit
 /// Each token is a dynamic colour, so every screen follows the system
 /// appearance without asking which one it is.
 enum Theme {
+    /// Today pilot, from the studio’s day and dusk roles. Keep player chrome independent.
+    enum Today {
+        static let paper = dynamic(light: 0xFAF6E9, dark: 0x1D2924)
+        static let ink = dynamic(light: 0x243529, dark: 0xFAF6E9)
+        static let sub = dynamic(light: 0x646A58, dark: 0xBDC7B5)
+        static let moss = dynamic(light: 0x48683D, dark: 0xB3CD98)
+        static let onMoss = dynamic(light: 0xFFFAEB, dark: 0x1D2924)
+        static let rule = dynamic(light: 0xBFC1A9, dark: 0x4E6256)
+        static let honey = Color(hex: 0xEDB956)
+        static let onHoney = Color(hex: 0x243529)
+    }
+
     /// Screen background.
     static let paper = dynamic(light: 0xF7F5F2, dark: 0x151413)
     /// Text, and the fill of primary buttons.
@@ -44,29 +56,6 @@ extension UIColor {
             blue: CGFloat(hex & 0xFF) / 255,
             alpha: 1
         )
-    }
-}
-
-/// The waffle grid mark: nine honey tiles, alternating depth. A placeholder
-/// logo, like the sketch's mosaic (`design/README.md`).
-struct WaffleMark: View {
-    var tileSize: CGFloat = 18
-
-    var body: some View {
-        Grid(horizontalSpacing: 5, verticalSpacing: 5) {
-            ForEach(0..<3, id: \.self) { row in
-                GridRow {
-                    ForEach(0..<3, id: \.self) { column in
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(Theme.honey.opacity((row + column).isMultiple(of: 2) ? 0.85 : 0.45))
-                            .frame(width: tileSize, height: tileSize)
-                    }
-                }
-            }
-        }
-        .padding(10)
-        .background(Theme.honeySoft, in: .rect(cornerRadius: 18))
-        .accessibilityHidden(true)
     }
 }
 

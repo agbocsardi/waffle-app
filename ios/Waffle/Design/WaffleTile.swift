@@ -9,6 +9,7 @@ struct WaffleTile: View {
     /// Replaces the sender's name, e.g. "You".
     var label: String?
     var isNew = false
+    var ringColor = Theme.honey
     var showsDuration = true
     var cornerRadius: CGFloat = 18
 
@@ -53,7 +54,7 @@ struct WaffleTile: View {
         .overlay {
             if isNew {
                 RoundedRectangle(cornerRadius: cornerRadius + 3)
-                    .strokeBorder(Theme.honey, lineWidth: 2)
+                    .strokeBorder(ringColor, lineWidth: 2)
             }
         }
         .accessibilityElement(children: .ignore)

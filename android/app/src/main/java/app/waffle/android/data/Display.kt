@@ -121,9 +121,9 @@ fun friendSubtitle(conversation: Conversation): String {
 /// The quiet day's line: when the next waffles are due and who is in them.
 fun nextDueText(today: TodayData, myZone: ZoneId): String {
     val titles = today.nextDue.map { it.title }
-    if (titles.isEmpty()) return "No waffle days are set yet."
+    if (titles.isEmpty()) return "No check-ins are scheduled yet."
     val day = Instant.ofEpochMilli(today.nextDueMs).atZone(myZone).toLocalDate()
-    return "Next waffles on ${formatWeekday(day)}\nwith ${andList(titles)}."
+    return "Next check-in on ${formatWeekday(day)}\nwith ${andList(titles)}."
 }
 
 /// Everyone in the conversation, me last.

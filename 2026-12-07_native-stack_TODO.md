@@ -500,3 +500,8 @@ Passed scripts/test-ios (20 tests including concurrent thumbnails) and
 scripts/test-android (10 tests and debug APK). Release builds passed for
 iOS Simulator and Android R8. Verified baseline.prof and baseline.profm in
 the APK. Physical-device frame pacing, camera and playback timings remain open.
+
+### 2026-12-13
+
+- [x] Try Sippy on Today in SwiftUI and Compose. Show the mug only on quiet days. Keep the Waffle identifiers intact.
+- [ ] Check playback and interrupted recording on hardware before expanding the rename.

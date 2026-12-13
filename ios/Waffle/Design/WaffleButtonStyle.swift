@@ -10,7 +10,7 @@ import SwiftUI
 struct WaffleButtonStyle: ButtonStyle {
     enum Kind {
         /// Ink fill: the main action on paper.
-        case primary
+        case primary, today
         /// Record red, the one place it is used.
         case record
         /// Paper fill with a hairline: the second choice next to a primary.
@@ -87,13 +87,14 @@ private struct WaffleButtonBody: View {
         switch kind {
         case .card:
             AnyShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        case .primary, .record, .secondary:
+        case .primary, .today, .record, .secondary:
             AnyShape(Capsule(style: .continuous))
         }
     }
 
     private var fill: Color {
         switch kind {
+        case .today: Theme.Today.moss
         case .primary: Theme.ink
         case .record: Theme.rec
         case .secondary: Theme.paper
@@ -103,6 +104,7 @@ private struct WaffleButtonBody: View {
 
     private var foreground: Color {
         switch kind {
+        case .today: Theme.Today.onMoss
         case .primary: Theme.paper
         case .record: .white
         case .secondary, .card: Theme.ink
@@ -116,7 +118,7 @@ private struct WaffleButtonBody: View {
     private var shadow: Color {
         guard isEnabled else { return .clear }
         switch kind {
-        case .primary: return Theme.ink.opacity(0.18)
+        case .primary, .today: return fill.opacity(0.18)
         case .record: return Theme.rec.opacity(0.22)
         case .secondary, .card: return .black.opacity(0.06)
         }
@@ -124,7 +126,7 @@ private struct WaffleButtonBody: View {
 
     private var highlight: Double {
         switch kind {
-        case .primary, .record: return 0.4
+        case .primary, .today, .record: return 0.4
         case .secondary, .card: return 0.5
         }
     }
