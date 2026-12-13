@@ -12,7 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net/url"
+
 	"strings"
 	"time"
 
@@ -191,7 +191,7 @@ func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, sign
 	if stored.RedirectURI != c.redirectURI {
 		return nil, fmt.Errorf("mobile: stored login state names redirect %q, not %q: %w", stored.RedirectURI, c.redirectURI, oauth.ErrInvalidInput)
 	}
-	callback, err := parseCallback(callbackURL, c.redirectURI)
+	callback, err := oauth.ParseCallback(callbackURL, c.redirectURI)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +202,7 @@ func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, sign
 	ctx, cancel := context.WithTimeout(context.Background(), loginTimeout)
 	defer cancel()
 
-	tokens, err := c.oauth.Exchange(ctx, oauth.CallbackInput{Code: callback.Code, State: callback.State, Iss: callback.Iss}, oauth.StoredState{
+	tokens, err := c.oauth.Exchange(ctx, callback, oauth.StoredState{
 		ClientID:     stored.ClientID,
 		Issuer:       stored.Issuer,
 		ExpectedDID:  stored.ExpectedDID,
@@ -298,56 +298,6 @@ func decodeLoginState(raw []byte) (storedLoginState, error) {
 		return storedLoginState{}, fmt.Errorf("mobile: stored login state carries no PKCE verifier: %w", oauth.ErrInvalidInput)
 	}
 	return stored, nil
-}
-
-// callback is what the authorization server appended to the redirect URI.
-type callback struct {
-	Code  string
-	State string
-	Iss   string
-}
-
-// parseCallback reads code, state and iss from the callback URL. Both redirect
-// forms parse: an https URL, and the opaque "app.waffle.ios:/oauth/callback"
-// custom scheme.
-func parseCallback(raw, redirectURI string) (callback, error) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return callback{}, fmt.Errorf("mobile: parse callback URL: %v: %w", err, oauth.ErrInvalidInput)
-	}
-	// Only the registered redirect may complete a login. The state check is the
-	// real defence; this rejects a callback delivered to the wrong handler early.
-	if callbackTarget(parsed) != redirectURI {
-		return callback{}, fmt.Errorf("mobile: callback URL is not the registered redirect %q: %w", redirectURI, oauth.ErrInvalidInput)
-	}
-	query := parsed.Query()
-	for _, name := range []string{"code", "state", "iss", "error"} {
-		if len(query[name]) > 1 {
-			return callback{}, fmt.Errorf("mobile: callback URL repeats %q: %w", name, oauth.ErrInvalidInput)
-		}
-	}
-	if errorName := query.Get("error"); errorName != "" {
-		return callback{}, fmt.Errorf("mobile: authorization server returned %s: %w", errorName, oauth.ErrInvalidInput)
-	}
-	cb := callback{
-		Code:  query.Get("code"),
-		State: query.Get("state"),
-		Iss:   query.Get("iss"),
-	}
-	if strings.TrimSpace(cb.Code) == "" || strings.TrimSpace(cb.State) == "" {
-		return callback{}, fmt.Errorf("mobile: callback URL carries no code or state: %w", oauth.ErrInvalidInput)
-	}
-	return cb, nil
-}
-
-// callbackTarget is the callback URL without its query and fragment, in the
-// same form as the registered redirect: "scheme:/path" for a custom scheme,
-// "https://host/path" for an app link.
-func callbackTarget(u *url.URL) string {
-	target := *u
-	target.RawQuery, target.ForceQuery = "", false
-	target.Fragment, target.RawFragment = "", ""
-	return target.String()
 }
 
 // sessionOf flattens a token set into the bindable session record.

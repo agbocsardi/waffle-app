@@ -243,3 +243,17 @@ Used so implementation can start; each is easy to change.
 | New-waffle notifications | Background fetch + `Sync`; reminders are local |
 | DPoP proof for long uploads | `UploadRequest` mints one per attempt |
 | Profile time zone visibility | Deferred to wave 4 |
+
+## Browser experiment
+
+`core/cmd/wasm` exposes the same Go packages in one dedicated worker. One
+command runs at a time. JSON carries metadata and transferable byte arrays
+carry individual fragments. `begin/seal/finish` stage a clip, `timeline/open`
+read it. `demo` is read-only. `login/complete/logout` own a tab session.
+`space/upload/publish` use the signed-in author's private space.
+`read/download` get a space credential, check the remote record against the
+saved draft and open bounded blobs. A content key stays local to the browser.
+
+For offline storage, `download` with `offline: true` still authenticates the
+part but returns the original ciphertext. A player request returns plaintext.
+Neither path releases any bytes on a size, CID or authentication failure.

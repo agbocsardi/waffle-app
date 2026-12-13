@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d2924" />
+    <meta name="theme-color" content="#faf6e9" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <title>Sippy · Web preview</title>
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <a href="/" id="home"><img src="/wordmark.svg" width="104" height="44" alt="Sippy home" /></a>
+      <button id="account" class="outline">Sign in</button>
+    </header>
+    <main>
+      <section id="auth" hidden>
+        <form>
+          <label for="provider">Sign in with AT Protocol</label>
+          <p>Enter your handle or provider URL. You’ll return here after signing in.</p>
+          <div class="row">
+            <input
+              id="provider"
+              required
+              autocapitalize="off"
+              autocomplete="username"
+              placeholder="https://bsky.social"
+            /><button>Continue</button>
+          </div>
+        </form>
+        <p id="signed" hidden>
+          Signed in for this tab. Your local videos stay on this device when you sign out.
+        </p>
+        <button id="logout" hidden>Sign out</button>
+      </section>
+      <div id="library">
+        <section class="hero">
+          <div class="edition"><span id="today"></span> · Free web preview</div>
+          <div class="greeting">
+            <h1>How’s your<br /><em>week going?</em></h1>
+            <img class="mug" src="/mug.svg" width="110" height="126" alt="" />
+          </div>
+          <p>
+            Record a private check-in. Two minutes is just a suggestion. Sharing with friends isn’t
+            available yet.
+          </p>
+          <div class="row">
+            <button id="camera">
+              <svg viewBox="0 0 24 24">
+                <rect x="2" y="6" width="14" height="12" rx="3" />
+                <path d="M16 10l6-3v10l-6-3Z" /></svg
+              >Open camera
+            </button>
+            <button class="outline" id="choose">Choose video</button
+            ><input id="file" type="file" accept="video/mp4,video/webm,video/quicktime" hidden />
+          </div>
+        </section>
+        <section class="shelf">
+          <h2>Your videos</h2>
+          <p>
+            Encrypted on this device. Clearing site data removes your keys, including the ones for
+            private uploads.
+          </p>
+          <div id="items"></div>
+          <button id="demo" class="clip">
+            <span class="play">▶</span
+            ><span>Watch an example<small>Encrypted demo · 0:35</small></span
+            ><span>›</span>
+          </button>
+        </section>
+      </div>
+      <section id="studio" hidden>
+        <button id="back" class="outline">‹ Back to videos</button>
+        <h2 id="heading"></h2>
+        <video id="video" playsinline></video>
+        <div class="row controls">
+          <strong id="timer" hidden>0:00</strong>
+          <button id="record" hidden>Start recording</button>
+          <button id="save" hidden>Encrypt &amp; save</button>
+          <button id="again" class="outline" hidden>Retake</button>
+          <button id="cancel" class="outline" hidden>Cancel</button>
+        </div>
+      </section>
+      <p id="status" role="status" aria-live="polite"></p>
+      <footer>
+        Anyone with access to this browser profile can watch saved videos, even after you sign out.
+        <a href="/licenses/index.html" target="_blank" rel="noopener">Licenses and source</a>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -500,3 +500,36 @@ Passed scripts/test-ios (20 tests including concurrent thumbnails) and
 scripts/test-android (10 tests and debug APK). Release builds passed for
 iOS Simulator and Android R8. Verified baseline.prof and baseline.profm in
 the APK. Physical-device frame pacing, camera and playback timings remain open.
+
+### 2026-12-12 (free PWA experiment, shared media)
+
+- [x] Prepare encrypted drafts a fragment at a time in Go, independently of
+  filesystem or PDS. Share the blob verifier with mobile. Core tests pass.
+- [x] Compile public OAuth, signed private space reads, upload and encrypted
+  media to a Go/Wasm worker. Core tests pass. Live browser CORS still to test.
+- [x] Add an authenticated download mode for the browser's offline cache.
+  Both output modes reject incorrect keys before returning data.
+- [x] Add an installable static web preview with camera and file input,
+  HEVC/AAC transcoding, encrypted offline storage, private uploads,
+  streaming, eviction and signed re-download. Native-codec builds exclude
+  the software codec packages. See pwa/README.md for hosting and tradeoffs.
+- [x] Test desktop Chrome and WebKit, the shared fixture, a mock camera,
+  offline reload, software codecs, a 128-second clip, mock PDS retry and
+  corruption handling. Live Snowglobe preflight and PAR passed. All ten
+  browser tests passed with the optional live test enabled.
+- [ ] Verify authenticated web transfers on live Spaces, installed phones,
+  long-clip memory, codec redistribution, key recovery and friend delivery.
+- [x] Review the web distribution packages and expose licenses and matching
+  MPL sources from the footer. Confirmed the hosted default excludes the
+  optional codec workers. Patent coverage and software codec clearance remain open.
+- [x] Prefer direct HEVC/AAC camera recording in the PWA and verify the
+  remuxed segments before encryption. Tested synthetic Chrome capture and
+  Chromium/WebKit remuxing. Physical phone coverage remains unverified.
+- [ ] Check direct recording, saving, playback and seeking on Galaxy S and A
+  phones in Chrome and Samsung Internet, plus iPhone Safari.
+
+### 2026-12-12 · Studio web preview
+
+Combined the mobile performance and free web preview work. The PWA uses Sippy
+art, a quiet library state and explicit copy about local storage and sharing.
+Kept the original browser data and protocol identifiers.

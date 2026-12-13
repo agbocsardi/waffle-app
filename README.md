@@ -5,12 +5,13 @@ are AT Protocol (Bluesky) identities. Conversations and videos live in AT
 Protocol spaces on the users' own PDSes. Named groups are run by an atgrp group
 host. Waffle runs no backend of its own.
 
-One shared engine, two native apps:
+One shared engine, two native apps and a free web experiment:
 
 ```
 core/      Go: AT Protocol, OAuth + DPoP, spaces, atgrp groups, Waffle records
 ios/       Swift + SwiftUI app (XcodeGen spec)
 android/   Kotlin + Jetpack Compose app (Gradle)
+pwa/       Static installable web preview (Go/Wasm + browser media APIs)
 spec/      Cross-platform contracts: record schemas, OAuth, encryption
 fixtures/  Shared test inputs (videos, protocol, crypto)
 scripts/   test-core, test-ios, test-android, test-all
@@ -20,8 +21,10 @@ The core is bundled into each app via gomobile (`scripts/build-core-mobile`). It
 not a server. The native apps own UI, camera, transcoding, playback, secure key
 storage and background transfers.
 
-The Go web server and PWA prototype were removed on 2026-12-07. Its last
-version is tagged `web-prototype` in git.
+The [free PWA preview](pwa/README.md) records, encrypts and plays locally,
+and supports private uploads and offline downloads on compatible PDSes.
+The preview keeps keys in this browser. Friend delivery and key recovery
+are pending. The retired server-based prototype is tagged `web-prototype`.
 
 ## Prerequisites
 
@@ -64,6 +67,7 @@ emulator/simulator proxy and CA setup, and how to undo it.
 ```bash
 scripts/build-core-mobile  # gomobile bind: Android .aar + iOS .xcframework (or pass android|ios)
 scripts/test-core      # go vet + go test in core/
+scripts/test-pwa       # static build, Chrome and WebKit (see pwa/README.md)
 scripts/test-android   # unit tests + debug APK
 scripts/test-android-device   # instrumented tests on the connected device/emulator
 scripts/start-android-emulator  # boot the waffle-api36 AVD headless and wait for boot

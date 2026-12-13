@@ -507,3 +507,19 @@ These are unresolved or unverified; do not read them as agreed behaviour.
    rejects a DPoP request whose response omits `DPoP-Nonce` (item 4), and every
    rule that depends on a platform key store rather than a Go key (items 3, 5,
    6).
+
+## Browser experiment
+
+The free web client uses the existing public web configuration at the root
+of a dedicated HTTPS origin. Generate `/oauth/client-metadata.json` with
+`core/cmd/webmetadata` for that origin and internally rewrite
+`/oauth/callback` to the static shell. Local development uses numeric loopback
+and the loopback client ID. The browser has no UDP DNS API. A handle needs a
+CORS-readable well-known document, or the user can enter the provider HTTPS
+URL. Go uses fetch with credentials omitted and redirects rejected.
+
+The same tab holds an encrypted pending login across the redirect for up to
+ten minutes. The worker checks client, redirect, expiry, state and issuer.
+A per-login software DPoP key and rotating session live only in worker memory
+after exchange. Reloading requires sign-in again. Sign-out clears the worker
+session. Saved local recordings are device data, independent of login.

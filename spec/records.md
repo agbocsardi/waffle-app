@@ -86,3 +86,12 @@ record. Graphemes are counted as runes when checking `alt`, because the Go
 standard library has no grapheme segmentation; a value made of combining
 sequences can therefore be dropped more readily than the lexicon strictly
 requires.
+
+### Private browser preview
+
+The web experiment uses an owner-only member-list space for the signed-in
+author's recordings. It reuses the conversation space type and existing
+video collection. This is staging for one account, with no peer invitations
+or new conversation kind. The browser allocates one TID per staged recording
+and retains it for upload retries. Key placeholders are omitted. Only the
+origin's local library holds the envelope needed to read the upload.

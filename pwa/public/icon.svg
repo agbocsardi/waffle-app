@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><title>Sippy • tea leaves</title>
+<path fill="#f3c677" d="M0 0h128v128H0z"/>
+<path fill="#925837" opacity=".22" d="m27 96 29-19 48 9 23 25v17H56Z"/>
+<g transform="rotate(-6 64 64)">
+<path d="M92 52q24-6 22 13-1 15-23 17" stroke="#425744" stroke-width="9" fill="none"/>
+<path fill="#9d5638" d="M22 39h76l-5 60q0 11-33 11t-33-10Z"/>
+<path fill="#ffeecb" d="M23 39h74l-3 46-68 1Z"/>
+<path fill="#c57842" d="M26 80q31 6 69-1l-2 17q-1 10-32 10T27 96Z"/>
+<path fill="#df9452" d="m27 81 57 1-3 22q-52 7-53-10z"/>
+<path fill="#243b31" d="M20 33q1-9 12-9h49q16 0 17 10l2 10q-40 7-81 0Z"/>
+<path fill="#557355" d="M19 33q0-9 14-9h51q11 0 14 10l1 4-80 2z"/>
+<path fill="#2f503c" d="M59 27Q44 26 41 13q13-2 18 14Q60 9 77 9q-3 16-18 18Z"/>
+<path fill="#79904a" d="M59 27Q44 26 41 13ZM59 27Q60 9 77 9Z"/>
+<g fill="#283c32"><ellipse cx="43" cy="61" rx="3.7" ry="6"/><ellipse cx="72" cy="61" rx="3.7" ry="6"/></g>
+<path d="M54 68q4 5 8 0" fill="none" stroke="#283c32" stroke-width="2.6" stroke-linecap="round"/>
+<path d="M34 69h4m39 0h4" stroke="#e29a72" stroke-width="5" stroke-linecap="round"/>
+<path d="M24 43q-10 13-8 30" fill="none" stroke="#865136" stroke-width="2"/>
+<path d="m10 73 6-5 7 6v11H10Z" fill="#aa5735"/>
+</g></svg>

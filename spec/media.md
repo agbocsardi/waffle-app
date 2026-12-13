@@ -264,3 +264,33 @@ heavy load from other emulators (load average ~100).
   ear.
 
 - [x] 2 (Android, emulator) — plays and seeks anywhere in about a second.
+
+### Browser staging
+
+The browser uses the same wire format. Once muxing determines all durations,
+`waffle.NewSealer` fixes the count and creates a fresh key. Feed the init at
+index -1, then segments from 0 in order. Persist the returned ciphertext for
+retries. Only a complete set yields a record and a separate local key. As in
+the playback spike, key distribution is outside this format. No group key,
+plaintext key or demo key is published. `VideoRecord.OpenPart` checks the
+record, size, raw CID and GCM tag before returning player bytes.
+
+### Free web preview
+
+The browser first requests HEVC Main and AAC-LC from MediaRecorder.
+After review, camera captures within the dimension, average frame rate
+and average video bitrate limits can be remuxed without re-encoding.
+The worker checks the resulting codec strings, fragment sizes, durations
+and opening video keyframes before handing the fragments to the core.
+If copying fails or a check fails, the original capture follows the same
+WebCodecs conversion path as imported files. The optional software path
+trades resolution for encoding time (360p at 24 fps). The recorders request
+two-second keyframes and accept up to 50 ms of audio alignment around a
+six-second fragment boundary. The last duration uses the muxed track end.
+The two-minute indicator changes color while recording continues. The
+browser learns the final count during muxing and rejects over 1,000 parts.
+
+Playback uses MediaSource or ManagedMediaSource when the recorded codecs
+are supported. The fallback uses a local Blob and may transcode a temporary
+playback copy. Only the authenticated HEVC/AAC fragments are uploaded.
+See the [web preview notes](../pwa/README.md) for measurements and limits.
