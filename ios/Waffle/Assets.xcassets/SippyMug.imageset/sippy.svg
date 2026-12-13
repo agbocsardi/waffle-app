@@ -1,47 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 252" fill="none">
-<title>Sippy, a little insulated tea mug</title>
-<!-- Boots -->
-<path d="M75 199l-3 29m55-29 5 28" stroke="#394b41" stroke-width="13"/>
-<path fill="#293f36" d="M78 219q-26-8-30 12l1 7 34-1zm46 0q28-10 34 10l-1 6-34 2z"/>
-<path fill="#516b51" d="M78 219q-25-8-29 12l32-1zm46 0q27-10 33 10l-34 2z"/>
-<!-- Double wall handle and bronze fittings -->
-<path stroke="#884f34" stroke-width="20" d="M153 89q52-14 48 32-2 42-49 48"/>
-<path stroke="#d79448" stroke-width="12" d="M154 86q48-12 45 34-3 38-47 46"/>
-<path stroke="#f4c778" stroke-width="3" d="M177 79q25 1 25 32"/>
-<path fill="#905734" d="M31 59h141l-11 138q-2 15-24 18-31 6-76 0-19-3-20-19z"/>
-<path fill="#deb778" d="M31 61h141l-9 119-121 13z"/>
-<path fill="#fff0c8" d="m32 68 123-3-7 124-96 7-11-8z"/>
-<path fill="#fffae6" d="M42 79 60 81l6 88-14 1z"/>
-<path fill="#ca7846" d="M37 139q66 12 129-2l-5 56q-1 13-21 17-44 7-79 0-20-3-20-15Z"/>
-<path fill="#a45736" d="m149 141 17-4-5 57q-2 13-21 16l-24 3q26-7 27-19z"/>
-<path fill="#e69a54" d="M38 140q44 10 110 1l-5 48q-49 9-102 0z"/>
-<path fill="#edb86a" d="m47 142 14 2 4 48-13-1z"/>
-<path d="M42 192q53 10 117-2" stroke="#f5cf82" stroke-width="3"/>
-<!-- Maker's mark -->
-<circle cx="97" cy="169" r="13" fill="#9d5939"/>
-<circle cx="97" cy="168" r="11" fill="#f3c879"/>
-<path fill="#45604b" d="M97 175q-10-1-9-10 7 1 9 10-1-11 9-13-1 10-9 13Z"/>
-<!-- Listening face -->
-<g fill="#e6a079"><ellipse cx="57" cy="122" rx="9" ry="5"/><ellipse cx="135" cy="121" rx="9" ry="5"/></g>
-<g fill="#243b31"><ellipse cx="69" cy="108" rx="6" ry="10"/><ellipse cx="122" cy="107" rx="6" ry="10"/></g>
-<path d="M89 118q6 8 13-1" stroke="#34473b" stroke-linecap="round" stroke-width="3.5"/>
-<path d="M68 104h1m52-1h1" stroke="#fff9dc" stroke-linecap="round" stroke-width="3"/>
-<!-- Push lid, spout and a pair of tea leaves -->
-<path fill="#273f35" d="M36 55q-6-27 21-27l74-1q33 0 35 25l9 5-1 15q-59 13-145 1l-3-14z"/>
-<path fill="#527557" d="m37 51 3-13q5-10 23-10l63-1q26 0 32 19l-15 9z"/>
-<path fill="#829463" d="M45 37q8-11 39-9l50-1-9 7z"/>
-<path fill="#2d4d40" d="m49 29 1-10q0-5 8-5h22q6 1 6 6l1 8z"/>
-<path fill="#6b8964" d="m53 24 1-8 26-1 2 7z"/>
-<path fill="#3c6351" d="M24 50q75 6 151-2l1 17q-73 10-151 1z"/>
-<path fill="#89a06a" d="m24 50 42 2 84-3-3 5-56 4-67-2z"/>
-<path fill="#db9a47" d="m26 64 63 4 86-5v5q-81 9-149 1z"/>
-<path fill="#7b944f" d="M120 32Q97 31 94 9q20-1 26 23Q122 4 147 3q-5 24-27 29"/>
-<path fill="#49683f" d="m120 32 27-29q-5 24-27 29L94 9q3 21 26 23"/>
-<!-- Teabag -->
-<path d="M37 67q-20 21-17 61" stroke="#765638" stroke-width="2.8"/>
-<g transform="rotate(-12 20 130)">
-<path fill="#a25136" d="m6 135 9-11h11l9 10v27H6z"/>
-<path fill="#eab751" d="m5 133 10-10h10l8 10v25H5z"/>
-<circle cx="20" cy="129" r="2" fill="#7c5231"/>
-<path fill="#fff1cd" d="M19 150q-16-9-8-14 4-3 8 2 6-7 9 0 2 5-9 12"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 320" role="img" aria-labelledby="title">
+<title id="title">Sippy — pine green enamel flask with a saddle leather loop and mountain patch</title>
+<defs>
+ <linearGradient id="brass"><stop stop-color="#926231"/><stop offset=".13" stop-color="#e0b56d"/><stop offset=".26" stop-color="#ffe2a0"/><stop offset=".59" stop-color="#d89f50"/><stop offset=".82" stop-color="#b87b39"/><stop offset="1" stop-color="#815028"/></linearGradient>
+ <linearGradient id="forest"><stop stop-color="#193932"/><stop offset=".18" stop-color="#31584a"/><stop offset=".34" stop-color="#3e6350"/><stop offset=".68" stop-color="#254939"/><stop offset="1" stop-color="#102f29"/></linearGradient>
+ <linearGradient id="ivory"><stop stop-color="#c5b99d"/><stop offset=".18" stop-color="#fff5d8"/><stop offset=".44" stop-color="#f8ebca"/><stop offset=".8" stop-color="#dacaa8"/><stop offset="1" stop-color="#b4a987"/></linearGradient>
+ <clipPath id="patch"><circle cx="142" cy="189" r="37"/></clipPath>
+</defs>
+<ellipse cx="145" cy="290" rx="86" ry="7" fill="#40442a" opacity=".12"/>
+<g transform="rotate(-8 144 178)">
+ <path d="M198 113C260 67 266 169 213 203" fill="none" stroke="#572e21" stroke-width="15"/>
+ <path d="M198 108C259 65 270 167 215 198" fill="none" stroke="#9e5531" stroke-width="12"/>
+ <path d="M206 105C261 72 262 162 215 196" fill="none" stroke="#e8b772" stroke-width="1.5" stroke-dasharray="4 4"/>
+ <path d="M97 72h99v43H97z" fill="url(#brass)" stroke="#464937" stroke-width="2.5"/>
+ <path d="M98 82q48 9 97 0v9q-49 10-97 0" fill="#122e26"/>
+ <path d="M95 51Q96 39 107 37Q147 30 186 37Q198 39 198 51V78Q149 88 95 78Z" fill="url(#ivory)" stroke="#424636" stroke-width="2.8"/>
+ <path d="M96 52Q147 44 197 52" stroke="url(#brass)" stroke-width="4" fill="none"/>
+ <path d="M96 69Q147 78 197 69" stroke="#214637" stroke-width="5" fill="none"/>
+ <path d="M95 77Q147 86 198 77" stroke="url(#brass)" stroke-width="5" fill="none"/>
+ <path d="M102 47Q145 39 189 46" fill="none" stroke="#fff9e6" stroke-width="3" stroke-linecap="round"/>
+ <path d="M94 81Q146 90 199 81" fill="none" stroke="#173d30" stroke-width="4" stroke-linecap="round"/>
+ <path d="M96 99Q146 107 197 99Q216 105 216 129V269Q216 283 203 286Q143 297 90 286Q77 283 77 269V129Q77 106 96 99Z" fill="url(#forest)" stroke="#122e26" stroke-width="2.8"/>
+ <path d="M78 129Q145 140 215 129M78 253Q147 264 215 253" fill="none" stroke="#0b261e" opacity=".5" stroke-width="2"/>
+ <path d="M79 132Q147 143 214 132M79 256Q147 267 214 256" fill="none" stroke="#879d76" opacity=".62" stroke-width="1.5"/>
+ <path d="M99 110Q89 116 90 129M89 143v81" stroke="#abc5a0" stroke-width="5" opacity=".52" fill="none" stroke-linecap="round"/>
+ <path d="M76 267Q147 280 217 267V277Q216 287 203 289Q146 299 90 289Q77 287 76 277Z" fill="url(#brass)" stroke="#493f2d" stroke-width="2.5"/>
+ <path d="M80 272Q146 284 213 272" fill="none" stroke="#f8da8e" stroke-width="2"/>
+ <path d="M185 94h18l3 36q-9 13-18 1Z" fill="#8c4729" stroke="#63371e" stroke-width="2"/>
+ <circle cx="196" cy="122" r="5" fill="#dca659" stroke="#56371d" stroke-width="2"/><circle cx="195" cy="120" r="1.6" fill="#fff3ba"/>
+ <g transform="rotate(5 142 189)">
+  <circle cx="142" cy="189" r="42" fill="#112c25" opacity=".55"/>
+  <circle cx="142" cy="187" r="42" fill="#fbe8bc" stroke="#553820" stroke-width="1.5"/>
+  <g clip-path="url(#patch)">
+   <circle cx="142" cy="189" r="37" fill="#f8dda0"/>
+   <circle cx="154" cy="173" r="12" fill="#d66430"/>
+   <path d="M97 204l36-38 17 20 9-7 26 26v28H97" fill="#758354"/>
+   <path d="M120 180l13-14 12 14-10-4-4 5-2-5Z" fill="#fff6da"/>
+   <path d="M94 185q23-1 48 14 15-12 42-11v41H94" fill="#354f3e"/>
+   <path d="M105 201q36-8 71 3l-43 2 19 5-18 10 5-9-24-7 31-2Z" fill="#f8dfab"/>
+  </g>
+ </g>
+ <path d="M101 243l5 1m-13-3h2m101-99h3m-9 5h1" fill="none" stroke="#c4caa1" stroke-width="2.4" stroke-linecap="round"/>
 </g></svg>
