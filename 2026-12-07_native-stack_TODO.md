@@ -533,3 +533,8 @@ the APK. Physical-device frame pacing, camera and playback timings remain open.
 Combined the mobile performance and free web preview work. The PWA uses Sippy
 art, a quiet library state and explicit copy about local storage and sharing.
 Kept the original browser data and protocol identifiers.
+
+### 2026-12-13
+
+- [x] Try Sippy on Today in SwiftUI and Compose. Show the mug only on quiet days. Keep the Waffle identifiers intact.
+- [ ] Check playback and interrupted recording on hardware before expanding the rename.

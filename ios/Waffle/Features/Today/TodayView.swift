@@ -33,14 +33,15 @@ struct TodayView: View {
                     if let status {
                         Text(status)
                             .font(.caption)
-                            .foregroundStyle(Theme.sub)
+                            .foregroundStyle(Theme.Today.sub)
                             .padding(.horizontal, 20)
                             .padding(.top, 6)
                     }
                 }
                 .padding(.bottom, 24)
             }
-            .background(Theme.paper)
+            .foregroundStyle(Theme.Today.ink)
+            .background(Theme.Today.paper)
             .toolbar(.hidden, for: .navigationBar)
         }
         .sheet(isPresented: $showSettings) {
@@ -59,18 +60,25 @@ struct TodayView: View {
     // MARK: - Sections
 
     private var header: some View {
-        HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 12) {
+            Image("SippyWordmark")
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 84)
+                .foregroundStyle(Theme.Today.moss)
+                .accessibilityLabel("Sippy")
+            Spacer(minLength: 0)
+            VStack(alignment: .trailing, spacing: 2) {
                 Text(Date.now.formatted(Date.FormatStyle(timeZone: preferences.effectiveTimeZone).day().month(.wide)))
                     .font(.caption.weight(.semibold))
                     .textCase(.uppercase)
                     .tracking(0.7)
-                    .foregroundStyle(Theme.sub)
+                    .foregroundStyle(Theme.Today.sub)
                 Text(Date.now.formatted(Date.FormatStyle(timeZone: preferences.effectiveTimeZone).weekday(.wide)))
-                    .font(.system(size: 31, weight: .bold))
-                    .tracking(-0.5)
+                    .font(.headline)
             }
-            Spacer(minLength: 12)
+            .multilineTextAlignment(.trailing)
             Button {
                 showSettings = true
             } label: {
@@ -78,8 +86,10 @@ struct TodayView: View {
                     name: preferences.displayName,
                     colorHex: store.me.colorHex,
                     photoData: preferences.photoData,
-                    size: 34
+                    size: 36
                 )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Settings")
@@ -91,7 +101,7 @@ struct TodayView: View {
 
     private func newSection(_ today: TodayData) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            sectionLabel("New", detail: "\(today.newWaffles.count) to watch")
+            sectionLabel("New", isNew: true, detail: "\(today.newWaffles.count) to watch")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
                     ForEach(today.newWaffles) { waffle in
@@ -101,7 +111,8 @@ struct TodayView: View {
                             WaffleTile(
                                 waffle: waffle,
                                 subtitle: groupName(of: waffle),
-                                isNew: true
+                                isNew: true,
+                                ringColor: Theme.Today.honey
                             )
                             .frame(width: 100, height: 142)
                         }
@@ -126,7 +137,7 @@ struct TodayView: View {
                                 .font(.subheadline.weight(.semibold))
                             Text(store.subtitle(for: turn))
                                 .font(.caption)
-                                .foregroundStyle(Theme.sub)
+                                .foregroundStyle(Theme.Today.sub)
                                 // "Already sent · 11:19 pm there" wraps rather
                                 // than losing the end of the line.
                                 .lineLimit(2)
@@ -143,12 +154,12 @@ struct TodayView: View {
                             .padding(.horizontal, 13)
                             .padding(.vertical, 8)
                         }
-                        .buttonStyle(WaffleButtonStyle(kind: .primary))
+                        .buttonStyle(WaffleButtonStyle(kind: .today))
                     }
                     .padding(.vertical, 11)
 
                     if turn.id != today.yourTurn.last?.id {
-                        Divider().background(Theme.line)
+                        Divider().background(Theme.Today.rule)
                     }
                 }
             }
@@ -159,13 +170,19 @@ struct TodayView: View {
     private func quietDay(_ today: TodayData) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 20) {
-                WaffleMark()
+                Image("SippyMug")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 114)
+                    .rotationEffect(.degrees(-5))
+                    .accessibilityHidden(true)
                 VStack(spacing: 6) {
-                    Text("All caught up")
-                        .font(.title3.weight(.semibold))
+                    Text("That’s it for today.")
+                        .font(.system(.title, design: .serif))
+                        .multilineTextAlignment(.center)
                     Text(quietDayDetail(today.nextDue))
                         .font(.callout)
-                        .foregroundStyle(Theme.sub)
+                        .foregroundStyle(Theme.Today.sub)
                         .multilineTextAlignment(.center)
                 }
             }
@@ -208,17 +225,20 @@ struct TodayView: View {
     /// way to try again, instead of an empty day or yesterday's waffles.
     private func failedDay(_ message: String) -> some View {
         VStack(spacing: 14) {
-            WaffleMark()
+            Image(systemName: "arrow.clockwise.circle")
+                .font(.largeTitle)
+                .foregroundStyle(Theme.Today.moss)
+                .accessibilityHidden(true)
             Text(message)
                 .font(.callout)
-                .foregroundStyle(Theme.sub)
+                .foregroundStyle(Theme.Today.sub)
                 .multilineTextAlignment(.center)
             Button("Retry") {
                 Task { await store.retry() }
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
-            .tint(Theme.ink)
+            .tint(Theme.Today.moss)
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 58)
@@ -245,12 +265,21 @@ struct TodayView: View {
         }
     }
 
-    private func sectionLabel(_ title: String, detail: String? = nil) -> some View {
+    private func sectionLabel(_ title: String, isNew: Bool = false, detail: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title).font(.headline)
+            if isNew {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.Today.onHoney)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 3)
+                    .background(Theme.Today.honey, in: .capsule)
+            } else {
+                Text(title).font(.headline)
+            }
             Spacer(minLength: 8)
             if let detail {
-                Text(detail).font(.caption).foregroundStyle(Theme.sub)
+                Text(detail).font(.caption).foregroundStyle(Theme.Today.sub)
             }
         }
         .padding(.horizontal, 20)
@@ -260,11 +289,11 @@ struct TodayView: View {
 
     private func quietDayDetail(_ next: NextDue?) -> String {
         guard let next else {
-            return "Nothing due this week."
+            return "No check-ins are scheduled yet."
         }
-        let day = next.date.formatted(.dateTime.weekday(.wide))
+        let day = next.date.formatted(Date.FormatStyle(timeZone: preferences.effectiveTimeZone).weekday(.wide))
         let names = next.conversations.map(\.title)
-        return "Next waffles on \(day)\nwith \(list(names))."
+        return "Next check-in on \(day)\nwith \(list(names))."
     }
 
     private func list(_ names: [String]) -> String {

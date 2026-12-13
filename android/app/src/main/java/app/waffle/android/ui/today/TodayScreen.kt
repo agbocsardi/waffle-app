@@ -1,5 +1,6 @@
 package app.waffle.android.ui.today
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +30,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.waffle.android.R
 import app.waffle.android.data.Conversation
 import app.waffle.android.data.LoadState
 import app.waffle.android.data.TodayData
@@ -51,8 +57,10 @@ import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.LoadingIndicator
 import app.waffle.android.ui.components.VideoThumbnail
 import app.waffle.android.ui.components.WafflePrimaryButton
-import app.waffle.android.ui.theme.Honey
+import app.waffle.android.ui.theme.TodayHoney
+import app.waffle.android.ui.theme.TodayOnHoney
 import app.waffle.android.ui.theme.Rec
+import app.waffle.android.ui.theme.TodayTheme
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.launch
@@ -67,19 +75,19 @@ fun TodayScreen(
     onPlay: (List<String>) -> Unit,
     onRecord: (Conversation) -> Unit,
     onOpenConversation: (Conversation) -> Unit,
-) {
+) = TodayTheme {
     val today = store.today
     if (store.loadState == LoadState.Failed) {
         // A failed open or seed will not end by waiting, so say so and offer the
         // one thing that can help, inline rather than on a dialog.
         LoadFailed(onRetry = { store.retry() })
-        return
+        return@TodayTheme
     }
     if (today == null) {
         // The core reads the cache off the main thread, so the first frame has
         // nothing yet; it is one local read, not a wait.
         LoadingIndicator()
-        return
+        return@TodayTheme
     }
     val scope = rememberCoroutineScope()
     LazyColumn(
@@ -95,7 +103,7 @@ fun TodayScreen(
             }
         } else {
             if (today.new.isNotEmpty()) {
-                item { SectionLabel("New", "${today.new.size} to watch") }
+                item { SectionLabel("New", "${today.new.size} to watch", isNew = true) }
                 item {
                     NewCarousel(
                         store = store,
@@ -143,7 +151,7 @@ private fun LoadFailed(onRetry: () -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Text(
-            "Couldn't load your waffles",
+            "Couldn’t load your videos",
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
         )
@@ -171,20 +179,27 @@ private fun Header(store: WaffleStore, onOpenSettings: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.Bottom,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f)) {
+        Image(
+            painterResource(R.drawable.sippy_wordmark),
+            contentDescription = "Sippy",
+            modifier = Modifier.size(84.dp, 36.dp),
+            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
+        )
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
             Text(
                 formatDate(today),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(formatWeekday(today), style = MaterialTheme.typography.headlineMedium)
+            Text(formatWeekday(today), style = MaterialTheme.typography.titleMedium)
         }
         Avatar(
             name = store.me.name,
             photoPath = store.me.photoPath,
-            size = 36.dp,
+            size = 48.dp,
             modifier = Modifier
                 .clip(CircleShape)
                 .clickable(onClick = onOpenSettings),
@@ -193,14 +208,25 @@ private fun Header(store: WaffleStore, onOpenSettings: () -> Unit) {
 }
 
 @Composable
-private fun SectionLabel(title: String, detail: String?) {
+private fun SectionLabel(title: String, detail: String?, isNew: Boolean = false) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
+        if (isNew) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                color = TodayOnHoney,
+                modifier = Modifier
+                    .background(TodayHoney, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            )
+        } else {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+        }
         if (detail != null) {
             Text(
                 detail,
@@ -267,7 +293,7 @@ private fun NewTile(waffle: Waffle, groupName: String?, onClick: () -> Unit) {
                 .align(Alignment.TopStart)
                 .padding(12.dp)
                 .size(10.dp)
-                .background(Honey, CircleShape),
+                .background(TodayHoney, CircleShape),
         )
         Text(
             formatDuration(waffle.durationMs),
@@ -372,10 +398,15 @@ private fun QuietDay(today: TodayData, myZone: ZoneId) {
             .padding(top = 46.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        WaffleGlyph()
+        Image(
+            painterResource(R.drawable.sippy_mug),
+            contentDescription = null,
+            modifier = Modifier.size(114.dp, 131.dp).rotate(-5f),
+        )
         Text(
-            "All caught up",
-            style = MaterialTheme.typography.titleLarge,
+            "That’s it for today.",
+            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
+            textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 20.dp),
         )
         Text(
@@ -385,30 +416,6 @@ private fun QuietDay(today: TodayData, myZone: ZoneId) {
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 6.dp),
         )
-    }
-}
-
-@Composable
-private fun WaffleGlyph() {
-    val shape = RoundedCornerShape(5.dp)
-    Column(
-        modifier = Modifier
-            .background(MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(18.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        repeat(3) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                repeat(3) { column ->
-                    Box(
-                        Modifier
-                            .size(18.dp)
-                            .clip(shape)
-                            .background(if ((row * 3 + column) % 2 == 1) Honey.copy(alpha = 0.45f) else Honey),
-                    )
-                }
-            }
-        }
     }
 }
 

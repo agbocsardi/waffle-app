@@ -87,7 +87,7 @@ app's files directory and added to the store until the app is killed.
   conversation whose peer's time zone differs from mine, append "· 5:41 pm
   there" (peer's current local time).
 - Once I send, the conversation leaves Your turn.
-- **Quiet day**: no New and no Your turn. Show "All caught up", the next due
+- **Quiet day**: no New and no Your turn. Show the thermos and “That’s it for today.” Include the next due
   weekday and which conversations are due then, and a "Last week" row of recent
   waffles to rewatch.
 - A waffle is **seen** once it has played to the end or the viewer moved past it.
@@ -111,7 +111,9 @@ Signed out:
 
 Signed in: two tabs, **Today** and **Friends**.
 
-5. **Today**: date eyebrow + weekday title, my avatar top right (opens
+The Today pilot uses paper, moss actions and a labeled honey New badge in both appearances. Player controls and onboarding keep their existing colors. Waffle remains the installed name during the pilot.
+
+5. **Today**: Sippy wordmark, date and weekday, my avatar top right (opens
    Settings). "New" horizontal row of portrait thumbnails with a honey ring
    (iOS) or dot (Android), sender name, group name, duration. "Your turn" list
    rows with a **Record** button. Quiet day state as above. Tapping a New
