@@ -97,8 +97,7 @@ app's files directory and added to the store until the app is killed.
 
 Signed out:
 
-1. **Welcome**: 3x3 mosaic logo (honey tiles and three clip thumbnails),
-   "Waffle", tagline, **Sign in**, **Create an account**, "How accounts work".
+1. **Welcome**: thermos and Sippy wordmark, tagline, **Sign in**, **Create an account**, "How accounts work".
 2. **Sign in**: one handle field (`@` prefix), helper text, **Continue** runs the
    existing sign-in. Busy and errors inline, no alerts.
 3. **Create an account**: Eurosky ("Hosted in Europe") then Bluesky ("The
@@ -111,7 +110,7 @@ Signed out:
 
 Signed in: two tabs, **Today** and **Friends**.
 
-The Today pilot uses paper, moss actions and a labeled honey New badge in both appearances. Player controls and onboarding keep their existing colors. Waffle remains the installed name during the pilot.
+The Today pilot uses paper, moss actions and a labeled honey New badge in both appearances. Welcome uses the same palette. Player controls keep their existing colors. Waffle remains the installed name during the pilot.
 
 5. **Today**: Sippy wordmark, date and weekday, my avatar top right (opens
    Settings). "New" horizontal row of portrait thumbnails with a honey ring

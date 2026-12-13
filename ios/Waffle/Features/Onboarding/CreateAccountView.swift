@@ -49,15 +49,15 @@ struct CreateAccountView: View {
 
     var body: some View {
         ZStack {
-            Theme.paper.ignoresSafeArea()
+            Theme.Today.paper.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Create an account")
                         .font(.system(size: 26, weight: .bold))
                         .tracking(-0.5)
-                    Text("Pick where your account lives. It works in Waffle, Bluesky and other apps, and you can move it later.")
+                    Text("Pick where your account lives. It works in Sippy, Bluesky and other apps, and you can move it later.")
                         .font(.callout)
-                        .foregroundStyle(Theme.sub)
+                        .foregroundStyle(Theme.Today.sub)
                         .padding(.top, 8)
 
                     VStack(spacing: 10) {
@@ -74,19 +74,19 @@ struct CreateAccountView: View {
 
                     HStack(spacing: 4) {
                         Text("Already have one somewhere else?")
-                            .foregroundStyle(Theme.sub)
+                            .foregroundStyle(Theme.Today.sub)
                         NavigationLink("Sign in") {
                             SignInView(model: model)
                         }
                         .fontWeight(.semibold)
-                        .tint(Theme.ink)
+                        .tint(Theme.Today.moss)
                     }
                     .font(.footnote)
                     .padding(.top, 14)
 
                     Button("How accounts work") { showExplainer = true }
                         .font(.footnote.weight(.semibold))
-                        .tint(Theme.ink)
+                        .tint(Theme.Today.moss)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 40)
                 }
@@ -114,13 +114,13 @@ private struct ProviderRow: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(provider.name).font(.subheadline.weight(.semibold))
-                Text(provider.note).font(.caption).foregroundStyle(Theme.sub)
+                Text(provider.note).font(.caption).foregroundStyle(Theme.Today.sub)
             }
 
             Spacer(minLength: 8)
 
             Image(systemName: "arrow.up.forward.app")
-                .foregroundStyle(Theme.sub)
+                .foregroundStyle(Theme.Today.sub)
         }
         .padding(14)
         .contentShape(.rect)

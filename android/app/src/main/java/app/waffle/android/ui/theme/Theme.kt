@@ -110,10 +110,10 @@ fun WaffleTheme(
 val TodayHoney = Color(0xFFEDB956)
 val TodayOnHoney = Color(0xFF243529)
 
-// Scope the studio pilot to Today. Keep the player, camera and the rest of the
+// Use the studio palette on onboarding and Today. Keep the player, camera and the rest of the
 // navigation stack on their existing scheme.
 @Composable
-fun TodayTheme(content: @Composable () -> Unit) {
+fun SippyTheme(content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val today = if (colors.surface == DarkColors.surface) {
         colors.copy(
@@ -144,7 +144,7 @@ fun TodayTheme(content: @Composable () -> Unit) {
             onPrimary = Color(0xFFFFFAEB),
         )
     }
-    MaterialTheme(colorScheme = today) {
+    MaterialTheme(colorScheme = today.copy(primaryContainer = TodayHoney, onPrimaryContainer = TodayOnHoney)) {
         Surface(content = content)
     }
 }

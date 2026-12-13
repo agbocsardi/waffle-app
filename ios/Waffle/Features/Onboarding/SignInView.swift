@@ -8,7 +8,7 @@ struct SignInView: View {
 
     var body: some View {
         ZStack {
-            Theme.paper.ignoresSafeArea()
+            Theme.Today.paper.ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Sign in")
@@ -16,11 +16,11 @@ struct SignInView: View {
                         .tracking(-0.5)
                     Text("Use your Bluesky handle, or any other AT Protocol account.")
                         .font(.callout)
-                        .foregroundStyle(Theme.sub)
+                        .foregroundStyle(Theme.Today.sub)
                         .padding(.top, 8)
 
                     HStack(spacing: 2) {
-                        Text("@").foregroundStyle(Theme.sub)
+                        Text("@").foregroundStyle(Theme.Today.sub)
                         TextField("robin.bsky.social", text: $model.input)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -31,15 +31,15 @@ struct SignInView: View {
                     }
                     .padding(.horizontal, 14)
                     .frame(height: 50)
-                    .background(Theme.card, in: .rect(cornerRadius: 14))
+                    .background(Theme.Today.raised, in: .rect(cornerRadius: 14))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.ink, lineWidth: 1.5)
+                        RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.Today.moss, lineWidth: 1.5)
                     }
                     .padding(.top, 22)
 
-                    Text("Your provider's page opens next. Waffle never sees your password.")
+                    Text("Your provider's page opens next. Sippy never sees your password.")
                         .font(.footnote)
-                        .foregroundStyle(Theme.sub)
+                        .foregroundStyle(Theme.Today.sub)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 8)
 
@@ -50,7 +50,7 @@ struct SignInView: View {
                             }
                             Text(model.status ?? "Working…")
                                 .font(.footnote)
-                                .foregroundStyle(Theme.sub)
+                                .foregroundStyle(Theme.Today.sub)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.top, 14)
@@ -62,13 +62,13 @@ struct SignInView: View {
                             .frame(maxWidth: .infinity)
                             .frame(height: 50)
                     }
-                    .buttonStyle(WaffleButtonStyle(kind: .primary))
+                    .buttonStyle(WaffleButtonStyle(kind: .today))
                     .disabled(model.isBusy || handle.isEmpty)
                     .padding(.top, 24)
 
                     Button("How accounts work") { showExplainer = true }
                         .font(.footnote.weight(.semibold))
-                        .tint(Theme.ink)
+                        .tint(Theme.Today.moss)
                         .frame(maxWidth: .infinity)
                         .padding(.top, 14)
                 }

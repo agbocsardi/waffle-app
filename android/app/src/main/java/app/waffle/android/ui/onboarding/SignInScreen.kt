@@ -1,5 +1,6 @@
 package app.waffle.android.ui.onboarding
 
+import app.waffle.android.ui.theme.SippyTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -46,7 +47,7 @@ fun SignInScreen(
     onSignIn: (String) -> Unit,
     onBack: () -> Unit,
     onHowAccountsWork: () -> Unit,
-) {
+) = SippyTheme {
     var input by rememberSaveable { mutableStateOf("") }
     val handle = input.trim()
 
@@ -91,7 +92,7 @@ fun SignInScreen(
                     .padding(top = 10.dp),
             )
             Text(
-                "Your provider's page opens next. Waffle never sees your password.",
+                "Your provider's page opens next. Sippy never sees your password.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -109,6 +110,7 @@ fun SignInScreen(
         Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
             WafflePrimaryButton(
                 onClick = { onSignIn(handle) },
+                useAccent = true,
                 enabled = !busy && handle.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
             ) {

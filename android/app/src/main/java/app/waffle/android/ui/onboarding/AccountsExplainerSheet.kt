@@ -1,5 +1,6 @@
 package app.waffle.android.ui.onboarding
 
+import app.waffle.android.ui.theme.SippyTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,7 +35,7 @@ private val points = listOf(
         "Your videos stay yours",
         "Stored in your account. Only the conversation can watch them.",
     ),
-    Point("No Waffle servers", "Waffle is just the app. Nobody in the middle."),
+    Point("No separate Sippy account", "Sign in with your provider. Sippy doesn’t run an account server."),
 )
 
 // The same four points reachable from every first-run screen, because the
@@ -42,9 +43,10 @@ private val points = listOf(
 // (design/sketches/welcome.html).
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AccountsExplainerSheet(onDismiss: () -> Unit) {
+fun AccountsExplainerSheet(onDismiss: () -> Unit) = SippyTheme {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
         // These sheets are short enough to open at full height: no half state to
         // drag out of before the button is reachable.
         sheetState = rememberBottomSheetState(
@@ -89,7 +91,7 @@ fun AccountsExplainerSheet(onDismiss: () -> Unit) {
                     }
                 }
             }
-            WafflePrimaryButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+            WafflePrimaryButton(onClick = onDismiss, useAccent = true, modifier = Modifier.fillMaxWidth()) {
                 Text("Got it")
             }
         }

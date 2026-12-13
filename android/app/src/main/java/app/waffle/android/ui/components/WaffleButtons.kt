@@ -76,12 +76,14 @@ private data class WaffleButtonStyle(
 )
 
 @Composable
-private fun WafflePrimaryStyle(onDark: Boolean = false): WaffleButtonStyle {
+private fun WafflePrimaryStyle(onDark: Boolean, useAccent: Boolean): WaffleButtonStyle {
     val colors = MaterialTheme.colorScheme
     return if (onDark) {
         // Over video the scheme's ink would vanish; white on black is the mark
         // the sketches use there.
         WaffleButtonStyle(container = Color.White, content = Color(0xFF1D1C1A), shade = Color.Black)
+    } else if (useAccent) {
+        WaffleButtonStyle(container = colors.primary, content = colors.onPrimary)
     } else {
         WaffleButtonStyle(container = colors.onSurface, content = colors.surface, shade = colors.onSurface)
     }
@@ -119,8 +121,9 @@ fun WafflePrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onDark: Boolean = false,
+    useAccent: Boolean = false,
     content: @Composable RowScope.() -> Unit,
-) = WaffleButton(onClick, WafflePrimaryStyle(onDark), modifier, enabled, content)
+) = WaffleButton(onClick, WafflePrimaryStyle(onDark, useAccent), modifier, enabled, content)
 
 @Composable
 fun WaffleRecordButton(

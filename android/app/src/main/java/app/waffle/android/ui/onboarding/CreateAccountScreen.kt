@@ -1,5 +1,6 @@
 package app.waffle.android.ui.onboarding
 
+import app.waffle.android.ui.theme.SippyTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,7 +62,7 @@ fun CreateAccountScreen(
     onSignIn: () -> Unit,
     onBack: () -> Unit,
     onHowAccountsWork: () -> Unit,
-) {
+) = SippyTheme {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -81,7 +82,7 @@ fun CreateAccountScreen(
         ) {
             Text("Create an account", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "Pick where your account lives. It works in Waffle, Bluesky and other apps, " +
+                "Pick where your account lives. It works in Sippy, Bluesky and other apps, " +
                     "and you can move it later.",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -105,7 +106,7 @@ private fun ProviderCard(provider: Provider, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

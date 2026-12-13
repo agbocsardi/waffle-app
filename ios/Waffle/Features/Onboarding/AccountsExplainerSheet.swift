@@ -9,7 +9,7 @@ struct AccountsExplainerSheet: View {
         ("One account, many apps", "Same kind of account as Bluesky. Got one? You're set."),
         ("You choose where it lives", "Eurosky, Bluesky or another provider keeps it. Move any time."),
         ("Your videos stay yours", "Stored in your account. Only the conversation can watch them."),
-        ("No Waffle servers", "Waffle is just the app. Nobody in the middle."),
+        ("No separate Sippy account", "Sign in with your provider. Sippy doesn’t run an account server."),
     ]
 
     var body: some View {
@@ -22,22 +22,22 @@ struct AccountsExplainerSheet: View {
                     HStack(alignment: .top, spacing: 12) {
                         Text("\(index + 1)")
                             .font(.footnote.weight(.bold))
-                            .foregroundStyle(Color(hex: 0x9A6414))
+                            .foregroundStyle(Theme.Today.onHoney)
                             .frame(width: 26, height: 26)
-                            .background(Theme.honeySoft, in: .circle)
+                            .background(Theme.Today.honey, in: .circle)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(point.title).font(.subheadline.weight(.semibold))
                             Text(point.detail)
                                 .font(.footnote)
-                                .foregroundStyle(Theme.sub)
+                                .foregroundStyle(Theme.Today.sub)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .padding(.vertical, 12)
 
                     if index < Self.points.count - 1 {
-                        Divider().background(Theme.line)
+                        Divider().background(Theme.Today.rule)
                     }
                 }
             }
@@ -53,10 +53,10 @@ struct AccountsExplainerSheet: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 50)
             }
-            .buttonStyle(WaffleButtonStyle(kind: .primary))
+            .buttonStyle(WaffleButtonStyle(kind: .today))
         }
         .padding(20)
-        .background(Theme.paper)
+        .background(Theme.Today.paper)
         .presentationDetents([.medium, .large])
     }
 }

@@ -9,6 +9,7 @@ enum Theme {
     /// Today pilot, from the studio’s day and dusk roles. Keep player chrome independent.
     enum Today {
         static let paper = dynamic(light: 0xFAF6E9, dark: 0x1D2924)
+        static let raised = dynamic(light: 0xFFFAEB, dark: 0x293831)
         static let ink = dynamic(light: 0x243529, dark: 0xFAF6E9)
         static let sub = dynamic(light: 0x646A58, dark: 0xBDC7B5)
         static let moss = dynamic(light: 0x48683D, dark: 0xB3CD98)
@@ -30,8 +31,6 @@ enum Theme {
     static let card = dynamic(light: 0xFFFFFF, dark: 0x201F1D)
     /// "New" ring, tint, toggles. Fixed in both appearances.
     static let honey = Color(hex: 0xE39B2D)
-    /// The paler honey of the logo's waffle grid.
-    static let honeySoft = Color(hex: 0xF0CF97)
     /// Record only.
     static let rec = Color(hex: 0xE5483B)
 
