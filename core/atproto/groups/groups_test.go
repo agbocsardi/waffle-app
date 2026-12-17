@@ -680,17 +680,33 @@ func TestGroupAuthNonceRetryOnce(t *testing.T) {
 		return http.StatusOK, nil, fmt.Sprintf(`{"accessJwt":%q}`, testGroupJWT)
 	})
 	client, xrpc := newClient(t, host.url)
-	expected := "at:space/" + testGroupDID + "/" + testSpaceType + "/self"
-	xrpc.respond = respondScript(map[string]string{
-		nsidCreateSpaceCall: fmt.Sprintf(`{"space":%q}`, expected),
-	})
+	var requestedSpace string
+	xrpc.respond = func(call xrpcCall) (string, error) {
+		if call.NSID == testServiceAuthNSID {
+			return fmt.Sprintf(`{"token":%q}`, testServiceJWT), nil
+		}
+		if call.NSID == nsidCreateSpaceCall {
+			body := bodyMap(t, call.Body)
+			skey, _ := body["skey"].(string)
+			requestedSpace = "at:space/" + testGroupDID + "/" + testSpaceType + "/" + skey
+			return fmt.Sprintf(`{"space":%q}`, requestedSpace), nil
+		}
+		return "", fmt.Errorf("unexpected nsid %q", call.NSID)
+	}
 
 	uri, err := client.CreateSpace(context.Background(), userAccount(), testGroupDID, testSpaceType)
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
-	if uri != expected {
-		t.Errorf("space = %q, want %q", uri, expected)
+	if uri != requestedSpace {
+		t.Errorf("space = %q, want %q", uri, requestedSpace)
+	}
+	if !strings.HasPrefix(uri, "at:space/"+testGroupDID+"/"+testSpaceType+"/") {
+		t.Errorf("space = %q, unexpected prefix", uri)
+	}
+	skey := strings.TrimPrefix(uri, "at:space/"+testGroupDID+"/"+testSpaceType+"/")
+	if !isValidTID(skey) {
+		t.Errorf("skey = %q, want valid 13-char TID", skey)
 	}
 
 	requests := host.withPath(testGroupAuthPath)
@@ -742,26 +758,31 @@ func TestGroupAuthSecondChallengeFails(t *testing.T) {
 }
 
 func TestCreateSpaceSendsPolicyValidatesURIAndRevokes(t *testing.T) {
-	expected := "at:space/" + testGroupDID + "/" + testSpaceType + "/self"
+	prefix := "at:space/" + testGroupDID + "/" + testSpaceType + "/"
 
 	t.Run("success", func(t *testing.T) {
 		host := newGroupHost(t, nil)
 		client, xrpc := newClient(t, host.url)
-		xrpc.respond = respondScript(map[string]string{
-			nsidCreateSpaceCall: fmt.Sprintf(`{"space":%q}`, expected),
-		})
+		var echoed string
+		xrpc.respond = func(call xrpcCall) (string, error) {
+			if call.NSID == testServiceAuthNSID {
+				return fmt.Sprintf(`{"token":%q}`, testServiceJWT), nil
+			}
+			if call.NSID == nsidCreateSpaceCall {
+				body := bodyMap(t, call.Body)
+				skey, _ := body["skey"].(string)
+				echoed = prefix + skey
+				return fmt.Sprintf(`{"space":%q}`, echoed), nil
+			}
+			return "", fmt.Errorf("unexpected nsid %q", call.NSID)
+		}
 
 		uri, err := client.CreateSpace(context.Background(), userAccount(), testGroupDID, testSpaceType)
 		if err != nil {
 			t.Fatalf("CreateSpace: %v", err)
 		}
-		if uri != expected {
-			t.Errorf("space = %q, want %q", uri, expected)
-		}
-
-		auth := host.only(t, testGroupAuthPath)
-		if got := decodeBody(t, auth.Body)["space"]; got != expected {
-			t.Errorf("group auth space = %v, want %q", got, expected)
+		if uri != echoed {
+			t.Errorf("space = %q, want %q", uri, echoed)
 		}
 
 		create := xrpc.one(t, nsidCreateSpaceCall)
@@ -769,8 +790,13 @@ func TestCreateSpaceSendsPolicyValidatesURIAndRevokes(t *testing.T) {
 			t.Errorf("create space method = %s, want POST", create.Method)
 		}
 		body := bodyMap(t, create.Body)
-		if body["spaceType"] != testSpaceType || body["skey"] != "self" {
-			t.Errorf("create space body = %v", body)
+		skey, _ := body["skey"].(string)
+		if body["spaceType"] != testSpaceType || !isValidTID(skey) {
+			t.Errorf("create space body = %v, want valid TID skey", body)
+		}
+		auth := host.only(t, testGroupAuthPath)
+		if got := decodeBody(t, auth.Body)["space"]; got != prefix+skey {
+			t.Errorf("group auth space = %v, want %q", got, prefix+skey)
 		}
 		if len(body) != 3 {
 			t.Errorf("create space body keys = %v", body)
@@ -809,6 +835,33 @@ func TestCreateSpaceSendsPolicyValidatesURIAndRevokes(t *testing.T) {
 			t.Fatal("expected a mismatched space URI to be rejected")
 		}
 		assertRevoked(t, host, testGroupJWT)
+	})
+
+	t.Run("distinct tids across spaces", func(t *testing.T) {
+		host := newGroupHost(t, nil)
+		client, xrpc := newClient(t, host.url)
+		xrpc.respond = func(call xrpcCall) (string, error) {
+			if call.NSID == testServiceAuthNSID {
+				return fmt.Sprintf(`{"token":%q}`, testServiceJWT), nil
+			}
+			if call.NSID == nsidCreateSpaceCall {
+				body := bodyMap(t, call.Body)
+				skey, _ := body["skey"].(string)
+				return fmt.Sprintf(`{"space":%q}`, prefix+skey), nil
+			}
+			return "", fmt.Errorf("unexpected nsid %q", call.NSID)
+		}
+		first, err := client.CreateSpace(context.Background(), userAccount(), testGroupDID, testSpaceType)
+		if err != nil {
+			t.Fatalf("first CreateSpace: %v", err)
+		}
+		second, err := client.CreateSpace(context.Background(), userAccount(), testGroupDID, testSpaceType)
+		if err != nil {
+			t.Fatalf("second CreateSpace: %v", err)
+		}
+		if first == second {
+			t.Fatalf("two CreateSpace calls produced identical URIs %q", first)
+		}
 	})
 
 	t.Run("xrpc error", func(t *testing.T) {

@@ -10,6 +10,8 @@ package groups
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,8 +74,11 @@ type Client struct {
 	Spaces XRPCCaller
 	Host   string
 
-	mu   sync.Mutex
-	desc Description
+	mu        sync.Mutex
+	desc      Description
+	lastTIDUs int64
+	clockID   uint16
+	clockInit bool
 }
 
 // Description holds the group host's DID and group handle domains.
@@ -183,16 +188,24 @@ func (c *Client) CreateGroup(ctx context.Context, user spaces.Account, handle, d
 	return Group{DID: out.DID, MembersSpace: out.Members, MetaSpace: out.Meta}, nil
 }
 
-// CreateSpace creates a group-owned space of spaceType and returns its URI.
-// The returned URI is verified against the URI the group auth was bound to.
+// CreateSpace creates a group-owned space of spaceType with a fresh TID space
+// key and returns its URI. The returned URI is verified against the URI the
+// group auth was bound to.
 func (c *Client) CreateSpace(ctx context.Context, user spaces.Account, groupDID, spaceType string) (string, error) {
+	if _, err := c.endpoint(); err != nil {
+		return "", err
+	}
 	if err := validateDID("group DID", groupDID); err != nil {
 		return "", err
 	}
 	if err := validateSegment("space type", spaceType); err != nil {
 		return "", err
 	}
-	expected := spaceURI(groupDID, spaceType, spaceKeySelf)
+	skey, err := c.nextTID()
+	if err != nil {
+		return "", err
+	}
+	expected := spaceURI(groupDID, spaceType, skey)
 	acct, revoke, err := c.groupAuth(ctx, user, groupDID, expected)
 	if err != nil {
 		return "", err
@@ -212,7 +225,7 @@ func (c *Client) CreateSpace(ctx context.Context, user spaces.Account, groupDID,
 			Grants     []any  `json:"grants"`
 			PublicRead bool   `json:"publicRead"`
 		} `json:"policy"`
-	}{SpaceType: spaceType, SKey: spaceKeySelf}
+	}{SpaceType: spaceType, SKey: skey}
 	body.Policy.Type = policyType
 	body.Policy.Grants = []any{grant}
 	body.Policy.PublicRead = false
@@ -572,6 +585,56 @@ func hostOrigin(raw string) (string, error) {
 // spaceURI builds at:space/<owner>/<type>/<key>.
 func spaceURI(ownerDID, spaceType, key string) string {
 	return spaceURIPrefix + ownerDID + "/" + spaceType + "/" + key
+}
+
+const (
+	tidAlphabet = "234567abcdefghijklmnopqrstuvwxyz"
+	tidLength   = 13
+)
+
+// nextTID returns a strictly monotonic 13-character AT Protocol TID (53-bit
+// microsecond timestamp + 10-bit random clock ID, base32-sortable).
+func (c *Client) nextTID() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.clockInit {
+		var buf [2]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return "", fmt.Errorf("groups: generate TID clock id: %w", err)
+		}
+		c.clockID = binary.BigEndian.Uint16(buf[:]) & 0x3ff
+		c.clockInit = true
+	}
+	us := time.Now().UTC().UnixMicro()
+	if us <= c.lastTIDUs {
+		us = c.lastTIDUs + 1
+	}
+	c.lastTIDUs = us
+
+	val := (uint64(us) << 10) | uint64(c.clockID)
+	val &^= 1 << 63 // top bit must be 0 per AT Protocol TID spec
+	var out [tidLength]byte
+	for i := tidLength - 1; i >= 0; i-- {
+		out[i] = tidAlphabet[val&0x1f]
+		val >>= 5
+	}
+	return string(out[:]), nil
+}
+
+// isValidTID reports whether s conforms to the AT Protocol TID syntax.
+func isValidTID(s string) bool {
+	if len(s) != tidLength {
+		return false
+	}
+	if !strings.ContainsRune("234567abcdefghij", rune(s[0])) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !strings.ContainsRune(tidAlphabet, rune(s[i])) {
+			return false
+		}
+	}
+	return true
 }
 
 // validateDID rejects anything that must not be interpolated into a DID slot.
