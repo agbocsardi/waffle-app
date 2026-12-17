@@ -293,3 +293,43 @@ func TestConfidentialLoopbackRejected(t *testing.T) {
 		t.Fatalf("JWKS does not depend on the endpoint mode: %v", err)
 	}
 }
+
+func TestScopeForPermissionSet(t *testing.T) {
+	got, err := ScopeForPermissionSet("app.waffle.temp.authBasic")
+	if err != nil {
+		t.Fatalf("ScopeForPermissionSet: %v", err)
+	}
+	if got != ScopePermissionSetTemp {
+		t.Fatalf("got %q, want %q", got, ScopePermissionSetTemp)
+	}
+	for _, bad := range []string{"", "authBasic", "app.waffle", "app.waffle.temp.authBasic extra", "app..waffle.authBasic", "https://waffle.app/authBasic"} {
+		if _, err := ScopeForPermissionSet(bad); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("ScopeForPermissionSet(%q) error = %v, want ErrInvalidInput", bad, err)
+		}
+	}
+
+	doc := decodeMetadata(t, ClientConfig{
+		NativeClientID:    "https://ios.waffle.app/oauth/client-metadata.json",
+		NativeRedirectURI: "app.waffle.ios:/oauth/callback",
+		Scope:             ScopePermissionSetTemp,
+	})
+	if doc["scope"] != ScopePermissionSetTemp {
+		t.Fatalf("metadata scope = %v, want %q", doc["scope"], ScopePermissionSetTemp)
+	}
+	if _, err := (ClientConfig{
+		PublicURL: "https://waffle.example.com",
+		Scope:     "include:app.waffle.temp.authBasic",
+	}).MetadataDocument(); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("scope missing atproto error = %v, want ErrInvalidInput", err)
+	}
+	granted, err := grantedScope("blob:application/octet-stream include:app.waffle.temp.authBasic atproto", ScopePermissionSetTemp)
+	if err != nil {
+		t.Fatalf("grantedScope reordered permission set: %v", err)
+	}
+	if granted == "" {
+		t.Fatal("empty granted scope")
+	}
+	if _, err := grantedScope("atproto include:app.waffle.temp.authBasic", ScopePermissionSetTemp); err == nil {
+		t.Fatal("grantedScope accepted response missing blob scope")
+	}
+}

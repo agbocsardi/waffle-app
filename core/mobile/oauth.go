@@ -102,7 +102,14 @@ type OAuthClient struct {
 // every account is resolved through the identity resolver, exactly as the
 // retired server wired them.
 func NewOAuthClient(clientID, redirectURI string) (*OAuthClient, error) {
-	config := oauth.ClientConfig{NativeClientID: clientID, NativeRedirectURI: redirectURI}
+	return NewOAuthClientWithScope(clientID, redirectURI, "")
+}
+
+// NewOAuthClientWithScope returns a native public OAuth client with an explicit
+// OAuth scope string (for example, oauth.ScopeForPermissionSet once _lexicon
+// DNS records are published). An empty scope uses oauth.ScopeDefault.
+func NewOAuthClientWithScope(clientID, redirectURI, scope string) (*OAuthClient, error) {
+	config := oauth.ClientConfig{NativeClientID: clientID, NativeRedirectURI: redirectURI, Scope: scope}
 	if _, err := config.MetadataDocument(); err != nil {
 		return nil, err
 	}

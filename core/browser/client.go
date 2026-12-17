@@ -53,13 +53,19 @@ func (f *fetch) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func New(origin string) (*Client, error) {
+	return NewWithScope(origin, "")
+}
+
+// NewWithScope configures a browser OAuth client with an explicit scope string
+// (empty selects oauth.ScopeDefault).
+func NewWithScope(origin, scope string) (*Client, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" || u.User != nil || origin != u.Scheme+"://"+u.Host {
 		return nil, oauth.ErrInvalidInput
 	}
-	config := oauth.ClientConfig{PublicURL: origin}
+	config := oauth.ClientConfig{PublicURL: origin, Scope: scope}
 	if u.Scheme == "http" && u.Hostname() == "127.0.0.1" {
-		config = oauth.ClientConfig{LoopbackAddr: u.Host}
+		config = oauth.ClientConfig{LoopbackAddr: u.Host, Scope: scope}
 	} else if u.Scheme != "https" || u.Port() != "" {
 		return nil, oauth.ErrInvalidInput
 	}

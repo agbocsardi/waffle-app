@@ -8,7 +8,14 @@ import (
 )
 
 func main() {
-	c, err := browser.New(os.Args[1])
+	if len(os.Args) < 2 {
+		log.Fatal("usage: webmetadata <origin> [scope]")
+	}
+	scope := ""
+	if len(os.Args) >= 3 {
+		scope = os.Args[2]
+	}
+	c, err := browser.NewWithScope(os.Args[1], scope)
 	if err != nil {
 		log.Fatal(err)
 	}

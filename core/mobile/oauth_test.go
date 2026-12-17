@@ -667,6 +667,17 @@ func TestNewOAuthClient(t *testing.T) {
 			}
 		})
 	}
+
+	scoped, err := NewOAuthClientWithScope(testNativeClient, testRedirectURI, oauth.ScopePermissionSetTemp)
+	if err != nil {
+		t.Fatalf("NewOAuthClientWithScope: %v", err)
+	}
+	if scoped.oauth.Config.Scope != oauth.ScopePermissionSetTemp {
+		t.Fatalf("scoped client scope = %q, want %q", scoped.oauth.Config.Scope, oauth.ScopePermissionSetTemp)
+	}
+	if _, err := NewOAuthClientWithScope(testNativeClient, testRedirectURI, "transition:generic"); err == nil {
+		t.Fatal("NewOAuthClientWithScope accepted scope without atproto")
+	}
 }
 
 func TestStartLoginRejectsBadSigner(t *testing.T) {

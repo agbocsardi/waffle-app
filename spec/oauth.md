@@ -107,7 +107,7 @@ Field requirements [OAuth §Client ID Metadata Document]:
 | `redirect_uris` | one, see §3 | at least one required |
 | `grant_types` | `authorization_code`, `refresh_token` | refresh is declared only if used, and Waffle uses it |
 | `response_types` | `["code"]` | only the authorization-code grant exists |
-| `scope` | `atproto transition:generic` | `atproto` is required; `transition:generic` covers record writes and blob uploads [OAuth §Authorization Scopes, §Transitional Scopes] |
+| `scope` | `atproto transition:generic` (dev) or `atproto include:<ns>.authBasic blob:application/octet-stream` (prod) | `atproto` is required; `transition:generic` is used only until `_lexicon` DNS records are published on the production domain, then replaced via `oauth.ScopeForPermissionSet` [OAuth §Authorization Scopes] |
 | `client_name`, `client_uri` | optional, `client_uri` must share the `client_id` hostname | may be hidden by servers for untrusted clients [OAuth §Security Considerations] |
 | `jwks`, `jwks_uri`, `token_endpoint_auth_signing_alg` | absent | confidential-client only; `none` is never valid as a signing alg |
 
@@ -204,6 +204,7 @@ every signature stays within the types gomobile binds (strings, numbers,
 
 ```go
 func NewOAuthClient(clientID, redirectURI string) (*OAuthClient, error)
+func NewOAuthClientWithScope(clientID, redirectURI, scope string) (*OAuthClient, error)
 func SetDNSServers(servers string) error
 func (c *OAuthClient) StartLogin(input string, signer DPoPSigner) (*LoginStart, error)
 func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, signer DPoPSigner) (*Session, error)

@@ -153,3 +153,26 @@ func TestLogoutRevokesAndClearsSession(t *testing.T) {
 		t.Fatalf("Authorize after Logout = %v, want ErrReauthRequired", err)
 	}
 }
+
+func TestNewWithScopeMetadata(t *testing.T) {
+	c, err := NewWithScope("https://free.example", oauth.ScopePermissionSetTemp)
+	if err != nil {
+		t.Fatalf("NewWithScope: %v", err)
+	}
+	doc, err := c.Metadata()
+	if err != nil {
+		t.Fatalf("Metadata: %v", err)
+	}
+	var parsed struct {
+		Scope string `json:"scope"`
+	}
+	if err := json.Unmarshal(doc, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Scope != oauth.ScopePermissionSetTemp {
+		t.Fatalf("metadata scope = %q, want %q", parsed.Scope, oauth.ScopePermissionSetTemp)
+	}
+	if _, err := NewWithScope("https://free.example", "include:app.waffle.temp.authBasic"); !errors.Is(err, oauth.ErrInvalidInput) {
+		t.Fatalf("NewWithScope without atproto = %v, want ErrInvalidInput", err)
+	}
+}

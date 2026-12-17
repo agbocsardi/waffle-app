@@ -22,9 +22,15 @@ import (
 )
 
 const (
-	// ScopeDefault is the scope Waffle asks for: AT Protocol access with the
+	// ScopeDefault is the scope Waffle asks for while lexicon DNS records are
+	// not yet published on a production domain: AT Protocol access with the
 	// broad "transition:generic" permission set.
 	ScopeDefault = "atproto transition:generic"
+
+	// ScopePermissionSetTemp is the scoped OAuth permission string targeting
+	// Sippy's draft permission-set lexicon (app.waffle.temp.authBasic) plus
+	// opaque encrypted blob uploads.
+	ScopePermissionSetTemp = "atproto include:app.waffle.temp.authBasic blob:application/octet-stream"
 
 	// clientMetadataPath is where the client metadata document is served.
 	clientMetadataPath = "/oauth/client-metadata.json"
@@ -106,8 +112,62 @@ func (c ClientConfig) scope() string {
 	return ScopeDefault
 }
 
+// ScopeForPermissionSet builds a least-privilege ATProto OAuth scope string
+// referencing a published permission-set lexicon NSID plus opaque encrypted
+// blob uploads.
+func ScopeForPermissionSet(nsid string) (string, error) {
+	if !validNSID(nsid) {
+		return "", fmt.Errorf("oauth: malformed permission-set NSID %q: %w", nsid, ErrInvalidInput)
+	}
+	return "atproto include:" + nsid + " blob:application/octet-stream", nil
+}
+
+func validNSID(raw string) bool {
+	if raw == "" || strings.TrimSpace(raw) != raw || len(raw) > 317 {
+		return false
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	for i, part := range parts {
+		if part == "" || len(part) > 63 {
+			return false
+		}
+		last := i == len(parts)-1
+		for j := 0; j < len(part); j++ {
+			ch := part[j]
+			isLower := ch >= 'a' && ch <= 'z'
+			isUpper := ch >= 'A' && ch <= 'Z'
+			isDigit := ch >= '0' && ch <= '9'
+			if last {
+				if j == 0 && !(isLower || isUpper) {
+					return false
+				}
+				if !(isLower || isUpper || isDigit) {
+					return false
+				}
+			} else {
+				if (j == 0 || j == len(part)-1) && ch == '-' {
+					return false
+				}
+				if i == 0 && j == 0 && isDigit {
+					return false
+				}
+				if !(isLower || isDigit || ch == '-') {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // endpoints returns the client_id and redirect_uri for this configuration.
 func (c ClientConfig) endpoints() (clientID, redirectURI string, err error) {
+	if !scopeSet(c.scope())["atproto"] {
+		return "", "", fmt.Errorf("oauth: scope %q must include atproto: %w", c.scope(), ErrInvalidInput)
+	}
 	if c.isNative() {
 		return c.nativeEndpoints()
 	}
