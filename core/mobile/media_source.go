@@ -226,21 +226,40 @@ func (m *MediaSource) TranscriptSnippetAt(positionMs int64) (string, error) {
 // chat apps, e.g. `0:29 re:"and then the cat jumped in the soup"` (or `0:29`
 // when no transcript covers positionMs).
 func (m *MediaSource) FormatReplySnippet(positionMs int64) (string, error) {
-	raw, err := m.MetadataJSON()
+	meta, err := m.decodedMetadata()
 	if err != nil {
 		return "", err
 	}
+	return meta.FormatReplySnippet(positionMs), nil
+}
+
+// FormatNoteReply formats a viewer's timestamped note (for the After sheet's
+// copy/share button), automatically quoting the encrypted transcript segment
+// covering positionMs when present.
+func (m *MediaSource) FormatNoteReply(positionMs int64, sender, note string) (string, error) {
+	meta, err := m.decodedMetadata()
+	if err != nil {
+		return "", err
+	}
+	return meta.FormatNoteReply(positionMs, sender, note), nil
+}
+
+func (m *MediaSource) decodedMetadata() (media.Metadata, error) {
+	raw, err := m.MetadataJSON()
+	if err != nil {
+		return media.Metadata{}, err
+	}
 	if len(raw) == 0 {
-		return media.FormatTimestamp(positionMs), nil
+		return media.Metadata{}, nil
 	}
 	meta, err := media.UnmarshalMetadata(raw)
 	if err != nil {
 		if errors.Is(err, media.ErrMetadataVersion) {
-			return media.FormatTimestamp(positionMs), nil
+			return media.Metadata{}, nil
 		}
-		return "", err
+		return media.Metadata{}, err
 	}
-	return meta.FormatReplySnippet(positionMs), nil
+	return meta, nil
 }
 
 // open reads the blob a reference names and decrypts it as its place in the

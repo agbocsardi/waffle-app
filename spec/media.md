@@ -136,7 +136,10 @@ Before sealing (as blob kind `4`, index `0`), it is UTF-8 JSON (≤ 1 MB sealed)
   so tapping Reply right after a sentence still quotes it. Formatted by
   `core/media.FormatReplySnippet` as `0:29 re:"<snippet>"` (`1:02:09` for
   clips of at least one hour, or bare `0:29` when no transcript covers that
-  timestamp).
+  timestamp). When copying a viewer's After-sheet note,
+  `core/media.FormatNoteReply` puts the quote on line 1 and the note on line 2
+  (or `0:29 <note>` when no transcript covers that timestamp, with an optional
+  sender prefix when notes span multiple senders).
 - Future private fields (e.g. `caption`, `chapters`) can be added inside this
   encrypted JSON without modifying the AT Protocol lexicon.
 

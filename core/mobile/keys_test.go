@@ -181,6 +181,14 @@ func TestKeyringBackupRotationAndEndToEndPlaybackWithTranscript(t *testing.T) {
 	if err != nil || reply != `0:29 re:"and then the cat jumped in the soup"` {
 		t.Fatalf("FormatReplySnippet = %q, err=%v", reply, err)
 	}
+	noteReply, err := src.FormatNoteReply(29500, "", "HAHAHHAA that's so funny")
+	if err != nil || noteReply != "0:29 re:\"and then the cat jumped in the soup\"\nHAHAHHAA that's so funny" {
+		t.Fatalf("FormatNoteReply = %q, err=%v", noteReply, err)
+	}
+	groupReply, err := src.FormatNoteReply(10000, "Alice", "wait really?")
+	if err != nil || groupReply != "Alice 0:10 wait really?" {
+		t.Fatalf("FormatNoteReply(group, no transcript) = %q, err=%v", groupReply, err)
+	}
 }
 
 func TestResolveSettingsJSON(t *testing.T) {

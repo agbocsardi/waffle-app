@@ -131,6 +131,37 @@ func (m Metadata) FormatReplySnippet(positionMs int64) string {
 	return fmt.Sprintf("%s re:%q", stamp, snippet)
 }
 
+// FormatNoteReply formats a viewer's timestamped note for copying or sharing
+// into an external chat app (the After sheet). When a transcript segment covers
+// positionMs, it quotes it on the first line and places note on the next line:
+//
+//	0:29 re:"and then the cat jumped in the soup"
+//	HAHAHHAA that's so funny
+//
+// Without a transcript snippet it keeps the compact single-line form
+// (`0:29 HAHAHHAA that's so funny`). An optional sender label is prefixed when
+// notes from multiple senders are copied together.
+func (m Metadata) FormatNoteReply(positionMs int64, sender, note string) string {
+	stamp := FormatTimestamp(positionMs)
+	prefix := stamp
+	if who := cleanSnippet(sender); who != "" {
+		prefix = who + " " + stamp
+	}
+	snippet := m.SnippetAt(positionMs)
+	body := strings.TrimSpace(note)
+	if snippet != "" {
+		header := fmt.Sprintf("%s re:%q", prefix, snippet)
+		if body == "" {
+			return header
+		}
+		return header + "\n" + body
+	}
+	if body == "" {
+		return prefix
+	}
+	return prefix + " " + body
+}
+
 func cleanSnippet(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
