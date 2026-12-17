@@ -11,9 +11,9 @@
 // The 12-byte nonce is never stored; it is derived from the blob's place, so
 // every blob of a video has a distinct nonce without any extra bytes:
 //
-//	nonce[0]    blob kind (1 init, 2 segment, 3 poster)
+//	nonce[0]    blob kind (1 init, 2 segment, 3 poster, 4 metadata)
 //	nonce[1:4]  zero
-//	nonce[4:12] index as uint64 big-endian (0 for init and poster)
+//	nonce[4:12] index as uint64 big-endian (0 for init, poster and metadata)
 //
 // The associated data binds the blob to its record:
 //
@@ -49,6 +49,8 @@ const (
 	KindSegment Kind = 2
 	// KindPoster is the still frame.
 	KindPoster Kind = 3
+	// KindMetadata is the optional private JSON metadata blob (transcripts, etc.).
+	KindMetadata Kind = 4
 
 	// KeySize is the content key length: AES-256.
 	KeySize = 32
@@ -62,11 +64,11 @@ const (
 var (
 	// ErrKeySize means the content key is not KeySize bytes.
 	ErrKeySize = errors.New("media: content key must be 32 bytes")
-	// ErrKind means the blob kind is not one of KindInit, KindSegment or
-	// KindPoster.
+	// ErrKind means the blob kind is not one of KindInit, KindSegment,
+	// KindPoster or KindMetadata.
 	ErrKind = errors.New("media: unknown blob kind")
-	// ErrIndex means the index does not address the blob: init and poster use
-	// index 0, a segment index must be below count.
+	// ErrIndex means the index does not address the blob: init, poster and
+	// metadata use index 0, a segment index must be below count.
 	ErrIndex = errors.New("media: blob index out of range")
 	// ErrCount means count is zero.
 	ErrCount = errors.New("media: segment count must be positive")
@@ -121,7 +123,7 @@ func setup(key []byte, kind Kind, index, count uint32) (cipher.AEAD, []byte, []b
 	if len(key) != KeySize {
 		return nil, nil, nil, ErrKeySize
 	}
-	if kind != KindInit && kind != KindSegment && kind != KindPoster {
+	if kind != KindInit && kind != KindSegment && kind != KindPoster && kind != KindMetadata {
 		return nil, nil, nil, ErrKind
 	}
 	if count == 0 {

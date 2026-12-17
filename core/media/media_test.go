@@ -44,6 +44,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 		{"segment", KindSegment, 1, 3, bytes.Repeat([]byte("moof+mdat"), 100)},
 		{"last segment", KindSegment, 2, 3, []byte("short last segment")},
 		{"poster", KindPoster, 0, 3, []byte{0xff, 0xd8, 0xff}},
+		{"metadata", KindMetadata, 0, 3, []byte(`{"v":1,"transcript":[{"startMs":0,"endMs":4200,"text":"hi"}]}`)},
 		{"empty plaintext", KindSegment, 0, 1, nil},
 	}
 	for _, c := range cases {
@@ -70,7 +71,7 @@ func TestSealOpenRoundTrip(t *testing.T) {
 // elsewhere must produce exactly these bytes.
 func TestSealedBytesMatchLayout(t *testing.T) {
 	key := testKey(t, 7)
-	for _, kind := range []Kind{KindInit, KindSegment, KindPoster} {
+	for _, kind := range []Kind{KindInit, KindSegment, KindPoster, KindMetadata} {
 		// Init and poster live at index 0; a segment at its own position.
 		var index uint32
 		if kind == KindSegment {
@@ -178,6 +179,7 @@ func TestSealUsesADistinctNoncePerKindAndIndex(t *testing.T) {
 	}
 	add("init", KindInit, 0)
 	add("poster", KindPoster, 0)
+	add("metadata", KindMetadata, 0)
 	for index := uint32(0); index < 4; index++ {
 		add("segment "+string(rune('0'+index)), KindSegment, index)
 	}
@@ -216,7 +218,7 @@ func TestSealValidatesKeyKindIndexAndCount(t *testing.T) {
 		})
 	}
 
-	for _, kind := range []Kind{0, 4, 255} {
+	for _, kind := range []Kind{0, 5, 255} {
 		if _, err := Seal(key, kind, 0, 1, nil); !errors.Is(err, ErrKind) {
 			t.Errorf("Seal kind %d: error = %v, want ErrKind", kind, err)
 		}
@@ -225,7 +227,7 @@ func TestSealValidatesKeyKindIndexAndCount(t *testing.T) {
 		}
 	}
 
-	for _, kind := range []Kind{KindInit, KindSegment, KindPoster} {
+	for _, kind := range []Kind{KindInit, KindSegment, KindPoster, KindMetadata} {
 		if _, err := Seal(key, kind, 0, 0, nil); !errors.Is(err, ErrCount) {
 			t.Errorf("kind %d count 0: error = %v, want ErrCount", kind, err)
 		}
@@ -243,8 +245,8 @@ func TestSealValidatesKeyKindIndexAndCount(t *testing.T) {
 		}
 	}
 
-	// Init and poster live at index 0 only.
-	for _, kind := range []Kind{KindInit, KindPoster} {
+	// Init, poster and metadata live at index 0 only.
+	for _, kind := range []Kind{KindInit, KindPoster, KindMetadata} {
 		if _, err := Seal(key, kind, 1, 2, nil); !errors.Is(err, ErrIndex) {
 			t.Errorf("kind %d index 1: error = %v, want ErrIndex", kind, err)
 		}
@@ -314,5 +316,60 @@ func TestSegmentAt(t *testing.T) {
 	}
 	if got := SegmentAt([]int64{100}, 1<<40); got != 0 {
 		t.Fatalf("SegmentAt(single, past end) = %d, want 0", got)
+	}
+}
+
+func TestMetadataRoundTripAndSnippetAt(t *testing.T) {
+	in := Metadata{
+		Language: "en",
+		Transcript: []TranscriptSegment{
+			{StartMs: 0, EndMs: 4200, Text: "Hey everyone"},
+			{StartMs: 29000, EndMs: 33500, Text: "and then the cat jumped in the soup"},
+		},
+	}
+	raw, err := MarshalMetadata(in)
+	if err != nil {
+		t.Fatalf("MarshalMetadata: %v", err)
+	}
+	key := testKey(t, 9)
+	sealed, err := Seal(key, KindMetadata, 0, 6, raw)
+	if err != nil {
+		t.Fatalf("Seal metadata: %v", err)
+	}
+	opened, err := Open(key, KindMetadata, 0, 6, sealed)
+	if err != nil {
+		t.Fatalf("Open metadata: %v", err)
+	}
+	got, err := UnmarshalMetadata(opened)
+	if err != nil {
+		t.Fatalf("UnmarshalMetadata: %v", err)
+	}
+	if got.V != MetadataVersion || got.Language != "en" || len(got.Transcript) != 2 {
+		t.Fatalf("got = %+v", got)
+	}
+	if s := got.SnippetAt(29500); s != "and then the cat jumped in the soup" {
+		t.Fatalf("SnippetAt(29500) = %q", s)
+	}
+	if s := got.SnippetAt(10000); s != "" {
+		t.Fatalf("SnippetAt(10000) = %q, want empty", s)
+	}
+}
+
+func TestMetadataRejectsUnknownVersionAndBadBounds(t *testing.T) {
+	if _, err := UnmarshalMetadata([]byte(`{"v":2,"transcript":[]}`)); !errors.Is(err, ErrMetadataVersion) {
+		t.Fatalf("v=2 error = %v, want ErrMetadataVersion", err)
+	}
+	if _, err := MarshalMetadata(Metadata{
+		Transcript: []TranscriptSegment{{StartMs: 5000, EndMs: 4000, Text: "backwards"}},
+	}); err == nil {
+		t.Fatal("MarshalMetadata accepted startMs > endMs")
+	}
+	// Unknown extra fields from future clients are ignored cleanly.
+	got, err := UnmarshalMetadata([]byte(`{"v":1,"futureField":true,"transcript":[{"startMs":10,"endMs":20,"text":"ok"}]}`))
+	if err != nil {
+		t.Fatalf("UnmarshalMetadata with unknown field: %v", err)
+	}
+	if got.SnippetAt(15) != "ok" {
+		t.Fatalf("SnippetAt(15) = %q", got.SnippetAt(15))
 	}
 }
