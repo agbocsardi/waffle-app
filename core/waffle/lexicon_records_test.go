@@ -3,11 +3,16 @@ package waffle
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
+	"github.com/agbocsardi/waffle-app/core/blob"
 	"github.com/agbocsardi/waffle-app/core/groupkeys"
+	"github.com/agbocsardi/waffle-app/core/media"
 )
 
 func TestSettingsRecordAndResolveLatestWins(t *testing.T) {
@@ -266,5 +271,149 @@ func TestVideoRecordEncryptedMetadataAndRecipientEnvelopeKey(t *testing.T) {
 	}
 	if got.Media.Key == nil || got.Media.Key.Kind != MediaKeyKindRecipientEnvelope || got.Media.Key.Envelope.Size != 17000 {
 		t.Fatalf("Key = %+v", got.Media.Key)
+	}
+}
+
+// TestEmittedRecordsPassGoatLexValidate marshals real records built by
+// core/waffle + core/groupkeys + core/media and checks them against the
+// Lexicon schemas using `goat lex validate` when goat is installed.
+func TestEmittedRecordsPassGoatLexValidate(t *testing.T) {
+	goatPath, err := exec.LookPath("goat")
+	if err != nil {
+		t.Skip("goat not on PATH; skipping schema cross-check")
+	}
+	catalog := filepath.Join("..", "..", "lexicons")
+	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+
+	kp, err := groupkeys.GenerateKeyPair(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cek, err := media.NewContentKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaPlain, err := media.MarshalMetadata(media.Metadata{
+		Language: "en",
+		Transcript: []media.TranscriptSegment{
+			{StartMs: 29000, EndMs: 33500, Text: "and then the cat jumped in the soup"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaSealed, err := media.Seal(cek, media.KindMetadata, 0, 1, metaPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaCID, err := blob.CIDForRaw(bytes.NewReader(metaSealed))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spaceURI := "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.waffle.temp.conversation/3k7x2ab3cd4ef"
+	envBytes, err := groupkeys.WrapCEK(
+		groupkeys.WrapContext{SpaceURI: spaceURI, AuthorDID: "did:plc:alice", RKey: "3k7x2ab3cd4ff"},
+		cek,
+		[]groupkeys.Recipient{{DID: "did:plc:alice", KeyID: kp.KeyID, Algorithm: kp.Algorithm, PublicKey: kp.PublicKey()}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envCID, err := blob.CIDForRaw(bytes.NewReader(envBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeBlob := func(cid string, size int64) spaces.BlobRef {
+		b := spaces.BlobRef{Type: "blob", MimeType: octetStreamMime, Size: size}
+		b.Ref.Link = cid
+		return b
+	}
+	metaRef := makeBlob(metaCID, int64(len(metaSealed)))
+
+	recKey, err := groupkeys.NewRecoveryKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedRec, err := groupkeys.SealKeyBackupRecovery("did:plc:alice", recKey, []*groupkeys.KeyPair{kp}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedPass, err := groupkeys.SealKeyBackupPassphrase("did:plc:alice", "correct horse battery staple", groupkeys.DefaultArgon2Params(), []*groupkeys.KeyPair{kp}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pubEntry := PublicKeyEntry{
+		KeyID:     kp.KeyID,
+		Algorithm: kp.Algorithm,
+		PublicKey: kp.PublicKey(),
+		CreatedAt: now.Format(time.RFC3339),
+	}
+
+	samples := map[string]any{
+		"video": VideoRecord{
+			Type:        CollectionVideo,
+			CreatedAt:   now.Format(time.RFC3339),
+			DurationMs:  35000,
+			AspectRatio: &AspectRatio{Width: 720, Height: 1280},
+			Media: Media{
+				Kind:     MediaKindEncrypted,
+				Scheme:   media.Scheme,
+				Init:     makeBlob(cidOf(t, "init"), 1024),
+				Segments: []Segment{{Blob: makeBlob(cidOf(t, "seg0"), 100000), DurationMs: 6000}},
+				Metadata: &metaRef,
+				Key: &MediaKey{
+					Kind:     MediaKeyKindRecipientEnvelope,
+					Scheme:   groupkeys.SchemeHybridMlKem768X25519V1,
+					Envelope: makeBlob(envCID, int64(len(envBytes))),
+				},
+			},
+		},
+		"settings": SettingsRecord{
+			Type:      CollectionSettings,
+			Title:     "Ski Trip",
+			Days:      []int{0, 3},
+			UpdatedAt: now.Format(time.RFC3339),
+		},
+		"memberKey": MemberKeyRecord{
+			Type: CollectionMemberKey,
+			Keys: []PublicKeyEntry{pubEntry},
+		},
+		"declaration": DeclarationRecord{
+			Type: CollectionDeclaration,
+			Keys: []PublicKeyEntry{pubEntry},
+		},
+		"bookmark": BookmarkRecord{
+			Type:     CollectionBookmark,
+			Space:    spaceURI,
+			JoinedAt: now.Format(time.RFC3339),
+		},
+		"readState": ReadStateRecord{
+			Type:       CollectionReadState,
+			LastSeenAt: now.Format(time.RFC3339),
+		},
+		"keyBackup_recovery":   KeyBackupRecordFromSealed(sealedRec),
+		"keyBackup_passphrase": KeyBackupRecordFromSealed(sealedPass),
+	}
+
+	dir := t.TempDir()
+	for name, rec := range samples {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(rec)
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			p := filepath.Join(dir, name+".json")
+			if err := os.WriteFile(p, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(goatPath, "lex", "validate", "-c", catalog, p)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("goat lex validate failed for %s: %v\noutput: %s\njson: %s", name, err, out, raw)
+			}
+		})
 	}
 }
