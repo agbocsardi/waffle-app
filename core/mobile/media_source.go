@@ -41,14 +41,15 @@ var (
 // from the directory the source was opened on, so a segment that fails to
 // decrypt or hash does not poison the others.
 type MediaSource struct {
-	blobDir   string
-	key       []byte
-	count     uint32
-	initRef   spaces.BlobRef
-	segments  []waffle.Segment
-	durations []int64
-	starts    []int64
-	total     int64
+	blobDir     string
+	key         []byte
+	count       uint32
+	initRef     spaces.BlobRef
+	metadataRef *spaces.BlobRef
+	segments    []waffle.Segment
+	durations   []int64
+	starts      []int64
+	total       int64
 }
 
 // OpenEncryptedMedia validates an app.waffle.temp.video record and opens the
@@ -92,15 +93,49 @@ func OpenEncryptedMedia(recordJSON []byte, blobDir string, key []byte) (*MediaSo
 	}
 	starts, total := media.SegmentStarts(durations)
 	return &MediaSource{
-		blobDir:   blobDir,
-		key:       append([]byte(nil), key...),
-		count:     uint32(len(record.Media.Segments)),
-		initRef:   record.Media.Init,
-		segments:  record.Media.Segments,
-		durations: durations,
-		starts:    starts,
-		total:     total,
+		blobDir:     blobDir,
+		key:         append([]byte(nil), key...),
+		count:       uint32(len(record.Media.Segments)),
+		initRef:     record.Media.Init,
+		metadataRef: record.Media.Metadata,
+		segments:    record.Media.Segments,
+		durations:   durations,
+		starts:      starts,
+		total:       total,
 	}, nil
+}
+
+// OpenEncryptedMediaWithKeyring validates an app.waffle.temp.video record,
+// reads and verifies its post-quantum key envelope blob from blobDir, unwraps
+// the per-video CEK using keyring, and opens the MediaSource for playback and
+// encrypted transcript access.
+func OpenEncryptedMediaWithKeyring(recordJSON []byte, blobDir, spaceURI, authorDID, rkey, viewerDID string, keyring *Keyring) (*MediaSource, error) {
+	if keyring == nil {
+		return nil, errors.New("mobile: keyring is required")
+	}
+	var record waffle.VideoRecord
+	if err := json.Unmarshal(recordJSON, &record); err != nil {
+		return nil, fmt.Errorf("mobile: media record: %w", err)
+	}
+	if err := record.Validate(); err != nil {
+		return nil, err
+	}
+	if record.Media.Kind != waffle.MediaKindEncrypted || record.Media.Key == nil || record.Media.Key.Kind != waffle.MediaKeyKindRecipientEnvelope {
+		return nil, errors.New("mobile: video record has no supported PQ key envelope")
+	}
+	if blobDir == "" {
+		return nil, errors.New("mobile: OpenEncryptedMediaWithKeyring needs a blob directory")
+	}
+	tmp := &MediaSource{blobDir: blobDir}
+	envBytes, err := tmp.readBlob(record.Media.Key.Envelope)
+	if err != nil {
+		return nil, fmt.Errorf("mobile: read key envelope: %w", err)
+	}
+	cek, err := keyring.UnwrapVideoKey(spaceURI, authorDID, rkey, viewerDID, envBytes)
+	if err != nil {
+		return nil, err
+	}
+	return OpenEncryptedMedia(recordJSON, blobDir, cek)
 }
 
 // SegmentCount is the number of segments in play order.
@@ -155,6 +190,57 @@ func (m *MediaSource) Segment(i int) ([]byte, error) {
 	return m.open(media.KindSegment, uint32(i), m.segments[i].Blob)
 }
 
+// HasMetadata reports whether the record carries an optional encrypted
+// metadata blob (kind 4, e.g. on-device timestamped transcript).
+func (m *MediaSource) HasMetadata() bool {
+	return m != nil && m.metadataRef != nil
+}
+
+// MetadataJSON reads, verifies, and decrypts the optional kind-4 metadata blob.
+// Returns nil bytes and nil error when the record has no metadata blob.
+func (m *MediaSource) MetadataJSON() ([]byte, error) {
+	if m == nil || m.metadataRef == nil {
+		return nil, nil
+	}
+	return m.open(media.KindMetadata, 0, *m.metadataRef)
+}
+
+// TranscriptSnippetAt decrypts the video's encrypted metadata blob and returns
+// the transcript utterance covering positionMs (or empty string if absent).
+func (m *MediaSource) TranscriptSnippetAt(positionMs int64) (string, error) {
+	raw, err := m.MetadataJSON()
+	if err != nil || len(raw) == 0 {
+		return "", err
+	}
+	meta, err := media.UnmarshalMetadata(raw)
+	if err != nil {
+		if errors.Is(err, media.ErrMetadataVersion) {
+			return "", nil
+		}
+		return "", err
+	}
+	return meta.SnippetAt(positionMs), nil
+}
+
+// FormatReplySnippet formats a copyable timestamped reply quote for external
+// chat apps, e.g. `0:29 re:"and then the cat jumped in the soup"` (or `0:29`
+// when no transcript covers positionMs).
+func (m *MediaSource) FormatReplySnippet(positionMs int64) (string, error) {
+	if positionMs < 0 {
+		positionMs = 0
+	}
+	totalSec := positionMs / 1000
+	stamp := fmt.Sprintf("%d:%02d", totalSec/60, totalSec%60)
+	snippet, err := m.TranscriptSnippetAt(positionMs)
+	if err != nil {
+		return "", err
+	}
+	if snippet == "" {
+		return stamp, nil
+	}
+	return fmt.Sprintf("%s re:%q", stamp, snippet), nil
+}
+
 // open reads the blob a reference names and decrypts it as its place in the
 // record: kind and index, with the record's segment count.
 func (m *MediaSource) open(kind media.Kind, index uint32, ref spaces.BlobRef) ([]byte, error) {
@@ -203,6 +289,8 @@ func kindName(kind media.Kind) string {
 		return "segment"
 	case media.KindPoster:
 		return "poster"
+	case media.KindMetadata:
+		return "metadata"
 	}
 	return "blob"
 }
