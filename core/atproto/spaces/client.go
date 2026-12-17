@@ -19,12 +19,17 @@ import (
 
 const (
 	nsidCreateSpace        = "com.atproto.simplespace.createSpace"
+	nsidSpaceCreateSpace   = "com.atproto.space.createSpace"
 	nsidPutMember          = "com.atproto.simplespace.putMember"
 	nsidRemoveMember       = "com.atproto.simplespace.removeMember"
 	nsidListMembers        = "com.atproto.simplespace.listMembers"
 	nsidDeleteSpace        = "com.atproto.simplespace.deleteSpace"
 	nsidUploadBlob         = "com.atproto.repo.uploadBlob"
+	nsidRepoPutRecord      = "com.atproto.repo.putRecord"
+	nsidRepoGetRecord      = "com.atproto.repo.getRecord"
+	nsidRepoDeleteRecord   = "com.atproto.repo.deleteRecord"
 	nsidCreateRecord       = "com.atproto.space.createRecord"
+	nsidPutRecord          = "com.atproto.space.putRecord"
 	nsidDeleteRecord       = "com.atproto.space.deleteRecord"
 	nsidGetDelegationToken = "com.atproto.space.getDelegationToken"
 	nsidGetSpaceCredential = "com.atproto.space.getSpaceCredential"
@@ -41,7 +46,9 @@ const (
 	wwwAuthenticateHeader  = "WWW-Authenticate"
 	jsonContentType        = "application/json"
 	memberListPolicyType   = "com.atproto.simplespace.defs#memberListPolicy"
+	personalPolicyType     = "com.atproto.personalspace.policy"
 	openAppAccessType      = "com.atproto.simplespace.defs#open"
+	personalSpaceKeySelf   = "self"
 )
 
 // RequestSigner signs space-scoped HTTP requests.
@@ -114,6 +121,42 @@ func (c *Client) CreateSpace(ctx context.Context, owner Account, spaceType strin
 		return "", errors.New("spaces: createSpace response is missing a uri")
 	}
 	return out.URI, nil
+}
+
+// CreatePersonalSpace creates an owner-only personal space (skey "self",
+// com.atproto.personalspace.policy) on owner's PDS and returns its URI.
+func (c *Client) CreatePersonalSpace(ctx context.Context, owner Account, spaceType string) (string, error) {
+	if spaceType == "" {
+		return "", errors.New("spaces: space type is required")
+	}
+	origin, err := accountOrigin(owner)
+	if err != nil {
+		return "", err
+	}
+	body := struct {
+		SpaceType string            `json:"spaceType"`
+		SKey      string            `json:"skey"`
+		Policy    map[string]string `json:"policy"`
+	}{
+		SpaceType: spaceType,
+		SKey:      personalSpaceKeySelf,
+		Policy:    map[string]string{"$type": personalPolicyType},
+	}
+	var out struct {
+		Space string `json:"space"`
+		URI   string `json:"uri"`
+	}
+	if err := c.doAccountJSON(ctx, owner, http.MethodPost, xrpcURL(origin, nsidSpaceCreateSpace, nil), body, &out); err != nil {
+		return "", err
+	}
+	uri := out.Space
+	if uri == "" {
+		uri = out.URI
+	}
+	if uri == "" {
+		return "", errors.New("spaces: createPersonalSpace response is missing a space uri")
+	}
+	return uri, nil
 }
 
 // PutMember grants or revokes member access to space.
@@ -266,6 +309,127 @@ func (c *Client) CreateRecord(ctx context.Context, author Account, space, collec
 		return RecordRef{}, errors.New("spaces: createRecord response is missing a record reference")
 	}
 	return RecordRef{URI: out.URI, CID: out.CID}, nil
+}
+
+// PutRecord creates or replaces record rkey in space on behalf of author.
+func (c *Client) PutRecord(ctx context.Context, author Account, space, collection, rkey string, record any) (RecordRef, error) {
+	if space == "" || collection == "" || rkey == "" {
+		return RecordRef{}, errors.New("spaces: space, collection and record key are required")
+	}
+	if record == nil {
+		return RecordRef{}, errors.New("spaces: record is required")
+	}
+	origin, err := accountOrigin(author)
+	if err != nil {
+		return RecordRef{}, err
+	}
+	body := struct {
+		Space      string `json:"space"`
+		Repo       string `json:"repo"`
+		Collection string `json:"collection"`
+		RKey       string `json:"rkey"`
+		Record     any    `json:"record"`
+	}{Space: space, Repo: author.DID, Collection: collection, RKey: rkey, Record: record}
+	var out struct {
+		URI string `json:"uri"`
+		CID string `json:"cid"`
+	}
+	if err := c.doAccountJSON(ctx, author, http.MethodPost, xrpcURL(origin, nsidPutRecord, nil), body, &out); err != nil {
+		return RecordRef{}, err
+	}
+	if out.URI == "" || out.CID == "" {
+		return RecordRef{}, errors.New("spaces: putRecord response is missing a record reference")
+	}
+	return RecordRef{URI: out.URI, CID: out.CID}, nil
+}
+
+// PutPublicRecord creates or replaces a record in author's public repository
+// (com.atproto.repo.putRecord), e.g. app.waffle.temp.declaration.
+func (c *Client) PutPublicRecord(ctx context.Context, author Account, collection, rkey string, record any) (RecordRef, error) {
+	if collection == "" || rkey == "" {
+		return RecordRef{}, errors.New("spaces: collection and record key are required")
+	}
+	if record == nil {
+		return RecordRef{}, errors.New("spaces: record is required")
+	}
+	origin, err := accountOrigin(author)
+	if err != nil {
+		return RecordRef{}, err
+	}
+	body := struct {
+		Repo       string `json:"repo"`
+		Collection string `json:"collection"`
+		RKey       string `json:"rkey"`
+		Record     any    `json:"record"`
+	}{Repo: author.DID, Collection: collection, RKey: rkey, Record: record}
+	var out struct {
+		URI string `json:"uri"`
+		CID string `json:"cid"`
+	}
+	if err := c.doAccountJSON(ctx, author, http.MethodPost, xrpcURL(origin, nsidRepoPutRecord, nil), body, &out); err != nil {
+		return RecordRef{}, err
+	}
+	if out.URI == "" || out.CID == "" {
+		return RecordRef{}, errors.New("spaces: repo.putRecord response is missing a record reference")
+	}
+	return RecordRef{URI: out.URI, CID: out.CID}, nil
+}
+
+// DeletePublicRecord removes a record from author's public repository
+// (com.atproto.repo.deleteRecord).
+func (c *Client) DeletePublicRecord(ctx context.Context, author Account, collection, rkey string) error {
+	if collection == "" || rkey == "" {
+		return errors.New("spaces: collection and record key are required")
+	}
+	origin, err := accountOrigin(author)
+	if err != nil {
+		return err
+	}
+	body := struct {
+		Repo       string `json:"repo"`
+		Collection string `json:"collection"`
+		RKey       string `json:"rkey"`
+	}{Repo: author.DID, Collection: collection, RKey: rkey}
+	return c.doAccountJSON(ctx, author, http.MethodPost, xrpcURL(origin, nsidRepoDeleteRecord, nil), body, nil)
+}
+
+// GetPublicRecord reads a public repository record (com.atproto.repo.getRecord)
+// from repoDID's resolved PDS without authentication, decoding its value into
+// out and returning its CID.
+func (c *Client) GetPublicRecord(ctx context.Context, repoDID, collection, rkey string, out any) (string, error) {
+	if !strings.HasPrefix(repoDID, "did:") || collection == "" || rkey == "" {
+		return "", errors.New("spaces: valid repo DID, collection and record key are required")
+	}
+	resolve, err := c.resolver()
+	if err != nil {
+		return "", err
+	}
+	rawOrigin, err := resolve(ctx, repoDID)
+	if err != nil {
+		return "", fmt.Errorf("spaces: resolve repo %s: %w", repoDID, err)
+	}
+	origin, err := httpsOrigin(rawOrigin, "repo PDS")
+	if err != nil {
+		return "", err
+	}
+	query := url.Values{"repo": {repoDID}, "collection": {collection}, "rkey": {rkey}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, xrpcURL(origin, nsidRepoGetRecord, query), nil)
+	if err != nil {
+		return "", fmt.Errorf("spaces: build getRecord request: %w", err)
+	}
+	var resp struct {
+		CID   string          `json:"cid"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := c.do(req, &resp); err != nil {
+		return "", err
+	}
+	if out != nil && len(resp.Value) > 0 {
+		if err := json.Unmarshal(resp.Value, out); err != nil {
+			return "", fmt.Errorf("spaces: decode public record value: %w", err)
+		}
+	}
+	return resp.CID, nil
 }
 
 // DeleteRecord removes record rkey from collection in space on behalf of
