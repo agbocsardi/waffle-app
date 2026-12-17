@@ -4,6 +4,8 @@ import { list, remove, upload, download, evict, save, source, protect, recover }
 const el = (id) => document.getElementById(id)
 const video = el('video')
 let did, task, stream, recorder, recognition, timer, url, file, recorded, transcript, activeMedia
+let captionsEnabled = true
+let typeaheadTimer, typeaheadSeq = 0
 const show = (id, yes = true) => (el(id).hidden = !yes)
 const report = (message) => (el('status').textContent = message)
 const clock = (seconds) =>
@@ -48,7 +50,19 @@ function clear() {
   video.muted = false
   video.style.transform = ''
   video.hidden = false
-  for (const id of ['record', 'timer', 'again', 'save', 'reply', 'cancel', 'auth']) show(id, false)
+  el('captions').textContent = ''
+  show('captions', false)
+  for (const id of [
+    'record',
+    'timer',
+    'again',
+    'save',
+    'reply',
+    'captionsToggle',
+    'cancel',
+    'auth',
+  ])
+    show(id, false)
   report('')
 }
 
@@ -175,14 +189,46 @@ async function watch(clip, remote) {
   try {
     const [{ play }, media] = await Promise.all([import('./player.js'), source(clip, remote)])
     signal.throwIfAborted()
-    activeMedia = { media, metaPromise: null }
+    activeMedia = { media, metaPromise: null, metadata: null }
     show('reply')
+    activeMedia.metaPromise = media.metadata().catch(() => null)
+    activeMedia.metaPromise.then((meta) => {
+      if (signal.aborted || !activeMedia || activeMedia.media !== media) return
+      if (meta?.transcript?.length) {
+        activeMedia.metadata = meta
+        captionsEnabled = true
+        el('captionsToggle').textContent = 'Hide captions'
+        el('captionsToggle').setAttribute('aria-pressed', 'true')
+        show('captionsToggle')
+        updateCaptions()
+      }
+    })
     await play(video, media, signal, report, (err) => {
       if (!signal.aborted) error(err)
     })
   } catch (err) {
     if (!signal.aborted) error(err)
   }
+}
+
+function updateCaptions() {
+  const segs = activeMedia?.metadata?.transcript
+  if (!captionsEnabled || !segs?.length) {
+    el('captions').textContent = ''
+    show('captions', false)
+    return
+  }
+  const ms = Math.max(0, Math.round((video.currentTime || 0) * 1000))
+  const hit = segs.find((s) => ms >= s.startMs && ms <= s.endMs)
+  el('captions').textContent = hit ? hit.text : ''
+  show('captions', Boolean(hit))
+}
+
+function toggleCaptions() {
+  captionsEnabled = !captionsEnabled
+  el('captionsToggle').textContent = captionsEnabled ? 'Hide captions' : 'Show captions'
+  el('captionsToggle').setAttribute('aria-pressed', String(captionsEnabled))
+  updateCaptions()
 }
 
 async function copyReply() {
@@ -467,6 +513,34 @@ el('file').onchange = (e) => {
 }
 el('save').onclick = encrypt
 el('reply').onclick = copyReply
+el('captionsToggle').onclick = toggleCaptions
+video.addEventListener('timeupdate', updateCaptions)
+el('provider').addEventListener('input', () => {
+  clearTimeout(typeaheadTimer)
+  const raw = el('provider').value.trim().replace(/^@/, '')
+  const listEl = el('handles')
+  if (raw.length < 2 || raw.includes('://') || raw.startsWith('did:')) {
+    listEl.replaceChildren()
+    return
+  }
+  const seq = ++typeaheadSeq
+  typeaheadTimer = setTimeout(async () => {
+    try {
+      const actors = await call('searchHandles', { query: raw, limit: 6 })
+      if (seq !== typeaheadSeq) return
+      listEl.replaceChildren(
+        ...(actors || []).map((a) => {
+          const opt = document.createElement('option')
+          opt.value = a.handle
+          if (a.displayName) opt.label = a.displayName
+          return opt
+        }),
+      )
+    } catch {
+      /* ignore offline/typeahead errors */
+    }
+  }, 180)
+})
 el('cancel').onclick = () => review(file, recorded, transcript)
 el('demo').onclick = () => watch(null, false)
 el('back').onclick = () => home()

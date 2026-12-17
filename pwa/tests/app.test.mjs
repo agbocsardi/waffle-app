@@ -95,6 +95,7 @@ function mockPDS(page, origin) {
     redirect,
     record,
     challenge,
+    revokedToken = null,
     tries = 0
   const blobs = new Map(),
     reads = []
@@ -120,9 +121,15 @@ function mockPDS(page, origin) {
         authorization_endpoint: issuer + '/authorize',
         token_endpoint: issuer + '/token',
         pushed_authorization_request_endpoint: issuer + '/par',
+        revocation_endpoint: issuer + '/revoke',
         dpop_signing_alg_values_supported: ['ES256'],
         code_challenge_methods_supported: ['S256'],
       })
+    if (path === '/revoke') {
+      assert.ok(req.headers().dpop)
+      revokedToken = new URLSearchParams(req.postData()).get('token')
+      return route.fulfill({ status: 200, headers })
+    }
     if (path === '/par') {
       const form = new URLSearchParams(req.postData())
       redirect = form.get('redirect_uri')
@@ -213,12 +220,12 @@ function mockPDS(page, origin) {
         return route.abort()
     }
   })
-  return { blobs, reads }
+  return { blobs, reads, getRevokedToken: () => revokedToken }
 }
 
 test('OAuth, private upload retry, remote reads, corruption rejection', async (t) => {
   const { page, origin } = await open(t, chromium)
-  const { blobs, reads } = mockPDS(page, origin)
+  const { blobs, reads, getRevokedToken } = mockPDS(page, origin)
   await page.setInputFiles('#file', '../fixtures/videos/demo/anna.mp4')
   await page.click('#save')
   await page.waitForFunction(
@@ -248,6 +255,12 @@ test('OAuth, private upload retry, remote reads, corruption rejection', async (t
   await page.waitForFunction(() => document.querySelector('#status').textContent.includes('CID'))
   assert.equal(await page.locator('video').evaluate((v) => v.currentTime), 0)
   await page.click('#back')
+  await page.click('#account')
+  await page.click('#logout')
+  await page.waitForFunction(() =>
+    document.querySelector('#status').textContent.includes('Signed out'),
+  )
+  assert.equal(getRevokedToken(), 'refresh')
   await page.context().setOffline(true)
   await page.click('#items .clip')
   await played(page)
@@ -361,4 +374,88 @@ test('copy reply formats timestamp and encrypted transcript via Go WASM', async 
   assert.equal(result.hasMetaBlob, true)
   assert.equal(result.direct, '0:29 re:"and then the cat jumped in the soup"')
   assert.equal(result.grace, '0:34 re:"and then the cat jumped in the soup"')
+})
+
+test('product guidelines: Open Graph tags, handle typeahead, and encrypted captions', async (t) => {
+  const { page } = await open(t, chromium)
+
+  // 1. Open Graph + Twitter metadata for shareable links
+  const meta = await page.evaluate(() => ({
+    desc: document.querySelector('meta[name="description"]')?.content,
+    ogType: document.querySelector('meta[property="og:type"]')?.content,
+    ogTitle: document.querySelector('meta[property="og:title"]')?.content,
+    ogDesc: document.querySelector('meta[property="og:description"]')?.content,
+    ogImage: document.querySelector('meta[property="og:image"]')?.content,
+    twitter: document.querySelector('meta[name="twitter:card"]')?.content,
+    placeholder: document.querySelector('#provider')?.placeholder,
+  }))
+  assert.ok(meta.desc)
+  assert.equal(meta.ogType, 'website')
+  assert.ok(meta.ogTitle?.includes('Sippy'))
+  assert.ok(meta.ogDesc)
+  assert.equal(meta.ogImage, '/icon-512.png')
+  assert.equal(meta.twitter, 'summary')
+  assert.equal(meta.placeholder, 'alice.bsky.social')
+
+  // 2. Handle typeahead via Go WASM -> public AppView
+  let typeaheadQuery = ''
+  await page.route('https://public.api.bsky.app/xrpc/app.bsky.actor.searchActorsTypeahead*', (route) => {
+    const u = new URL(route.request().url())
+    typeaheadQuery = u.searchParams.get('q')
+    return route.fulfill({
+      status: 200,
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        actors: [
+          { did: 'did:plc:alice', handle: 'alice.bsky.social', displayName: 'Alice' },
+          { did: 'did:plc:alicia', handle: 'alicia.example', displayName: 'Alicia' },
+        ],
+      },
+    })
+  })
+  await page.click('#account')
+  await page.fill('#provider', 'ali')
+  await page.waitForFunction(() => document.querySelectorAll('#handles option').length === 2)
+  assert.equal(typeaheadQuery, 'ali')
+  const options = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('#handles option'), (o) => o.value),
+  )
+  assert.deepEqual(options, ['alice.bsky.social', 'alicia.example'])
+
+  // 3. Encrypted captions rendered during playback and toggleable
+  await page.addInitScript(() => {
+    window.SpeechRecognition = class {
+      start() {
+        setTimeout(() => {
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript: 'coffee is ready on the table' } }],
+          })
+        }, 400)
+      }
+      stop() {}
+    }
+  })
+  await page.reload()
+  await page.click('#camera')
+  await page.click('#record')
+  await page.waitForFunction(() => document.querySelector('#timer').textContent === '0:02')
+  await page.click('#record')
+  await page.click('#save')
+  await page.waitForFunction(
+    () => document.querySelector('#items .clip') || !document.querySelector('#save').hidden,
+  )
+  await page.click('#items .clip')
+  await played(page)
+  await page.waitForFunction(() => !document.querySelector('#captionsToggle').hidden)
+  await page.locator('video').evaluate((v) => {
+    v.currentTime = 0.2
+    v.dispatchEvent(new Event('timeupdate'))
+  })
+  await page.waitForFunction(() =>
+    document.querySelector('#captions').textContent.includes('coffee is ready'),
+  )
+  await page.click('#captionsToggle')
+  assert.equal(await page.locator('#captions').evaluate((c) => c.hidden), true)
+  assert.equal(await page.locator('#captionsToggle').getAttribute('aria-pressed'), 'false')
 })

@@ -267,6 +267,16 @@ video {
   height: min(53svh, 560px);
   object-fit: contain;
 }
+.captions {
+  margin: 12px 0 0;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--heading);
+  text-align: center;
+  font-size: 0.95rem;
+}
 .controls {
   margin: 20px 0;
   justify-content: center;

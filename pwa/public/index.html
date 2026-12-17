@@ -6,6 +6,19 @@
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1d2924" />
     <meta name="theme-color" content="#faf6e9" />
     <meta name="referrer" content="no-referrer" />
+    <meta
+      name="description"
+      content="Private, end-to-end encrypted async video check-ins on AT Protocol."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Sippy" />
+    <meta property="og:title" content="Sippy — Private async video check-ins" />
+    <meta
+      property="og:description"
+      content="End-to-end encrypted video check-ins with close friends, stored on your own AT Protocol server."
+    />
+    <meta property="og:image" content="/icon-512.png" />
+    <meta name="twitter:card" content="summary" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
@@ -21,16 +34,17 @@
     <main>
       <section id="auth" hidden>
         <form>
-          <label for="provider">Sign in with AT Protocol</label>
-          <p>Enter your handle or provider URL. You’ll return here after signing in.</p>
+          <label for="provider">Sign in with your handle</label>
+          <p>Enter your Bluesky or AT Protocol handle, or your provider’s HTTPS URL.</p>
           <div class="row">
             <input
               id="provider"
+              list="handles"
               required
               autocapitalize="off"
               autocomplete="username"
-              placeholder="https://bsky.social"
-            /><button>Continue</button>
+              placeholder="alice.bsky.social"
+            /><datalist id="handles"></datalist><button>Continue</button>
           </div>
         </form>
         <p id="signed" hidden>
@@ -78,12 +92,16 @@
         <button id="back" class="outline">‹ Back to videos</button>
         <h2 id="heading"></h2>
         <video id="video" playsinline></video>
+        <p id="captions" class="captions" aria-live="polite" hidden></p>
         <div class="row controls">
           <strong id="timer" hidden>0:00</strong>
           <button id="record" hidden>Start recording</button>
           <button id="save" hidden>Encrypt &amp; save</button>
           <button id="again" class="outline" hidden>Retake</button>
           <button id="reply" class="outline" hidden>Copy reply</button>
+          <button id="captionsToggle" class="outline" aria-pressed="true" hidden>
+            Hide captions
+          </button>
           <button id="cancel" class="outline" hidden>Cancel</button>
         </div>
       </section>
