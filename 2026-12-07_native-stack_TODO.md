@@ -548,3 +548,10 @@ Kept the original browser data and protocol identifiers.
 - [x] Switched `core/atproto/groups.CreateSpace` from `skey: "self"` to monotonic ATProto TIDs, added `CreatePersonalSpace`, `PutRecord`, and public repo `put`/`get`/`delete` in `core/atproto/spaces`.
 - [x] Added encrypted `metadata` blob (kind 4) + shared `FormatReplySnippet` (`0:29 re:"..."`, 2s trailing grace window) in `core/media`, exposed through `core/waffle`, `core/mobile`, `core/browser`, `core/cmd/wasm`, and wired into the PWA player (`Copy reply` + best-effort browser speech capture).
 - [x] Added Lean 4 formal oracle + differential trace fuzzer (`spec/lean/Sippy.lean`, `spec/lean/Main.lean`, `core/cmd/verifyoracle`, `scripts/verify-lean`): zero `sorry`/`admit`/`axiom`, 40 exhaustive permission checks and 30,016 fuzzed transitions per seed offset verified against real `core/waffle` + real ML-KEM-768/X25519 crypto.
+
+### 2026-12-17 · ATProto Product Guidelines pass (`feat/product-guidelines`)
+
+- [x] Real RFC 7009 DPoP-bound OAuth revocation on sign-out (`core/atproto/oauth/revoke.go`, `core/mobile.OAuthClient.SignOut`, `core/browser.Client.Logout`, WASM `logout`, `spec/oauth.md`).
+- [x] Permission-set OAuth scope readiness (`oauth.ScopePermissionSetTemp`, `oauth.ScopeForPermissionSet`, `mobile.NewOAuthClientWithScope`, `browser.NewWithScope`, `core/cmd/webmetadata`, `spec/oauth.md`); default stays `transition:generic` until `_lexicon` DNS records are published on the production domain.
+- [x] Handle typeahead + opt-in Bluesky profile & follow-graph discovery via public AppView (`core/atproto/social`, `core/mobile.SocialClient`, `core/browser/social.go`, WASM `searchHandles`/`getProfile`/`getFollows`).
+- [x] PWA polish (`pwa/`): Open Graph / Twitter Card metadata, handle-first sign-in with `<datalist>` typeahead, and accessible live encrypted captions synced to playback with a toggle; verified in Playwright Chromium tests.
