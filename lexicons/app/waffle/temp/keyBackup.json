@@ -1,0 +1,43 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.keyBackup",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "Encrypted copy of the user's identity-tied post-quantum private keyring, stored in the user's personal space so all devices and alt clients unlock full history without exposing keys to the PDS. Format in spec/group-keys.md.",
+      "record": {
+        "type": "object",
+        "required": ["protection", "nonce", "ciphertext", "updatedAt"],
+        "properties": {
+          "protection": {
+            "type": "union",
+            "description": "How the backup key is derived (auto-generated recovery key or user passphrase). Open so future protection modes can be added.",
+            "refs": [
+              "app.waffle.temp.defs#recoveryKeyV1",
+              "app.waffle.temp.defs#passphraseArgon2idV1"
+            ]
+          },
+          "nonce": {
+            "type": "bytes",
+            "description": "Random 12-byte AES-256-GCM nonce, fresh on every write.",
+            "minLength": 12,
+            "maxLength": 12
+          },
+          "ciphertext": {
+            "type": "bytes",
+            "description": "AES-256-GCM sealed JSON keyring (ciphertext plus 16-byte tag).",
+            "minLength": 16,
+            "maxLength": 8192
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When this encrypted backup was written."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,11 +1,11 @@
 {
   "lexicon": 1,
   "id": "app.waffle.temp.defs",
-  "description": "Shared definitions for Waffle. Development namespace: not stable, may change or be deleted without migration.",
+  "description": "Shared definitions for Sippy (Waffle). Development namespace: not stable, may change or be deleted without migration.",
   "defs": {
     "plainMedia": {
       "type": "object",
-      "description": "Unencrypted media, readable by anyone with access to the space. For development and tests only; apps publish encryptedMedia.",
+      "description": "Unencrypted media, readable by anyone with access to the space. For development and tests only; dropped before stable.",
       "required": [
         "video"
       ],
@@ -40,7 +40,7 @@
       "properties": {
         "scheme": {
           "type": "string",
-          "description": "Encryption scheme and version, which decides how the remaining fields are interpreted.",
+          "description": "Media encryption scheme and version, which decides how the blobs are sealed.",
           "knownValues": [
             "app.waffle.temp.defs#schemeSegmentedAesGcmV1"
           ],
@@ -72,15 +72,20 @@
           ],
           "maxSize": 1100000
         },
-        "keyRef": {
-          "type": "string",
-          "description": "Placeholder: opaque reference to the group key (epoch) the content key is wrapped under. Meaning depends on scheme; defined by spec/group-keys.md.",
-          "maxLength": 512
+        "metadata": {
+          "type": "blob",
+          "description": "Optional encrypted private JSON blob (on-device timestamped transcript and future private per-video metadata), sealed under the per-video key as blob kind 4. Format in spec/media.md.",
+          "accept": [
+            "application/octet-stream"
+          ],
+          "maxSize": 1000000
         },
-        "wrappedKey": {
-          "type": "bytes",
-          "description": "Placeholder: per-video content key, wrapped under the group key named by keyRef.",
-          "maxLength": 512
+        "key": {
+          "type": "union",
+          "description": "How readers obtain the per-video content encryption key. Open so post-quantum and group-key schemes can evolve without breaking encryptedMedia. Required in the stable schema; see spec/group-keys.md.",
+          "refs": [
+            "#recipientEnvelopeKey"
+          ]
         }
       }
     },
@@ -108,9 +113,132 @@
         }
       }
     },
+    "recipientEnvelopeKey": {
+      "type": "object",
+      "description": "Per-video content key wrapped once per current conversation member in a separate envelope blob. Defined in spec/group-keys.md.",
+      "required": [
+        "scheme",
+        "envelope"
+      ],
+      "properties": {
+        "scheme": {
+          "type": "string",
+          "description": "Key-wrapping algorithm and version used inside the envelope.",
+          "knownValues": [
+            "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1"
+          ],
+          "maxLength": 256
+        },
+        "envelope": {
+          "type": "blob",
+          "description": "UTF-8 JSON recipient key envelope blob listing per-member PQ wrapped keys.",
+          "accept": [
+            "application/octet-stream"
+          ],
+          "maxSize": 512000
+        }
+      }
+    },
+    "publicKey": {
+      "type": "object",
+      "description": "One public encryption key for an account, used in declaration and memberKey records.",
+      "required": [
+        "keyId",
+        "algorithm",
+        "publicKey",
+        "createdAt"
+      ],
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "description": "Deterministic fingerprint of publicKey (first 16 bytes of domain-separated SHA-256, lowercase hex).",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "Key algorithm token identifying the wire encoding of publicKey.",
+          "knownValues": [
+            "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1"
+          ],
+          "maxLength": 256
+        },
+        "publicKey": {
+          "type": "bytes",
+          "description": "Raw public key bytes encoded according to algorithm (e.g. 1216 bytes for X25519 + ML-KEM-768).",
+          "minLength": 32,
+          "maxLength": 4096
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When this keypair was generated."
+        },
+        "revokedAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Optional time this key was rotated out; senders stop wrapping new videos to revoked keys."
+        }
+      }
+    },
+    "recoveryKeyV1": {
+      "type": "object",
+      "description": "Key backup protected by an auto-generated 256-bit recovery key via HKDF-SHA256. Defined in spec/group-keys.md.",
+      "required": [
+        "salt"
+      ],
+      "properties": {
+        "salt": {
+          "type": "bytes",
+          "description": "Random HKDF salt.",
+          "minLength": 16,
+          "maxLength": 32
+        }
+      }
+    },
+    "passphraseArgon2idV1": {
+      "type": "object",
+      "description": "Key backup protected by a user-chosen passphrase via Argon2id. Defined in spec/group-keys.md.",
+      "required": [
+        "salt",
+        "time",
+        "memoryKiB",
+        "threads"
+      ],
+      "properties": {
+        "salt": {
+          "type": "bytes",
+          "description": "Random Argon2id salt.",
+          "minLength": 16,
+          "maxLength": 32
+        },
+        "time": {
+          "type": "integer",
+          "description": "Argon2id iteration count.",
+          "minimum": 3,
+          "maximum": 100
+        },
+        "memoryKiB": {
+          "type": "integer",
+          "description": "Argon2id memory cost in KiB (at least 64 MiB).",
+          "minimum": 65536,
+          "maximum": 1048576
+        },
+        "threads": {
+          "type": "integer",
+          "description": "Argon2id parallelism parameter.",
+          "minimum": 1,
+          "maximum": 16
+        }
+      }
+    },
     "schemeSegmentedAesGcmV1": {
       "type": "token",
-      "description": "Each blob (init, segments, poster) sealed separately with AES-256-GCM under a fresh per-video content key, bound to its position. Defined in spec/media.md."
+      "description": "Each blob (init, segments, poster, metadata) sealed separately with AES-256-GCM under a fresh per-video content key, bound to its role and position. Defined in spec/media.md."
+    },
+    "keySchemeHybridMlKem768X25519V1": {
+      "type": "token",
+      "description": "Hybrid post-quantum key wrapping combining ML-KEM-768 (FIPS 203) and X25519 via HKDF-SHA256 and AES-256-GCM. Defined in spec/group-keys.md."
     },
     "aspectRatio": {
       "type": "object",

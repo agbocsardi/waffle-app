@@ -1,0 +1,39 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.bookmark",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "description": "Cold per-conversation membership record in the user's personal space. Shares its rkey with the corresponding readState sidecar record.",
+      "record": {
+        "type": "object",
+        "required": ["space", "joinedAt"],
+        "properties": {
+          "space": {
+            "type": "string",
+            "format": "uri",
+            "description": "Canonical at:space/... URI of the conversation space.",
+            "maxLength": 512
+          },
+          "joinedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "When the user created or joined this conversation."
+          },
+          "muted": {
+            "type": "boolean",
+            "description": "When true, suppress reminders and turn nudges for this conversation.",
+            "default": false
+          },
+          "archived": {
+            "type": "boolean",
+            "description": "When true, hide this conversation from the main list without leaving it.",
+            "default": false
+          }
+        }
+      }
+    }
+  }
+}

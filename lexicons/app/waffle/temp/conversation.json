@@ -6,11 +6,12 @@
     "main": {
       "type": "space",
       "key": "tid",
-      "title": "Waffle conversation",
-      "description": "A group or 1:1 where members post weekly video check-ins. The space authority is the owner's account (1:1) or an atgrp group (group).",
+      "title": "Sippy conversation",
+      "description": "A group, 1:1, or solo space where members share encrypted video check-ins. The space authority is the owner's account (1:1/solo) or an atgrp group (group).",
       "collections": [
         "app.waffle.temp.video",
-        "app.waffle.temp.reaction"
+        "app.waffle.temp.settings",
+        "app.waffle.temp.memberKey"
       ]
     }
   }

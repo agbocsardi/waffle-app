@@ -6,15 +6,18 @@
     "main": {
       "type": "record",
       "key": "tid",
-      "description": "One waffle: a short video posted by its author into a conversation space.",
+      "description": "One video check-in posted by its author into a conversation space.",
       "record": {
         "type": "object",
         "required": ["media", "createdAt"],
         "properties": {
           "media": {
             "type": "union",
-            "description": "The video, either plain or end-to-end encrypted. Open so new schemes can be added.",
-            "refs": ["app.waffle.temp.defs#plainMedia", "app.waffle.temp.defs#encryptedMedia"]
+            "description": "The video media. Open so new encrypted formats can be added without breaking the record. plainMedia is for development/tests only and will be dropped before stable.",
+            "refs": [
+              "app.waffle.temp.defs#encryptedMedia",
+              "app.waffle.temp.defs#plainMedia"
+            ]
           },
           "durationMs": {
             "type": "integer",
@@ -26,16 +29,10 @@
             "type": "ref",
             "ref": "app.waffle.temp.defs#aspectRatio"
           },
-          "alt": {
-            "type": "string",
-            "description": "Accessibility description of the video. Inside encrypted media only if the scheme says so; plain here.",
-            "maxGraphemes": 1000,
-            "maxLength": 10000
-          },
           "createdAt": {
             "type": "string",
             "format": "datetime",
-            "description": "Client-declared time the waffle was recorded. Week bucketing is derived from this in the core, not stored."
+            "description": "Client-declared time the video was recorded. Round/week bucketing is derived from this in the core, never stored."
           }
         }
       }

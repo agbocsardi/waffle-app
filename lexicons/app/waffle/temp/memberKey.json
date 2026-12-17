@@ -1,0 +1,28 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.memberKey",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "Public post-quantum key list published by a member inside a private conversation space. Used by privacy-maximalist accounts that omit a public declaration, or to override keys for a specific space.",
+      "record": {
+        "type": "object",
+        "required": ["keys"],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "description": "Active and historical public encryption keys for this member.",
+            "items": {
+              "type": "ref",
+              "ref": "app.waffle.temp.defs#publicKey"
+            },
+            "minLength": 1,
+            "maxLength": 16
+          }
+        }
+      }
+    }
+  }
+}

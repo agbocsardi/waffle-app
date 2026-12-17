@@ -1,0 +1,23 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.readState",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "tid",
+      "description": "Hot per-conversation unread cursor in the user's personal space, sharing the rkey of its bookmark record so frequent read updates never clobber cold preferences.",
+      "record": {
+        "type": "object",
+        "required": ["lastSeenAt"],
+        "properties": {
+          "lastSeenAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Timestamp of the most recent view of this conversation."
+          }
+        }
+      }
+    }
+  }
+}

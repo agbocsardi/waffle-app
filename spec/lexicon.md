@@ -1,16 +1,12 @@
 # Sippy (Waffle) lexicon design notes
 
-Status: **draft, development namespace**. The current draft JSON schemas live in
-[`lexicons/app/waffle/temp/`](../lexicons/app/waffle/temp/) (matching what
-`core/waffle` reads today; see [records.md](records.md)). Nothing is published.
-On 2026-12-07 a plain video, an encrypted-placeholder video and a reaction were
-written into a real `app.waffle.temp.conversation` space on Snowglobe and read
-back unchanged (throwaway probe, not committed).
-
-On **2026-12-17** we reviewed the full lexicon design — especially Spaces,
-Groups, Personal sync, Post-Quantum readiness and reactions/transcripts — and
-updated the target design below. The draft `.temp.` JSON files and `core/` have
-not yet been updated to match the 2026-12-17 decisions (see §6).
+Status: **draft, development namespace**. The draft JSON schemas live in
+[`lexicons/app/waffle/temp/`](../lexicons/app/waffle/temp/) and pass
+`goat lex lint` (updated 2026-12-17). Nothing is published. `core/waffle` still
+reads the earlier `.temp.` video shape until ported (see [records.md](records.md)
+and §6). On 2026-12-07 a plain video, an encrypted-placeholder video and a
+reaction were written into a real `app.waffle.temp.conversation` space on
+Snowglobe and read back unchanged (throwaway probe, not committed).
 
 ## 1. Decisions so far
 
@@ -68,8 +64,7 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - `key: "tid"`: fresh TID per conversation — used uniformly for 1:1s (user DID
   authority, `simplespace`), `atgrp` groups (group DID authority, `org.atgrp.policy`),
   and solo staging spaces.
-- `collections`: `video`, `settings` (plus key-exchange/MLS collections once
-  `spec/group-keys.md` is settled).
+- `collections`: `video`, `settings`, `memberKey`.
 
 #### `app.waffle.temp.video` (`type: "record"`, `key: "tid"`)
 
@@ -81,7 +76,7 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - Optional and cosmetic: `durationMs`, `aspectRatio` (same shape as
   `app.bsky.embed.defs#aspectRatio`). No plaintext `alt`.
 
-#### `app.waffle.temp.settings` (`type: "record"`, `key: "literal:self"`) *(planned)*
+#### `app.waffle.temp.settings` (`type: "record"`, `key: "literal:self"`)
 
 - Shared conversation settings written inside the `conversation` space:
   optional `title` (for groups with multiple Sippy spaces, or custom titles),
@@ -90,22 +85,29 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
   pick the record with the newest `updatedAt` (tie-breaking deterministically
   by DID).
 
-### Personal Space: `app.waffle.temp.personal` (`type: "space"`) *(planned)*
+#### `app.waffle.temp.memberKey` (`type: "record"`, `key: "literal:self"`)
+
+- Per-space public PQ key list (`keys: [#publicKey]`) written inside a
+  `conversation` space for privacy-maximalist users who omit a public
+  `declaration`, or to override keys per space (see [group-keys.md](group-keys.md)).
+
+### Personal Space: `app.waffle.temp.personal` (`type: "space"`)
 
 - `key: "literal:self"`: one per user, created under
   `com.atproto.personalspace.policy` (readable only by the account owner).
 - Collections syncing across iOS, Android, web, and alt clients:
   - `app.waffle.temp.bookmark` (`key: "tid"`): cold membership record — `space`
-    (required `at:space/...` URI), `joinedAt` (required datetime), and future
-    optional prefs (`muted`, `archived`, default `false`).
+    (required `at:space/...` URI), `joinedAt` (required datetime), and optional
+    prefs (`muted`, `archived`, default `false`).
   - `app.waffle.temp.readState` (`key: "tid"`): hot unread cursor sharing the
     same `rkey` as its `bookmark` — `lastSeenAt` (required datetime). Orphaned
     `readState` records without a matching `bookmark` are ignored by readers.
-  - `app.waffle.temp.keyBackup` (`key: "tid"` or `"literal:self"`): passphrase /
+  - `app.waffle.temp.keyBackup` (`key: "literal:self"`): passphrase /
     recovery-key encrypted copy of the user's PQ account private key(s) so any
-    device or alt client unlocks full history while keeping the PDS blind.
+    device or alt client unlocks full history while keeping the PDS blind
+    (see [group-keys.md](group-keys.md)).
 
-### Public Repo: `app.waffle.temp.declaration` (`type: "record"`) *(planned, optional)*
+### Public Repo: `app.waffle.temp.declaration` (`type: "record"`) *(optional)*
 
 - `key: "literal:self"` in the user's public repo (Germ pattern).
 - Signals *"this account uses Sippy"* and publishes a list (`keys: [...]`) of
@@ -162,33 +164,23 @@ removed from v1 scope):
 
 ## 5. Open questions
 
-- **Q1. Exact wire crypto in `spec/group-keys.md`.** Architecture is settled
-  (per-video hybrid PQ ML-KEM-768 + X25519 wrapping to identity-tied account
-  keys, encrypted key backup in `personal` space). Still to specify: exact
-  KDF/passphrase/recovery-key flow for `keyBackup`, envelope blob vs inline
-  array threshold in `encryptedMedia.key`, and key rotation / tinfoil-hat
-  in-space key record details.
-- **Q2. Encrypted `metadata` blob format.** Exact inner JSON schema (e.g.
-  `v`, `transcript: [{startMs, endMs, text}]`, optional `language`) and
-  `maxSize` (e.g. 1 MB) + AAD tag in `spec/media.md`.
-- **Q3. Size limits confirmation.** Confirm segment/init/poster/metadata
-  `maxSize` bounds against real encoder & transcript output before publishing,
-  since size limits cannot change once published.
-- **Q4. Deleting a waffle.** Deleting the record unreferences its blobs; verify
+- **Q1. Size limits confirmation.** Confirm segment/init/poster/metadata/envelope
+  `maxSize` bounds against real encoder, transcript and group-wrap output before
+  publishing, since size limits cannot change once published.
+- **Q2. Deleting a video.** Deleting the record unreferences its blobs; verify
   PDS blob GC behaviour for orphaned encrypted blobs.
 
 ## 6. Path to stable
 
-1. Settle Q1–Q3 (especially `spec/group-keys.md` for PQ key wrapping and
-   encrypted `metadata` inner format).
-2. Update the draft `.temp.` JSON schemas in `lexicons/app/waffle/temp/`
-   (remove `reaction.json`, drop plaintext `alt`, add `settings`, `personal`,
-   `declaration`, `metadata` blob, open `key` union, update `authBasic`) and
-   verify with `goat lex lint`.
-3. Update `core/atproto/groups/groups.go` from `skey: "self"` to `tid`, and
-   port `core/waffle` + apps to the updated shapes.
+1. Implement [group-keys.md](group-keys.md) and encrypted `metadata` (blob kind
+   4 in [media.md](media.md)) in `core/`.
+2. Update `core/atproto/groups/groups.go` from `skey: "self"` to `tid`, and
+   port `core/waffle` + apps to `settings`, `personal` (`bookmark`, `readState`,
+   `keyBackup`), `declaration`/`memberKey`, and `encryptedMedia.key`.
+3. Confirm Q1 size limits on real devices.
 4. Buy the production Sippy domain; rename `app.waffle.temp.*` once to the
-   final NSID authority and drop `plainMedia`.
+   final NSID authority, drop `plainMedia`, and make `encryptedMedia.key`
+   required.
 5. Switch the apps' OAuth scope to `include:<ns>.authBasic` + `blob:`.
 6. Run `goat lex lint` and `goat lex breaking` against published versions on
    every subsequent change.

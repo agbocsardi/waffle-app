@@ -1,0 +1,28 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.declaration",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "Optional public declaration signaling that this account uses Sippy and publishing its public post-quantum account keys so friends can invite by handle. Users who want to hide Sippy membership omit this record and publish keys inside private spaces via memberKey.",
+      "record": {
+        "type": "object",
+        "required": ["keys"],
+        "properties": {
+          "keys": {
+            "type": "array",
+            "description": "Active and historical public encryption keys for this account.",
+            "items": {
+              "type": "ref",
+              "ref": "app.waffle.temp.defs#publicKey"
+            },
+            "minLength": 1,
+            "maxLength": 16
+          }
+        }
+      }
+    }
+  }
+}

@@ -5,8 +5,8 @@
   "defs": {
     "main": {
       "type": "permission-set",
-      "title": "Waffle",
-      "detail": "Read and post video check-ins in your Waffle conversations.",
+      "title": "Sippy",
+      "detail": "Share encrypted video check-ins in your Sippy conversations and sync your personal list and encrypted key backup.",
       "permissions": [
         {
           "type": "permission",
@@ -15,7 +15,8 @@
           "authority": "*",
           "collection": [
             "app.waffle.temp.video",
-            "app.waffle.temp.reaction"
+            "app.waffle.temp.settings",
+            "app.waffle.temp.memberKey"
           ],
           "action": [
             "read",
@@ -24,6 +25,40 @@
             "delete"
           ],
           "manage": [
+            "create",
+            "update",
+            "delete"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "space",
+          "spaceType": "app.waffle.temp.personal",
+          "authority": "self",
+          "collection": [
+            "app.waffle.temp.bookmark",
+            "app.waffle.temp.readState",
+            "app.waffle.temp.keyBackup"
+          ],
+          "action": [
+            "read",
+            "create",
+            "update",
+            "delete"
+          ],
+          "manage": [
+            "create",
+            "update",
+            "delete"
+          ]
+        },
+        {
+          "type": "permission",
+          "resource": "repo",
+          "collection": [
+            "app.waffle.temp.declaration"
+          ],
+          "action": [
             "create",
             "update",
             "delete"

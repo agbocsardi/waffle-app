@@ -1,0 +1,40 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.settings",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "Shared conversation settings written inside a conversation space. Any member may write their own record; readers pick the newest updatedAt (tie-breaking by DID).",
+      "record": {
+        "type": "object",
+        "required": ["updatedAt"],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Optional conversation title, overriding a group's displayName when set (e.g. when a group hosts multiple spaces).",
+            "maxGraphemes": 100,
+            "maxLength": 1000
+          },
+          "days": {
+            "type": "array",
+            "description": "Shared check-in weekdays: 0 (Sunday) through 6 (Saturday). Omitted falls back to Wednesday.",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 6
+            },
+            "minLength": 1,
+            "maxLength": 7
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Client-declared time these settings were written; newest wins across members."
+          }
+        }
+      }
+    }
+  }
+}
