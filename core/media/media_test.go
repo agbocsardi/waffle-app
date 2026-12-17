@@ -364,16 +364,16 @@ func TestMetadataRoundTripAndSnippetAt(t *testing.T) {
 	if r := got.FormatReplySnippet(10000); r != "0:10" {
 		t.Fatalf("FormatReplySnippet(10000) = %q, want 0:10", r)
 	}
-	if r := got.FormatNoteReply(29500, "", "HAHAHHAA that's so funny"); r != "0:29 re:\"and then the cat jumped in the soup\"\nHAHAHHAA that's so funny" {
+	if r := got.FormatNoteReply(29500, "", "HAHAHHAA that's so funny"); r != "0:29 re:\"and then the cat jumped in the soup\"\n> HAHAHHAA that's so funny" {
 		t.Fatalf("FormatNoteReply(29500, note) = %q", r)
 	}
-	if r := got.FormatNoteReply(29500, "Anna", "wait really??"); r != "Anna 0:29 re:\"and then the cat jumped in the soup\"\nwait really??" {
+	if r := got.FormatNoteReply(29500, "Anna", "wait really??"); r != "Anna 0:29 re:\"and then the cat jumped in the soup\"\n> wait really??" {
 		t.Fatalf("FormatNoteReply(29500, sender+note) = %q", r)
 	}
-	if r := got.FormatNoteReply(10000, "", "wait is that the new flat??"); r != "0:10 wait is that the new flat??" {
+	if r := got.FormatNoteReply(10000, "", "wait is that the new flat??"); r != "0:10 > wait is that the new flat??" {
 		t.Fatalf("FormatNoteReply(10000, no transcript) = %q", r)
 	}
-	if r := got.FormatNoteReply(10000, "Anna", "congrats!"); r != "Anna 0:10 congrats!" {
+	if r := got.FormatNoteReply(10000, "Anna", "congrats!"); r != "Anna 0:10 > congrats!" {
 		t.Fatalf("FormatNoteReply(10000, sender, no transcript) = %q", r)
 	}
 	if r := got.FormatNoteReply(29500, "", "  "); r != `0:29 re:"and then the cat jumped in the soup"` {

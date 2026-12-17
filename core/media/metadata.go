@@ -133,13 +133,13 @@ func (m Metadata) FormatReplySnippet(positionMs int64) string {
 
 // FormatNoteReply formats a viewer's timestamped note for copying or sharing
 // into an external chat app (the After sheet). When a transcript segment covers
-// positionMs, it quotes it on the first line and places note on the next line:
+// positionMs, it quotes it on the first line and prefixes the comment with `>`:
 //
 //	0:29 re:"and then the cat jumped in the soup"
-//	HAHAHHAA that's so funny
+//	> HAHAHHAA that's so funny
 //
 // Without a transcript snippet it keeps the compact single-line form
-// (`0:29 HAHAHHAA that's so funny`). An optional sender label is prefixed when
+// (`0:29 > HAHAHHAA that's so funny`). An optional sender label is prefixed when
 // notes from multiple senders are copied together.
 func (m Metadata) FormatNoteReply(positionMs int64, sender, note string) string {
 	stamp := FormatTimestamp(positionMs)
@@ -154,12 +154,12 @@ func (m Metadata) FormatNoteReply(positionMs int64, sender, note string) string 
 		if body == "" {
 			return header
 		}
-		return header + "\n" + body
+		return header + "\n> " + body
 	}
 	if body == "" {
 		return prefix
 	}
-	return prefix + " " + body
+	return prefix + " > " + body
 }
 
 func cleanSnippet(s string) string {
