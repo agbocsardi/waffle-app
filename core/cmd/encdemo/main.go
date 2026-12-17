@@ -78,9 +78,6 @@ func run() error {
 		Media: waffle.Media{
 			Kind:   waffle.MediaKindEncrypted,
 			Scheme: media.Scheme,
-			// The placeholder key fields stand in for spec/group-keys.md. The
-			// demo key is public, so its name says where it came from.
-			KeyRef: "demo",
 		},
 	}
 

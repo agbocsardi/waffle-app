@@ -60,7 +60,7 @@ func TestParseVideoRecord(t *testing.T) {
 	videoCID, posterCID := cidOf(t, "video"), cidOf(t, "poster")
 	poster := blobJSON(posterCID, "image/jpeg", 56)
 	raw := plainVideoJSON(videoCID, "video/mp4", &poster,
-		`,"durationMs":42000,"aspectRatio":{"width":9,"height":16},"alt":"a cat on a keyboard"`)
+		`,"durationMs":42000,"aspectRatio":{"width":9,"height":16}`)
 
 	info, err := ParseVideoRecord(raw)
 	if err != nil {
@@ -75,7 +75,6 @@ func TestParseVideoRecord(t *testing.T) {
 		DurationMs:   42000,
 		AspectWidth:  9,
 		AspectHeight: 16,
-		Alt:          "a cat on a keyboard",
 		Playable:     true,
 	}
 	if *info != want {
@@ -91,7 +90,7 @@ func TestParseVideoRecordWithoutPoster(t *testing.T) {
 	if info.PosterCID != "" {
 		t.Fatalf("PosterCID = %q, want empty", info.PosterCID)
 	}
-	if info.AspectWidth != 0 || info.AspectHeight != 0 || info.Alt != "" {
+	if info.AspectWidth != 0 || info.AspectHeight != 0 {
 		t.Fatalf("optional fields = %+v, want zero", *info)
 	}
 }
@@ -199,12 +198,12 @@ func TestParseVideoRecordUnknownMedia(t *testing.T) {
 
 func TestParseVideoRecordForgivesCosmeticFields(t *testing.T) {
 	raw := plainVideoJSON(cidOf(t, "video"), "video/mp4", nil,
-		`,"durationMs":"soon","aspectRatio":{"width":0,"height":16},"alt":42`)
+		`,"durationMs":"soon","aspectRatio":{"width":0,"height":16}`)
 	info, err := ParseVideoRecord(raw)
 	if err != nil {
 		t.Fatalf("ParseVideoRecord: %v", err)
 	}
-	if info.DurationMs != 0 || info.AspectWidth != 0 || info.AspectHeight != 0 || info.Alt != "" {
+	if info.DurationMs != 0 || info.AspectWidth != 0 || info.AspectHeight != 0 {
 		t.Fatalf("malformed optional fields survived: %+v", *info)
 	}
 }

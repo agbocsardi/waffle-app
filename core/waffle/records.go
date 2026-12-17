@@ -6,10 +6,8 @@ package waffle
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"unicode/utf8"
 
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
 	"github.com/agbocsardi/waffle-app/core/blob"
@@ -43,9 +41,6 @@ const (
 	// MaxDurationMs is the longest plausible clip duration; anything longer is
 	// treated as unknown.
 	MaxDurationMs = 24 * 60 * 60 * 1000
-	// maxAltBytes and maxAltGraphemes mirror the lexicon's alt limits.
-	maxAltBytes     = 10000
-	maxAltGraphemes = 1000
 	// maxVideoBytes and maxPosterBytes mirror the lexicon's plainMedia blob
 	// maxSize limits.
 	maxVideoBytes  = 100000000
@@ -66,18 +61,12 @@ const (
 	// durationMs bounds.
 	minSegmentDurationMs = 1
 	maxSegmentDurationMs = 60000
-	// maxKeyRefBytes and maxWrappedKeyBytes mirror the lexicon's placeholder
-	// key fields' maxLength.
-	maxKeyRefBytes     = 512
-	maxWrappedKeyBytes = 512
 )
 
 // Media is the record's open media union, decoded to the shape the core can
 // use. Kind says which member it is. Plain media carries a single video blob;
-// encrypted media carries an init blob and the ordered segment list.
-//
-// WrappedKey and KeyRef are placeholders for how readers obtain the content
-// key; their meaning is defined by spec/group-keys.md.
+// encrypted media carries an init blob, the ordered segment list, optional
+// poster and metadata blobs, and an open key union (spec/group-keys.md).
 type Media struct {
 	// Kind is one of MediaKindPlain, MediaKindEncrypted or MediaKindUnknown.
 	Kind string
@@ -94,10 +83,10 @@ type Media struct {
 	Init spaces.BlobRef
 	// Segments are the encrypted segments of encrypted media, in play order.
 	Segments []Segment
-	// KeyRef names the group key the content key is wrapped under; placeholder.
-	KeyRef string
-	// WrappedKey is the content key wrapped under KeyRef; placeholder.
-	WrappedKey []byte
+	// Metadata is the optional encrypted private JSON blob (transcripts, etc.).
+	Metadata *spaces.BlobRef
+	// Key is the open union describing how readers obtain the per-video CEK.
+	Key *MediaKey
 }
 
 // Segment is one encrypted segment of a video.
@@ -158,15 +147,11 @@ type VideoRecord struct {
 	DurationMs int64 `json:"durationMs,omitempty"`
 	// AspectRatio is optional and cosmetic; a malformed value is dropped.
 	AspectRatio *AspectRatio `json:"aspectRatio,omitempty"`
-	// Alt is the accessibility description, optional and cosmetic; a value
-	// over the lexicon's limits is dropped.
-	Alt string `json:"alt,omitempty"`
 }
 
 // UnmarshalJSON decodes a video record while forgiving its optional cosmetic
-// fields. Records come from untrusted repositories: a broken duration, aspect
-// ratio or alt in an otherwise valid record must not make its video
-// unreadable.
+// fields. Records come from untrusted repositories: a broken duration or aspect
+// ratio in an otherwise valid record must not make its video unreadable.
 func (v *VideoRecord) UnmarshalJSON(data []byte) error {
 	aux := struct {
 		Type        string          `json:"$type"`
@@ -174,7 +159,6 @@ func (v *VideoRecord) UnmarshalJSON(data []byte) error {
 		Media       Media           `json:"media"`
 		DurationMs  json.RawMessage `json:"durationMs"`
 		AspectRatio json.RawMessage `json:"aspectRatio"`
-		Alt         json.RawMessage `json:"alt"`
 	}{}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -184,7 +168,6 @@ func (v *VideoRecord) UnmarshalJSON(data []byte) error {
 	v.Media = aux.Media
 	v.DurationMs = decodeDurationMs(aux.DurationMs)
 	v.AspectRatio = decodeAspectRatio(aux.AspectRatio)
-	v.Alt = decodeAlt(aux.Alt)
 	return nil
 }
 
@@ -252,6 +235,11 @@ func (m Media) validateEncrypted() error {
 			return fmt.Errorf("segment %d blob: %w", i, err)
 		}
 	}
+	if m.Key != nil {
+		if err := m.Key.validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -267,14 +255,14 @@ func (m *Media) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 	var envelope struct {
-		Type       string          `json:"$type"`
-		Video      json.RawMessage `json:"video"`
-		Poster     json.RawMessage `json:"poster"`
-		Scheme     json.RawMessage `json:"scheme"`
-		Init       json.RawMessage `json:"init"`
-		Segments   json.RawMessage `json:"segments"`
-		KeyRef     json.RawMessage `json:"keyRef"`
-		WrappedKey json.RawMessage `json:"wrappedKey"`
+		Type     string          `json:"$type"`
+		Video    json.RawMessage `json:"video"`
+		Poster   json.RawMessage `json:"poster"`
+		Scheme   json.RawMessage `json:"scheme"`
+		Init     json.RawMessage `json:"init"`
+		Segments json.RawMessage `json:"segments"`
+		Metadata json.RawMessage `json:"metadata"`
+		Key      json.RawMessage `json:"key"`
 	}
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return err
@@ -298,14 +286,16 @@ func (m *Media) UnmarshalJSON(data []byte) error {
 		if m.Poster != nil && !validPoster(*m.Poster, MediaKindEncrypted) {
 			m.Poster = nil
 		}
-		m.KeyRef = decodeString(envelope.KeyRef)
-		// Both placeholder key fields are optional and not yet defined, so a
-		// broken one is dropped like a cosmetic field: the reader simply has
-		// no key.
-		if len(m.KeyRef) > maxKeyRefBytes {
-			m.KeyRef = ""
+		m.Metadata = decodeBlobRefPtr(envelope.Metadata)
+		if m.Metadata != nil && validateBlob(*m.Metadata, octetStreamMime, maxMetadataBlobBytes) != nil {
+			m.Metadata = nil
 		}
-		m.WrappedKey = decodeBytes(envelope.WrappedKey)
+		if len(envelope.Key) > 0 && string(bytes.TrimSpace(envelope.Key)) != "null" {
+			var k MediaKey
+			if err := json.Unmarshal(envelope.Key, &k); err == nil && k.Kind != "" {
+				m.Key = &k
+			}
+		}
 	default:
 		m.Kind = MediaKindUnknown
 	}
@@ -331,21 +321,15 @@ func (m Media) MarshalJSON() ([]byte, error) {
 		for i, segment := range m.Segments {
 			segments[i] = segmentJSON{segment.Blob, segment.DurationMs}
 		}
-		var wrappedKey *atprotoBytes
-		if m.WrappedKey != nil {
-			// Standard base64 without padding: Go atproto tooling reads it
-			// unpadded and fails on padding.
-			wrappedKey = &atprotoBytes{base64.RawStdEncoding.EncodeToString(m.WrappedKey)}
-		}
 		return json.Marshal(struct {
-			Type       string          `json:"$type"`
-			Scheme     string          `json:"scheme"`
-			Init       spaces.BlobRef  `json:"init"`
-			Segments   []segmentJSON   `json:"segments"`
-			Poster     *spaces.BlobRef `json:"poster,omitempty"`
-			KeyRef     string          `json:"keyRef,omitempty"`
-			WrappedKey *atprotoBytes   `json:"wrappedKey,omitempty"`
-		}{TypeEncryptedMedia, m.Scheme, m.Init, segments, m.Poster, m.KeyRef, wrappedKey})
+			Type     string          `json:"$type"`
+			Scheme   string          `json:"scheme"`
+			Init     spaces.BlobRef  `json:"init"`
+			Segments []segmentJSON   `json:"segments"`
+			Poster   *spaces.BlobRef `json:"poster,omitempty"`
+			Metadata *spaces.BlobRef `json:"metadata,omitempty"`
+			Key      *MediaKey       `json:"key,omitempty"`
+		}{TypeEncryptedMedia, m.Scheme, m.Init, segments, m.Poster, m.Metadata, m.Key})
 	default:
 		return []byte("{}"), nil
 	}
@@ -416,31 +400,6 @@ func decodeString(raw json.RawMessage) string {
 	return value
 }
 
-// decodeBytes decodes an atproto `bytes` value, {"$bytes": "<standard base64>"},
-// padded or not (the atproto data model uses RFC 4648 §4 base64, and writers
-// differ on padding). A value that is not that shape, is not standard base64 or
-// exceeds the lexicon's maxLength is dropped, since the wrap is a placeholder
-// and the record is still readable without it.
-func decodeBytes(raw json.RawMessage) []byte {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
-	}
-	var wrapper struct {
-		Bytes *string `json:"$bytes"`
-	}
-	if err := json.Unmarshal(raw, &wrapper); err != nil || wrapper.Bytes == nil {
-		return nil
-	}
-	decoded, err := base64.StdEncoding.DecodeString(*wrapper.Bytes)
-	if err != nil {
-		decoded, err = base64.RawStdEncoding.DecodeString(*wrapper.Bytes)
-	}
-	if err != nil || len(decoded) > maxWrappedKeyBytes {
-		return nil
-	}
-	return decoded
-}
-
 func decodeBlobRef(raw json.RawMessage) spaces.BlobRef {
 	var ref spaces.BlobRef
 	if len(raw) == 0 {
@@ -509,24 +468,4 @@ func decodePositiveInt(raw json.RawMessage) (int64, bool) {
 		return 0, false
 	}
 	return value, true
-}
-
-// decodeAlt keeps the description only within the lexicon's limits; a broken
-// one is dropped, since the field is cosmetic. Graphemes are counted as runes:
-// the Go standard library has no grapheme segmentation, so a value made of
-// combining sequences can be dropped more readily than strictly required. With
-// rune counting the grapheme limit always fires first for valid UTF-8 text, so
-// maxLength is kept only as the lexicon's other hard bound.
-func decodeAlt(raw json.RawMessage) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var alt string
-	if err := json.Unmarshal(raw, &alt); err != nil {
-		return ""
-	}
-	if len(alt) > maxAltBytes || utf8.RuneCountInString(alt) > maxAltGraphemes {
-		return ""
-	}
-	return alt
 }

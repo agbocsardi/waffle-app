@@ -255,7 +255,6 @@ func snowglobeEncryptedMedia(init spaces.BlobRef, segments []spaces.BlobRef, pos
 		Init:     init,
 		Segments: list,
 		Poster:   poster,
-		KeyRef:   "placeholder",
 	}
 }
 

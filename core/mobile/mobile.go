@@ -29,7 +29,6 @@ type VideoInfo struct {
 	DurationMs   int64
 	AspectWidth  int64
 	AspectHeight int64
-	Alt          string
 	// SegmentCount is the number of encrypted segments; zero for other media.
 	SegmentCount int64
 	// Playable reports whether this build can play the media: plain media with
@@ -62,7 +61,6 @@ func ParseVideoRecord(raw []byte) (*VideoInfo, error) {
 		CreatedAt:    record.CreatedAt,
 		MediaKind:    record.Media.Kind,
 		DurationMs:   record.DurationMs,
-		Alt:          record.Alt,
 		SegmentCount: int64(len(record.Media.Segments)),
 		Playable:     record.Media.Playable(),
 	}

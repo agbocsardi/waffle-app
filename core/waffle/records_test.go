@@ -2,7 +2,6 @@ package waffle
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/agbocsardi/waffle-app/core/blob"
+	"github.com/agbocsardi/waffle-app/core/groupkeys"
 	"github.com/agbocsardi/waffle-app/core/media"
 )
 
@@ -51,7 +51,7 @@ func decodeRecord(t *testing.T, raw []byte) VideoRecord {
 
 func TestVideoRecordPlainRoundTrip(t *testing.T) {
 	poster := blobJSON(cidOf(t, "poster"), "image/jpeg", 56)
-	raw := plainRecord(t, VideoMimeType, &poster, `,"durationMs":42000,"aspectRatio":{"width":9,"height":16},"alt":"a cat on a keyboard"`)
+	raw := plainRecord(t, VideoMimeType, &poster, `,"durationMs":42000,"aspectRatio":{"width":9,"height":16}`)
 
 	record := decodeRecord(t, raw)
 	if err := record.Validate(); err != nil {
@@ -72,9 +72,6 @@ func TestVideoRecordPlainRoundTrip(t *testing.T) {
 	if record.AspectRatio == nil || record.AspectRatio.Width != 9 || record.AspectRatio.Height != 16 {
 		t.Fatalf("AspectRatio = %+v, want 9x16", record.AspectRatio)
 	}
-	if record.Alt != "a cat on a keyboard" {
-		t.Fatalf("Alt = %q", record.Alt)
-	}
 
 	// A record the core reads must marshal back to the same shape it read.
 	again, err := json.Marshal(record)
@@ -94,7 +91,6 @@ func equalRecords(a, b VideoRecord) bool {
 	return a.Type == b.Type &&
 		a.CreatedAt == b.CreatedAt &&
 		a.DurationMs == b.DurationMs &&
-		a.Alt == b.Alt &&
 		equalMedia(a.Media, b.Media)
 }
 
@@ -103,13 +99,19 @@ func equalMedia(a, b Media) bool {
 	if (aP == nil) != (bP == nil) || (aP != nil && *aP != *bP) {
 		return false
 	}
+	aM, bM := a.Metadata, b.Metadata
+	if (aM == nil) != (bM == nil) || (aM != nil && *aM != *bM) {
+		return false
+	}
+	aK, bK := a.Key, b.Key
+	if (aK == nil) != (bK == nil) || (aK != nil && *aK != *bK) {
+		return false
+	}
 	return a.Kind == b.Kind &&
 		a.Video == b.Video &&
 		a.Scheme == b.Scheme &&
 		a.Init == b.Init &&
-		slices.Equal(a.Segments, b.Segments) &&
-		a.KeyRef == b.KeyRef &&
-		bytes.Equal(a.WrappedKey, b.WrappedKey)
+		slices.Equal(a.Segments, b.Segments)
 }
 
 func TestVideoRecordPlainPosterOptional(t *testing.T) {
@@ -200,11 +202,12 @@ func encryptedRecord(t *testing.T, mediaJSON string) []byte {
 }
 
 func TestVideoRecordEncryptedRoundTrip(t *testing.T) {
-	wrapped := base64.StdEncoding.EncodeToString([]byte("wrapped content key"))
 	mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
 		`[`+encryptedSegment(t, "seg0", 6000)+`,`+encryptedSegment(t, "seg1", 5000)+`,`+encryptedSegment(t, "seg2", 1234)+`]`,
 		`,"poster":`+blobJSON(cidOf(t, "encrypted-poster"), octetStream, 4096)+
-			`,"keyRef":"group-key-epoch-1","wrappedKey":{"$bytes":"`+wrapped+`"}`)
+			`,"metadata":`+blobJSON(cidOf(t, "encrypted-meta"), octetStream, 2048)+
+			`,"key":{"$type":"`+TypeRecipientEnvelopeKey+`","scheme":"`+groupkeys.SchemeHybridMlKem768X25519V1+
+			`","envelope":`+blobJSON(cidOf(t, "pq-envelope"), octetStream, 17000)+`}`)
 
 	record := decodeRecord(t, encryptedRecord(t, mediaJSON))
 	if err := record.Validate(); err != nil {
@@ -234,11 +237,11 @@ func TestVideoRecordEncryptedRoundTrip(t *testing.T) {
 	if record.Media.Poster == nil || record.Media.Poster.Size != 4096 {
 		t.Fatalf("Media.Poster = %+v, want the encrypted poster", record.Media.Poster)
 	}
-	if record.Media.KeyRef != "group-key-epoch-1" {
-		t.Fatalf("Media.KeyRef = %q", record.Media.KeyRef)
+	if record.Media.Metadata == nil || record.Media.Metadata.Size != 2048 {
+		t.Fatalf("Media.Metadata = %+v, want the encrypted metadata blob", record.Media.Metadata)
 	}
-	if string(record.Media.WrappedKey) != "wrapped content key" {
-		t.Fatalf("Media.WrappedKey = %q", record.Media.WrappedKey)
+	if record.Media.Key == nil || record.Media.Key.Kind != MediaKeyKindRecipientEnvelope || record.Media.Key.Envelope.Size != 17000 {
+		t.Fatalf("Media.Key = %+v", record.Media.Key)
 	}
 	if !record.Media.Playable() {
 		t.Fatal("Playable = false for media of the known scheme")
@@ -251,21 +254,6 @@ func TestVideoRecordEncryptedRoundTrip(t *testing.T) {
 	}
 	if got := decodeRecord(t, again); !equalRecords(got, record) {
 		t.Fatalf("round trip lost data:\n got %+v\nwant %+v", got.Media, record.Media)
-	}
-	// The wrapped key is an atproto bytes value, not a base64 string.
-	var reMarshal struct {
-		Media struct {
-			WrappedKey struct {
-				Bytes string `json:"$bytes"`
-			} `json:"wrappedKey"`
-		} `json:"media"`
-	}
-	if err := json.Unmarshal(again, &reMarshal); err != nil {
-		t.Fatalf("re-decode: %v", err)
-	}
-	// The input was padded; the core writes atproto bytes unpadded.
-	if reMarshal.Media.WrappedKey.Bytes != strings.TrimRight(wrapped, "=") {
-		t.Fatalf("wrappedKey = %q, want $bytes %q", reMarshal.Media.WrappedKey.Bytes, wrapped)
 	}
 }
 
@@ -413,61 +401,35 @@ func TestVideoRecordDropsInvalidEncryptedPoster(t *testing.T) {
 	}
 }
 
-func TestVideoRecordDecodesWrappedKey(t *testing.T) {
-	key := bytes.Repeat([]byte{7}, 32)
-	encoded := base64.StdEncoding.EncodeToString(key)
-
-	cases := map[string]struct {
-		value string
-		want  []byte
-	}{
-		"valid":           {`{"$bytes":"` + encoded + `"}`, key},
-		"empty":           {`{"$bytes":""}`, []byte{}},
-		"bad base64":      {`{"$bytes":"!!!!"}`, nil},
-		"unpadded base64": {`{"$bytes":"` + strings.TrimRight(encoded, "=") + `"}`, key},
-		"url-safe base64": {`{"$bytes":"-_-_"}`, nil},
-		"missing member":  {`{}`, nil},
-		"not an object":   {`"` + encoded + `"`, nil},
-		"not a string":    {`{"$bytes":42}`, nil},
-		"null":            {`null`, nil},
-		"too long":        {`{"$bytes":"` + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, maxWrappedKeyBytes+1)) + `"}`, nil},
+func TestVideoRecordDropsInvalidMetadataAndAcceptsUnknownKey(t *testing.T) {
+	// Invalid optional metadata blob (wrong mime or oversized) is dropped rather than failing playback.
+	badMeta := blobJSON(cidOf(t, "meta"), "application/json", 128)
+	rec := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		encryptedSegmentsJSON(t, 1), `,"metadata":`+badMeta)))
+	if rec.Media.Metadata != nil {
+		t.Fatalf("invalid metadata blob kept: %+v", rec.Media.Metadata)
 	}
-	for name, c := range cases {
-		t.Run(name, func(t *testing.T) {
-			mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
-				encryptedSegmentsJSON(t, 1), `,"wrappedKey":`+c.value)
-			record := decodeRecord(t, encryptedRecord(t, mediaJSON))
-			if !bytes.Equal(record.Media.WrappedKey, c.want) {
-				t.Fatalf("WrappedKey = %q, want %q", record.Media.WrappedKey, c.want)
-			}
-			// A missing wrap is not a broken record: it only leaves the reader
-			// without the key, and its meaning is still undecided.
-			if err := record.Validate(); err != nil {
-				t.Fatalf("Validate: %v", err)
-			}
-		})
+	if err := rec.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
 	}
 
-	// A wrapped key at maxLength is kept.
-	atLimit := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, maxWrappedKeyBytes))
-	mediaJSON := encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
-		encryptedSegmentsJSON(t, 1), `,"wrappedKey":{"$bytes":"`+atLimit+`"}`)
-	if got := decodeRecord(t, encryptedRecord(t, mediaJSON)).Media.WrappedKey; len(got) != maxWrappedKeyBytes {
-		t.Fatalf("wrapped key at maxLength = %d bytes, want %d", len(got), maxWrappedKeyBytes)
+	// Open key union: unrecognized future key type decodes cleanly.
+	unkKey := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		encryptedSegmentsJSON(t, 1), `,"key":{"$type":"app.waffle.temp.defs#futureMlsKey"}`)))
+	if unkKey.Media.Key == nil || unkKey.Media.Key.Kind != MediaKeyKindUnknown {
+		t.Fatalf("Key = %+v, want unknown", unkKey.Media.Key)
 	}
-}
+	if err := unkKey.Validate(); err != nil {
+		t.Fatalf("Validate with unknown key: %v", err)
+	}
 
-func TestVideoRecordDropsOverlongKeyRef(t *testing.T) {
-	atLimit := strings.Repeat("k", maxKeyRefBytes)
-	kept := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
-		encryptedSegmentsJSON(t, 1), `,"keyRef":"`+atLimit+`"`)))
-	if kept.Media.KeyRef != atLimit {
-		t.Fatal("keyRef at maxLength dropped")
-	}
-	tooLong := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
-		encryptedSegmentsJSON(t, 1), `,"keyRef":"`+atLimit+`x"`)))
-	if tooLong.Media.KeyRef != "" {
-		t.Fatalf("overlong keyRef kept: %d bytes", len(tooLong.Media.KeyRef))
+	// Oversized key envelope blob is rejected by Validate.
+	badEnv := blobJSON(cidOf(t, "huge-env"), octetStream, maxEnvelopeBlobBytes+1)
+	badKeyRec := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
+		encryptedSegmentsJSON(t, 1), `,"key":{"$type":"`+TypeRecipientEnvelopeKey+`","scheme":"`+
+			groupkeys.SchemeHybridMlKem768X25519V1+`","envelope":`+badEnv+`}`)))
+	if err := badKeyRec.Validate(); err == nil {
+		t.Fatal("Validate accepted oversized key envelope blob")
 	}
 }
 
@@ -560,35 +522,6 @@ func TestVideoRecordForgivesMalformedAspectRatio(t *testing.T) {
 	}
 }
 
-func TestVideoRecordForgivesMalformedAlt(t *testing.T) {
-	// Approximating graphemes with runes means maxGraphemes fires first for any
-	// valid UTF-8 text; maxLength is the lexicon's other hard bound.
-	cases := map[string]string{
-		"too many graphemes":           `"` + strings.Repeat("a", maxAltGraphemes+1) + `"`,
-		"too many graphemes multibyte": `"` + strings.Repeat("é", maxAltGraphemes+1) + `"`,
-		"not a string":                 `42`,
-		"object":                       `{}`,
-		"null":                         `null`,
-	}
-	for name, value := range cases {
-		t.Run(name, func(t *testing.T) {
-			record := decodeRecord(t, plainRecord(t, VideoMimeType, nil, `,"alt":`+value))
-			if record.Alt != "" {
-				t.Fatalf("Alt kept a malformed value: %q", record.Alt)
-			}
-			if err := record.Validate(); err != nil {
-				t.Fatalf("Validate: %v", err)
-			}
-		})
-	}
-
-	// A value at the grapheme limit is kept.
-	atGraphemeLimit := `"` + strings.Repeat("é", maxAltGraphemes) + `"`
-	if got := decodeRecord(t, plainRecord(t, VideoMimeType, nil, `,"alt":`+atGraphemeLimit)); got.Alt == "" {
-		t.Fatal("Alt at maxGraphemes dropped")
-	}
-}
-
 func TestVideoRecordRejectsMissingMedia(t *testing.T) {
 	for name, raw := range map[string]string{
 		"absent": `{"$type":"` + CollectionVideo + `","createdAt":"2026-01-01T00:00:00Z"}`,
@@ -663,11 +596,15 @@ func TestVideoRecordDropsPosterOutsideLexicon(t *testing.T) {
 	}
 }
 
-func TestVideoRecordWrappedKeyMarshalsUnpadded(t *testing.T) {
+func TestAtprotoBytesMarshalUnpadded(t *testing.T) {
 	// atproto bytes are standard base64; Go atproto tooling reads it unpadded
 	// and fails on padding, so the core writes it unpadded.
-	key := []byte{1, 2, 3, 4}
-	out, err := json.Marshal(Media{Kind: MediaKindEncrypted, WrappedKey: key})
+	out, err := json.Marshal(PublicKeyEntry{
+		KeyID:     "0123456789abcdef0123456789abcdef",
+		Algorithm: groupkeys.SchemeHybridMlKem768X25519V1,
+		PublicKey: []byte{1, 2, 3, 4},
+		CreatedAt: "2026-12-17T18:00:00Z",
+	})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
