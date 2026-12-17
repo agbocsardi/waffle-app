@@ -19,12 +19,13 @@ not yet been updated to match the 2026-12-17 decisions (see §6).
 | Namespace | `app.waffle.temp.*` until the production Sippy domain is bought | Third-party use effectively freezes a lexicon. `.temp.` signals "not stable" and keeps us free to rename once (e.g. `app.sippy.*`). |
 | A video check-in | A single encrypted video. Nothing else is required | Product: a check-in is just a video. |
 | Space layout (2026-12-17) | **One** unified `conversation` space (`key: "tid"`) for 1:1s, `atgrp` groups, and solo staging — plus **one** `personal` space (`key: "literal:self"`) per user | Groups aren't artificially capped at one conversation; `atgrp`'s `getGroup` lists spaces anyway. `personal` syncs each user's convo list and unread state across iOS/Android/web and alt clients. Note: `core/atproto/groups/groups.go` currently uses `skey: "self"` and must switch to `tid`. |
+| Personal space split (2026-12-17) | Two sidecar collections sharing the same `rkey` (`tid`): `bookmark` (cold: `space`, `joinedAt`, future `muted`/`archived`) and `readState` (hot: `lastSeenAt`) | Prevents frequent `lastSeenAt` writes from clobbering cold prefs or alt-client fields across devices, with negligible overhead (parallel `listRecords` to the user's own PDS). |
 | Shared convo settings (2026-12-17) | Shared `settings` record (`rkey: "literal:self"`) inside `conversation`: optional `title`, `days`, plus `updatedAt`; **latest-wins** | Waffle days are shared by the conversation, and a group with multiple Sippy spaces needs per-space titles. Any member can write their own `settings` (`rkey: "self"`); apps pick the newest `updatedAt` (tie-break by DID) — chill UX, lets either friend in a 1:1 change days. |
 | Encryption (2026-12-17) | **E2EE-only in the stable schema** (`plainMedia` dropped before stable; `media` stays an open union) | Spaces give access control, not confidentiality: PDSes and authorised apps can read plaintext space data. Dropping `plainMedia` in stable makes privacy a hard guarantee. |
 | Plaintext metadata (2026-12-17) | **Drop plaintext `alt`**; keep only `createdAt` + optional `durationMs` and `aspectRatio` in the clear | Plaintext `alt` leaks private video content to PDSes. Rounds/weeks are derived in `core/` from `createdAt`, never stored. |
 | Media format (2026-12-10) | HEVC + AAC, stored like HLS: an encrypted init blob plus ~6 s encrypted segment blobs, listed in the record | Seeking fetches one small blob, no per-blob PDS limit matters, no hard length cut-off. See [media.md](media.md). |
 | Encrypted `metadata` blob (2026-12-17) | Optional `metadata` blob (`application/octet-stream`) on `encryptedMedia`, sealed with the per-video AES-256-GCM key | Stores on-device timestamped transcripts (for copyable `0:29 re:"<snippet>"` reply snippets) and any future private per-video metadata with zero PDS leaks and without bloating repo JSON or changing the lexicon. |
-| Key wrapping / PQ readiness (2026-12-17) | Replace flat `keyRef`/`wrappedKey` placeholders with an **open `key` union** on `encryptedMedia` | AES-256-GCM blobs are already quantum-resistant; key exchange/wrapping is what needs PQ (e.g. hybrid ML-KEM-768/1024 + X25519 or PQ-MLS). The old `wrappedKey` `maxLength: 512` would have locked out ML-KEM ciphertexts (~1.1–1.6 KB). An open `key` union decouples media sealing from key delivery so PQ schemes plug in cleanly without breaking `video`. |
+| Key wrapping / PQ readiness (2026-12-17) | **Per-video hybrid PQ wrapping** (ML-KEM-768 + X25519) via an **open `key` union** on `encryptedMedia`, with **identity-tied account keys** (encrypted backup in `personal` space) | AES-256-GCM blobs are already quantum-resistant; hybrid ML-KEM-768 + X25519 (Go stdlib `crypto/mlkem`) makes key wrapping PQ too, with zero ordering server (unlike MLS, impossible to fork!). Identity-tied keys (1 wrap per member, ~1.2 KB each) keep iOS, Android, web, and alt clients seamlessly in sync. Keeping `keys: [...]` as a list supports rotation and future multi-device without schema changes, and the open `key` union leaves room for PQ-MLS later. |
 | Reactions & replies (2026-12-17) | **Drop `reaction` from v1**; use copyable timestamped transcript snippets into external chat apps | Keeps v1 small and avoids turning Sippy into another chat app. Adding a new `reaction` collection later is always non-breaking. |
 | Public `declaration` (2026-12-17) | Optional `declaration` (`rkey: "literal:self"`) in user's public repo (Germ style) | Publishes *"I use Sippy"* + public PQ device keys so friends can invite by handle. Optional: privacy-maximalist users can omit it and join via out-of-band invite links + in-space device keys. |
 
@@ -93,19 +94,26 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 
 - `key: "literal:self"`: one per user, created under
   `com.atproto.personalspace.policy` (readable only by the account owner).
-- Syncs personal state across iOS, Android, web, and alt clients:
-  - Conversation list (`space` URIs the user has created or joined)
-  - Per-conversation `lastSeenAt` (unread state) and future personal prefs
-    (mute/pin/archive).
-- Exact record/collection split to be finalized (see Q2).
+- Collections syncing across iOS, Android, web, and alt clients:
+  - `app.waffle.temp.bookmark` (`key: "tid"`): cold membership record — `space`
+    (required `at:space/...` URI), `joinedAt` (required datetime), and future
+    optional prefs (`muted`, `archived`, default `false`).
+  - `app.waffle.temp.readState` (`key: "tid"`): hot unread cursor sharing the
+    same `rkey` as its `bookmark` — `lastSeenAt` (required datetime). Orphaned
+    `readState` records without a matching `bookmark` are ignored by readers.
+  - `app.waffle.temp.keyBackup` (`key: "tid"` or `"literal:self"`): passphrase /
+    recovery-key encrypted copy of the user's PQ account private key(s) so any
+    device or alt client unlocks full history while keeping the PDS blind.
 
 ### Public Repo: `app.waffle.temp.declaration` (`type: "record"`) *(planned, optional)*
 
 - `key: "literal:self"` in the user's public repo (Germ pattern).
-- Signals *"this account uses Sippy"* and publishes the user's public PQ device
-  key bundle so friends can invite them by handle.
+- Signals *"this account uses Sippy"* and publishes a list (`keys: [...]`) of
+  the user's public PQ account key(s) (`keyId`, algorithm token, public key
+  bytes) so friends can invite them by handle — a list allows clean key
+  rotation over time.
 - Optional: users who want to hide even Sippy membership omit this record and
-  join via out-of-band invite links + in-space device keys.
+  join via out-of-band invite links + in-space public key records.
 
 ### Shared definitions: `app.waffle.temp.defs`
 
@@ -154,27 +162,25 @@ removed from v1 scope):
 
 ## 5. Open questions
 
-- **Q1. Group key management & PQ scheme (`spec/group-keys.md`).** Concrete
-  crypto protocol for the open `key` union on `encryptedMedia` (and key
-  packages in `declaration` / in-space records): hybrid PQ per-device wrapping
-  (e.g. ML-KEM-768 + X25519, Go stdlib `crypto/mlkem`) vs PQ-MLS.
-- **Q2. Personal space record layout.** Exact collection(s) inside `personal`:
-  one record per conversation (`space` URI + `lastSeenAt` + prefs) vs splitting
-  rarely-changed membership from frequently-updated `readState` (sidecar with
-  same `rkey`).
-- **Q3. Encrypted `metadata` blob format.** Exact inner JSON schema (e.g.
+- **Q1. Exact wire crypto in `spec/group-keys.md`.** Architecture is settled
+  (per-video hybrid PQ ML-KEM-768 + X25519 wrapping to identity-tied account
+  keys, encrypted key backup in `personal` space). Still to specify: exact
+  KDF/passphrase/recovery-key flow for `keyBackup`, envelope blob vs inline
+  array threshold in `encryptedMedia.key`, and key rotation / tinfoil-hat
+  in-space key record details.
+- **Q2. Encrypted `metadata` blob format.** Exact inner JSON schema (e.g.
   `v`, `transcript: [{startMs, endMs, text}]`, optional `language`) and
   `maxSize` (e.g. 1 MB) + AAD tag in `spec/media.md`.
-- **Q4. Size limits confirmation.** Confirm segment/init/poster/metadata
+- **Q3. Size limits confirmation.** Confirm segment/init/poster/metadata
   `maxSize` bounds against real encoder & transcript output before publishing,
   since size limits cannot change once published.
-- **Q5. Deleting a waffle.** Deleting the record unreferences its blobs; verify
+- **Q4. Deleting a waffle.** Deleting the record unreferences its blobs; verify
   PDS blob GC behaviour for orphaned encrypted blobs.
 
 ## 6. Path to stable
 
-1. Settle Q1–Q4 (especially `spec/group-keys.md` for PQ key wrapping and
-   Personal Space layout).
+1. Settle Q1–Q3 (especially `spec/group-keys.md` for PQ key wrapping and
+   encrypted `metadata` inner format).
 2. Update the draft `.temp.` JSON schemas in `lexicons/app/waffle/temp/`
    (remove `reaction.json`, drop plaintext `alt`, add `settings`, `personal`,
    `declaration`, `metadata` blob, open `key` union, update `authBasic`) and
