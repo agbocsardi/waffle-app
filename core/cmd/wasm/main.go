@@ -18,20 +18,20 @@ import (
 
 type request struct {
 	Offline                                                  bool
-	Op, Origin, Input, Callback, DID, TargetDID, Space, RKey string
-	Pending                                                  browser.Pending
-	Record                                                   waffle.VideoRecord
-	Metadata                                                 media.Metadata
-	Bookmark                                                 waffle.BookmarkRecord
-	ReadState                                                waffle.ReadStateRecord
-	KeyBackup                                                waffle.KeyBackupRecord
-	Settings                                                 waffle.SettingsRecord
-	MemberKey                                                waffle.MemberKeyRecord
-	Declaration                                              waffle.DeclarationRecord
-	Key                                                      []byte
-	Index      int
-	PositionMs int64
-	Durations  []int64
+	Op, Origin, Input, Callback, DID, TargetDID, Space, RKey, Query, Cursor string
+	Pending                                                                 browser.Pending
+	Record                                                                  waffle.VideoRecord
+	Metadata                                                                media.Metadata
+	Bookmark                                                                waffle.BookmarkRecord
+	ReadState                                                               waffle.ReadStateRecord
+	KeyBackup                                                               waffle.KeyBackupRecord
+	Settings                                                                waffle.SettingsRecord
+	MemberKey                                                               waffle.MemberKeyRecord
+	Declaration                                                             waffle.DeclarationRecord
+	Key                                                                     []byte
+	Index, Limit                                                            int
+	PositionMs                                                              int64
+	Durations                                                               []int64
 }
 
 var (
@@ -79,6 +79,12 @@ func run(q request, data []byte) (any, error) {
 		return q.Record.OpenMetadata(q.Key, data)
 	case "formatReply":
 		return q.Metadata.FormatReplySnippet(q.PositionMs), nil
+	case "searchHandles":
+		return browser.SearchHandles(ctx, q.Query, q.Limit)
+	case "getProfile":
+		return browser.FetchProfile(ctx, q.Input)
+	case "getFollows":
+		return browser.FetchFollows(ctx, q.Input, q.Cursor, q.Limit)
 	case "login", "complete":
 		client, err = browser.New(q.Origin)
 		if err != nil {
