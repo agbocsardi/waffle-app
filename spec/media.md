@@ -56,14 +56,15 @@ recording is possible later.
 | `init` | yes | encrypted init blob |
 | `segments` | yes | ordered list of `{ blob, durationMs }`, 1 to 1000 entries |
 | `poster` | no | encrypted still frame (JPEG) |
-| `keyRef`, `wrappedKey` | for now | how readers get the content key; placeholder until `spec/group-keys.md` |
+| `metadata` | no | encrypted private JSON blob (on-device timestamped transcript and future per-video metadata) |
+| `key` | yes (target) | open union describing how readers obtain the per-video CEK; see [group-keys.md](group-keys.md) (`keyRef`/`wrappedKey` remain temporary placeholders in `core/waffle` until ported) |
 
 A segment's start time is the sum of the durations before it; it is computed by
 the core, never stored, so the record cannot disagree with itself. Blob
 references are content hashes (CIDs), so no segment can be swapped.
 
 All blobs are `application/octet-stream`: init ≤ 200 kB, segment ≤ 5 MB, poster
-≤ 1.1 MB. Segment durations are 1 ms to 60 s.
+≤ 1.1 MB, metadata ≤ 1 MB. Segment durations are 1 ms to 60 s.
 
 `plainMedia` (one unencrypted `video/mp4`) stays for development and tests only.
 The apps never publish it.
@@ -75,18 +76,18 @@ sealer and opener; this section is the contract for anyone building these blobs
 outside it.
 
 - Each waffle gets a fresh random 256-bit content key.
-- Every blob (init, each segment, poster) is sealed separately with AES-256-GCM
-  under that key. The sealed bytes are the ciphertext plus the 16-byte tag, so
-  encryption adds 16 bytes per blob and compresses nothing; video is compressed
-  before it is encrypted.
+- Every blob (init, each segment, poster, optional metadata) is sealed
+  separately with AES-256-GCM under that key. The sealed bytes are the
+  ciphertext plus the 16-byte tag, so encryption adds 16 bytes per blob and
+  compresses nothing; video is compressed before it is encrypted.
 - The 12-byte nonce is derived from the blob's place and never stored; a sealed
   blob is exactly `ciphertext ‖ tag`:
 
   | Nonce bytes | Value |
   | --- | --- |
-  | 0 | blob kind: 1 init, 2 segment, 3 poster |
+  | 0 | blob kind: 1 init, 2 segment, 3 poster, 4 metadata |
   | 1–3 | zero |
-  | 4–11 | segment index as uint64 big-endian; 0 for init and poster |
+  | 4–11 | segment index as uint64 big-endian; 0 for init, poster and metadata |
 
 - Associated data binds each blob to its place:
 
@@ -100,9 +101,39 @@ outside it.
   authenticate. The `0x00` separates the scheme name from the binary fields;
   encrypted, truncated or extended bytes fail too. The key is unique per video,
   so a nonce only has to be unique within one video.
-- Init and poster live at index 0; a segment's index is below `count`.
-- The content key reaches readers through the group key (`keyRef`,
-  `wrappedKey`), which `spec/group-keys.md` will define.
+- Init, poster and metadata live at index 0; a segment's index is below `count`.
+- The content key reaches readers through `encryptedMedia.key` as defined in
+  [group-keys.md](group-keys.md).
+
+### Encrypted metadata blob (kind 4)
+
+The optional `metadata` blob holds private per-video metadata that must never
+be visible to PDSes — primarily on-device timestamped transcripts powering
+copyable reply snippets (`0:29 re:"<snippet>"`).
+
+Before sealing (as blob kind `4`, index `0`), it is UTF-8 JSON (≤ 1 MB sealed):
+
+```json
+{
+  "v": 1,
+  "language": "en",
+  "transcript": [
+    { "startMs": 0, "endMs": 4200, "text": "Hey everyone..." },
+    { "startMs": 29000, "endMs": 33500, "text": "and then the cat jumped in the soup" }
+  ]
+}
+```
+
+- `v` (integer, required): format version, currently `1`. Readers ignore
+  unknown fields and treat an unknown future `v` as unreadable metadata without
+  failing video playback.
+- `language` (string, optional): BCP 47 tag reported by the on-device speech
+  recognizer (e.g. `"en"`, `"hu"`).
+- `transcript` (array, optional): ordered list of `{ startMs, endMs, text }`
+  segments (`0 <= startMs <= endMs`, UTF-8 `text`). Viewers pick the segment
+  overlapping the current playback position when copying a reply snippet.
+- Future private fields (e.g. `caption`, `chapters`) can be added inside this
+  encrypted JSON without modifying the AT Protocol lexicon.
 
 ## Upload
 
