@@ -17,7 +17,7 @@
 - [x] Native sign-in tap-through on Snowglobe: Android (Alice, Bob) + iOS (Alice), restart persistence, sign-out (`docs/dev-snowglobe.md`)
 - [ ] Real-account sign-in on a physical phone (user)
 - [x] Draft lexicons under `app.waffle.temp.*` (`lexicons/`, `spec/lexicon.md`), lint-clean
-- [ ] Lexicon open questions Q1–Q8 (`spec/lexicon.md` §5): group keys, plaintext metadata, device keys, kind, sizes
+- [x] Lexicon open questions settled (`spec/lexicon.md`): unified `conversation` (`tid`) + `personal` (`literal:self`) spaces, shared latest-wins `settings`, E2EE-only stable `video`, open PQ `key` union, encrypted `metadata` transcript blob, dropped `reaction` from v1, optional public `declaration` + `memberKey` (only real-device size confirmation & PDS blob GC remain)
 - [x] Port `core/waffle` to the `temp` video shape (media union)
 - [ ] Switch apps to the permission-set scope
 - [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
@@ -27,7 +27,7 @@
 - [x] Media spike, no-phone parts: core segment crypto + `encryptedMedia` decode; Snowglobe upload + orphan-blob attachment window; simulator/emulator encrypted HEVC playback with seeking (iOS timings are playback-position proxies, not rendered-frame latency)
 - [ ] Media spike (`spec/media.md` § "The spike must prove"): HEVC fMP4 segments from both encoders, decrypted local-playlist playback with ~1 s seek on real phones, blob upload + orphan window on Snowglobe
 - [ ] Recorders: HEVC instead of H.264, 2:00 becomes a soft target (Android done: CameraX HEVC, 2.5 Mbps cap, 24 fps cap, 100-minute hard stop; iOS `CameraModel.maximumDuration` still hard-stops at 120 s)
-- [ ] Group key management, `spec/group-keys.md`
+- [x] Group key management, `spec/group-keys.md` + `core/groupkeys` (hybrid ML-KEM-768 + X25519 per-video wrapping, identity-tied account keys, Recovery Key + Argon2id `keyBackup`) + `core/mobile` gomobile bridge
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
 - [ ] CI running `scripts/test-*`
@@ -38,7 +38,7 @@
 - [x] UI round 1c polish (Android): shared depth buttons, custom typography, honey-only scheme, insets, player/after/review/record fixes (`design/ui-build.md`)
 - [ ] UI round 1c polish (iOS): the same round in SwiftUI
 - [ ] Try real capture on a physical iPhone and Android phone (flip, sound, 2:00 stop, 720p H.264)
-- [ ] Per-conversation waffle days (owner picks weekdays, default Wednesday): conversation schema field + spec, day rules in the core
+- [x] Per-conversation waffle days (shared latest-wins `settings` record schema + `waffle.ResolveSettings` + `core/mobile.ResolveSettingsJSON`, day rules in core; UI picker pending)
 - [x] Move the apps' temporary `SampleStore` rules (due today, rounds, new, your turn) into the core (Android done 2026-12-10; iOS done 2026-12-10)
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
@@ -540,3 +540,11 @@ Kept the original browser data and protocol identifiers.
 - [ ] Check playback and interrupted recording on hardware before expanding the rename.
 - [x] Match the Welcome screen to Today on both platforms. Keep sign-in and account creation unchanged.
 - [x] Match Friends, tab selection and Settings to Today. Checked Friends and Settings with demo data.
+
+### 2026-12-17 · Lexicon design, PQ keys, Lean 4 oracle & encrypted transcripts
+
+- [x] Settled the full Sippy lexicon (`spec/lexicon.md`, `lexicons/app/waffle/temp/`): unified `conversation` (`key: tid`) + owner-only `personal` (`key: literal:self`) spaces, latest-wins `settings`, sidecar `bookmark` + `readState`, `keyBackup`, optional public `declaration` + in-space `memberKey`, E2EE-only stable `video` without plaintext `alt`, dropped v1 `reaction` in favor of copyable timestamped transcript snippets. All 11 schemas pass `goat lex lint` and `goat lex validate`.
+- [x] Specified and implemented hybrid post-quantum key wrapping (`spec/group-keys.md`, `core/groupkeys`): ML-KEM-768 + X25519 (`crypto/mlkem`), per-video recipient envelope blob, identity-tied rotatable account keys, Recovery Key + Argon2id `keyBackup`.
+- [x] Switched `core/atproto/groups.CreateSpace` from `skey: "self"` to monotonic ATProto TIDs, added `CreatePersonalSpace`, `PutRecord`, and public repo `put`/`get`/`delete` in `core/atproto/spaces`.
+- [x] Added encrypted `metadata` blob (kind 4) + shared `FormatReplySnippet` (`0:29 re:"..."`, 2s trailing grace window) in `core/media`, exposed through `core/waffle`, `core/mobile`, `core/browser`, `core/cmd/wasm`, and wired into the PWA player (`Copy reply` + best-effort browser speech capture).
+- [x] Added Lean 4 formal oracle + differential trace fuzzer (`spec/lean/Sippy.lean`, `spec/lean/Main.lean`, `core/cmd/verifyoracle`, `scripts/verify-lean`): zero `sorry`/`admit`/`axiom`, 40 exhaustive permission checks and 30,016 fuzzed transitions per seed offset verified against real `core/waffle` + real ML-KEM-768/X25519 crypto.
