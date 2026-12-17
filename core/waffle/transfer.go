@@ -67,6 +67,80 @@ func (s *Sealer) Add(i int, plain []byte) ([]byte, error) {
 	return sealed, nil
 }
 
+// AddMetadata seals optional private JSON metadata (e.g. on-device timestamped
+// transcript) as blob kind 4 under the video's content key. May be called at
+// most once per Sealer so the kind-4 nonce is never reused.
+func (s *Sealer) AddMetadata(meta media.Metadata) ([]byte, error) {
+	m := &s.record.Media
+	if m.Metadata != nil {
+		return nil, errors.New("metadata already sealed")
+	}
+	plain, err := media.MarshalMetadata(meta)
+	if err != nil {
+		return nil, err
+	}
+	if len(plain) > maxMetadataBlobBytes-media.TagSize {
+		return nil, errors.New("metadata exceeds maximum blob size")
+	}
+	sealed, err := media.Seal(s.key, media.KindMetadata, 0, uint32(len(m.Segments)), plain)
+	if err != nil {
+		return nil, err
+	}
+	cid, err := blob.CIDForRaw(bytes.NewReader(sealed))
+	if err != nil {
+		return nil, err
+	}
+	ref := spaces.BlobRef{Type: "blob", MimeType: octetStreamMime, Size: int64(len(sealed))}
+	ref.Ref.Link = cid
+	m.Metadata = &ref
+	return sealed, nil
+}
+
+// AttachKeyEnvelope hashes a recipient PQ envelope blob and attaches it to
+// r.Media.Key as a #recipientEnvelopeKey union member.
+func (r *VideoRecord) AttachKeyEnvelope(scheme string, envelope []byte) error {
+	if r.Media.Kind != MediaKindEncrypted {
+		return errors.New("expected encrypted media")
+	}
+	if scheme == "" || len(scheme) > maxSchemeBytes {
+		return errors.New("invalid key scheme")
+	}
+	if len(envelope) == 0 || len(envelope) > maxEnvelopeBlobBytes {
+		return errors.New("invalid key envelope size")
+	}
+	cid, err := blob.CIDForRaw(bytes.NewReader(envelope))
+	if err != nil {
+		return err
+	}
+	ref := spaces.BlobRef{Type: "blob", MimeType: octetStreamMime, Size: int64(len(envelope))}
+	ref.Ref.Link = cid
+	r.Media.Key = &MediaKey{
+		Kind:     MediaKeyKindRecipientEnvelope,
+		Scheme:   scheme,
+		Envelope: ref,
+	}
+	return nil
+}
+
+// OpenMetadata verifies, decrypts, and parses the optional kind-4 metadata
+// blob attached to r.
+func (r VideoRecord) OpenMetadata(key, sealed []byte) (media.Metadata, error) {
+	if r.Type != CollectionVideo || r.Media.Kind != MediaKindEncrypted || !r.Media.Playable() {
+		return media.Metadata{}, errors.New("expected playable encrypted video")
+	}
+	if r.Media.Metadata == nil {
+		return media.Metadata{}, errors.New("record has no metadata blob")
+	}
+	if err := VerifyBlob(*r.Media.Metadata, sealed); err != nil {
+		return media.Metadata{}, err
+	}
+	plain, err := media.Open(key, media.KindMetadata, 0, uint32(len(r.Media.Segments)), sealed)
+	if err != nil {
+		return media.Metadata{}, err
+	}
+	return media.UnmarshalMetadata(plain)
+}
+
 // Finish returns the publishable record separately from the local content key.
 func (s *Sealer) Finish() (VideoRecord, []byte, error) {
 	if err := s.record.Validate(); err != nil {

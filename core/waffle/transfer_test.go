@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/agbocsardi/waffle-app/core/groupkeys"
 	"github.com/agbocsardi/waffle-app/core/media"
 )
 
@@ -84,5 +86,66 @@ func TestSegmentLimits(t *testing.T) {
 	}
 	if _, err := s.Add(0, make([]byte, 5000000)); err == nil {
 		t.Fatal("oversized segment")
+	}
+}
+
+func TestSealerMetadataAndPQKeyEnvelope(t *testing.T) {
+	s, err := NewSealer([]int64{6000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(-1, []byte("init")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(0, []byte("seg0")); err != nil {
+		t.Fatal(err)
+	}
+	sealedMeta, err := s.AddMetadata(media.Metadata{
+		Language: "en",
+		Transcript: []media.TranscriptSegment{
+			{StartMs: 1000, EndMs: 5000, Text: "hello from wasm"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("AddMetadata: %v", err)
+	}
+	// Cannot seal metadata twice (never reuse nonce).
+	if _, err := s.AddMetadata(media.Metadata{Language: "en"}); err == nil {
+		t.Fatal("AddMetadata allowed second call")
+	}
+
+	kp, err := groupkeys.GenerateKeyPair(time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, key, err := s.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	envBytes, err := groupkeys.WrapCEK(
+		groupkeys.WrapContext{
+			SpaceURI:  "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef",
+			AuthorDID: "did:plc:alice",
+			RKey:      "3k7x2ab3cd4ff",
+		},
+		key,
+		[]groupkeys.Recipient{{DID: "did:plc:alice", KeyID: kp.KeyID, Algorithm: kp.Algorithm, PublicKey: kp.PublicKey()}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.AttachKeyEnvelope(groupkeys.SchemeHybridMlKem768X25519V1, envBytes); err != nil {
+		t.Fatalf("AttachKeyEnvelope: %v", err)
+	}
+	if err := record.Validate(); err != nil {
+		t.Fatalf("Validate after AttachKeyEnvelope: %v", err)
+	}
+
+	gotMeta, err := record.OpenMetadata(key, sealedMeta)
+	if err != nil {
+		t.Fatalf("OpenMetadata: %v", err)
+	}
+	if gotMeta.SnippetAt(2500) != "hello from wasm" {
+		t.Fatalf("SnippetAt(2500) = %q", gotMeta.SnippetAt(2500))
 	}
 }
