@@ -7,8 +7,13 @@ import (
 	"strings"
 )
 
-// MetadataVersion is the current encrypted metadata blob format version.
-const MetadataVersion = 1
+const (
+	// MetadataVersion is the current encrypted metadata blob format version.
+	MetadataVersion = 1
+	// SnippetGraceMs lets a tap right after a sentence finishes still capture
+	// that sentence when positionMs lands in a brief pause.
+	SnippetGraceMs int64 = 2000
+)
 
 // ErrMetadataVersion means the decrypted metadata blob uses an unsupported
 // format version. Callers ignore unreadable metadata without failing playback.
@@ -58,7 +63,7 @@ func UnmarshalMetadata(data []byte) (Metadata, error) {
 			if seg.StartMs < 0 || seg.EndMs < seg.StartMs {
 				continue
 			}
-			text := strings.TrimSpace(seg.Text)
+			text := cleanSnippet(seg.Text)
 			if text == "" {
 				continue
 			}
@@ -69,16 +74,63 @@ func UnmarshalMetadata(data []byte) (Metadata, error) {
 	return raw, nil
 }
 
-// SnippetAt returns the transcript text covering positionMs, or the empty
-// string when no transcript segment covers that timestamp.
+// SnippetAt returns the transcript utterance covering positionMs. When
+// positionMs lands in a brief pause just after an utterance ends (within
+// SnippetGraceMs), it returns the most recently finished utterance instead of
+// an empty string.
 func (m Metadata) SnippetAt(positionMs int64) string {
 	if positionMs < 0 {
 		return ""
 	}
+	var fallback string
+	var fallbackEnd int64 = -1
 	for _, seg := range m.Transcript {
+		if seg.StartMs < 0 || seg.EndMs < seg.StartMs {
+			continue
+		}
+		text := cleanSnippet(seg.Text)
+		if text == "" {
+			continue
+		}
 		if positionMs >= seg.StartMs && positionMs <= seg.EndMs {
-			return strings.TrimSpace(seg.Text)
+			return text
+		}
+		if seg.EndMs < positionMs && positionMs-seg.EndMs <= SnippetGraceMs && seg.EndMs > fallbackEnd {
+			fallback = text
+			fallbackEnd = seg.EndMs
 		}
 	}
-	return ""
+	return fallback
+}
+
+// FormatTimestamp renders positionMs as M:SS (or H:MM:SS for clips of at least
+// one hour). Negative values clamp to 0:00.
+func FormatTimestamp(positionMs int64) string {
+	if positionMs < 0 {
+		positionMs = 0
+	}
+	totalSec := positionMs / 1000
+	hours := totalSec / 3600
+	mins := (totalSec % 3600) / 60
+	secs := totalSec % 60
+	if hours > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", hours, mins, secs)
+	}
+	return fmt.Sprintf("%d:%02d", mins, secs)
+}
+
+// FormatReplySnippet formats a copyable reply quote for external chat apps,
+// e.g. `0:29 re:"and then the cat jumped in the soup"` (or `0:29` when no
+// transcript covers positionMs).
+func (m Metadata) FormatReplySnippet(positionMs int64) string {
+	stamp := FormatTimestamp(positionMs)
+	snippet := m.SnippetAt(positionMs)
+	if snippet == "" {
+		return stamp
+	}
+	return fmt.Sprintf("%s re:%q", stamp, snippet)
+}
+
+func cleanSnippet(s string) string {
+	return strings.Join(strings.Fields(s), " ")
 }

@@ -130,8 +130,13 @@ Before sealing (as blob kind `4`, index `0`), it is UTF-8 JSON (≤ 1 MB sealed)
 - `language` (string, optional): BCP 47 tag reported by the on-device speech
   recognizer (e.g. `"en"`, `"hu"`).
 - `transcript` (array, optional): ordered list of `{ startMs, endMs, text }`
-  segments (`0 <= startMs <= endMs`, UTF-8 `text`). Viewers pick the segment
-  overlapping the current playback position when copying a reply snippet.
+  segments (`0 <= startMs <= endMs`, UTF-8 `text`, whitespace collapsed to one
+  line). Viewers pick the segment overlapping `positionMs`, or the most
+  recently finished segment within a 2-second grace window (`SnippetGraceMs`)
+  so tapping Reply right after a sentence still quotes it. Formatted by
+  `core/media.FormatReplySnippet` as `0:29 re:"<snippet>"` (`1:02:09` for
+  clips of at least one hour, or bare `0:29` when no transcript covers that
+  timestamp).
 - Future private fields (e.g. `caption`, `chapters`) can be added inside this
   encrypted JSON without modifying the AT Protocol lexicon.
 

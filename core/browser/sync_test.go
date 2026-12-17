@@ -157,4 +157,23 @@ func TestBrowserPersonalSpaceSettingsDeclarationAndPQBlobs(t *testing.T) {
 	if len(seenPaths) != 8 {
 		t.Fatalf("seenPaths (%d) = %v", len(seenPaths), seenPaths)
 	}
+
+	// Verify DownloadMetadata authenticates before returning plaintext or offline ciphertext.
+	plainOut, err := verifiedMetadataDownload(rec, key, sealedMeta, false)
+	if err != nil {
+		t.Fatalf("verifiedMetadataDownload plaintext: %v", err)
+	}
+	gotMeta, err := media.UnmarshalMetadata(plainOut)
+	if err != nil || gotMeta.FormatReplySnippet(1500) != `0:01 re:"hi"` {
+		t.Fatalf("gotMeta = %+v, err=%v", gotMeta, err)
+	}
+	sealedOut, err := verifiedMetadataDownload(rec, key, sealedMeta, true)
+	if err != nil || !bytes.Equal(sealedOut, sealedMeta) {
+		t.Fatalf("verifiedMetadataDownload offline failed: err=%v", err)
+	}
+	badKey := append([]byte(nil), key...)
+	badKey[0] ^= 0xff
+	if _, err := verifiedMetadataDownload(rec, badKey, sealedMeta, true); err == nil {
+		t.Fatal("verifiedMetadataDownload accepted wrong key in offline mode")
+	}
 }

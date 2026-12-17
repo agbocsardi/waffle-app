@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
+	"github.com/agbocsardi/waffle-app/core/media"
 	"github.com/agbocsardi/waffle-app/core/waffle"
 )
 
@@ -90,6 +92,37 @@ func (c *Client) UploadKeyEnvelope(ctx context.Context, r waffle.VideoRecord, en
 		return errors.New("video record has no PQ recipient key envelope")
 	}
 	return c.uploadVerifiedBlob(ctx, r.Media.Key.Envelope, envelope)
+}
+
+// DownloadMetadata fetches, verifies and decrypts the optional kind-4 metadata
+// blob (e.g. on-device transcript). When offline is true, it still authenticates
+// the ciphertext before returning the raw sealed bytes for local caching.
+func (c *Client) DownloadMetadata(ctx context.Context, r waffle.VideoRecord, key []byte, offline bool) ([]byte, error) {
+	if r.Media.Kind != waffle.MediaKindEncrypted || r.Media.Metadata == nil {
+		return nil, errors.New("video record has no encrypted metadata blob")
+	}
+	ref := *r.Media.Metadata
+	body, _, err := c.pds.GetBlob(ctx, c.reader, c.acct.DID, ref.Ref.Link)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	sealed, err := io.ReadAll(io.LimitReader(body, ref.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	return verifiedMetadataDownload(r, key, sealed, offline)
+}
+
+func verifiedMetadataDownload(r waffle.VideoRecord, key, sealed []byte, offline bool) ([]byte, error) {
+	meta, err := r.OpenMetadata(key, sealed)
+	if err != nil {
+		return nil, err
+	}
+	if offline {
+		return sealed, nil
+	}
+	return media.MarshalMetadata(meta)
 }
 
 func (c *Client) uploadVerifiedBlob(ctx context.Context, ref spaces.BlobRef, data []byte) error {

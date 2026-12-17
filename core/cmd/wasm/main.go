@@ -29,8 +29,9 @@ type request struct {
 	MemberKey                                                waffle.MemberKeyRecord
 	Declaration                                              waffle.DeclarationRecord
 	Key                                                      []byte
-	Index                                                    int
-	Durations                                                []int64
+	Index      int
+	PositionMs int64
+	Durations  []int64
 }
 
 var (
@@ -76,6 +77,8 @@ func run(q request, data []byte) (any, error) {
 		return q.Record.OpenPart(q.Key, q.Index, data)
 	case "openMetadata":
 		return q.Record.OpenMetadata(q.Key, data)
+	case "formatReply":
+		return q.Metadata.FormatReplySnippet(q.PositionMs), nil
 	case "login", "complete":
 		client, err = browser.New(q.Origin)
 		if err != nil {
@@ -89,7 +92,7 @@ func run(q request, data []byte) (any, error) {
 		client = nil
 		return nil, nil
 	case "space", "personalSpace", "upload", "uploadMetadata", "uploadEnvelope",
-		"publish", "read", "download",
+		"publish", "read", "download", "downloadMetadata",
 		"putBookmark", "putReadState", "putKeyBackup", "putSettings", "putMemberKey",
 		"putDeclaration", "deleteDeclaration", "getDeclaration":
 		if client == nil {
@@ -115,6 +118,8 @@ func run(q request, data []byte) (any, error) {
 			return nil, client.Read(ctx, q.Space, q.RKey, q.Record)
 		case "download":
 			return client.Download(ctx, q.Record, q.Key, q.Index, q.Offline)
+		case "downloadMetadata":
+			return client.DownloadMetadata(ctx, q.Record, q.Key, q.Offline)
 		case "putBookmark":
 			return nil, client.PutBookmark(ctx, q.Space, q.RKey, q.Bookmark)
 		case "putReadState":

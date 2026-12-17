@@ -226,19 +226,21 @@ func (m *MediaSource) TranscriptSnippetAt(positionMs int64) (string, error) {
 // chat apps, e.g. `0:29 re:"and then the cat jumped in the soup"` (or `0:29`
 // when no transcript covers positionMs).
 func (m *MediaSource) FormatReplySnippet(positionMs int64) (string, error) {
-	if positionMs < 0 {
-		positionMs = 0
-	}
-	totalSec := positionMs / 1000
-	stamp := fmt.Sprintf("%d:%02d", totalSec/60, totalSec%60)
-	snippet, err := m.TranscriptSnippetAt(positionMs)
+	raw, err := m.MetadataJSON()
 	if err != nil {
 		return "", err
 	}
-	if snippet == "" {
-		return stamp, nil
+	if len(raw) == 0 {
+		return media.FormatTimestamp(positionMs), nil
 	}
-	return fmt.Sprintf("%s re:%q", stamp, snippet), nil
+	meta, err := media.UnmarshalMetadata(raw)
+	if err != nil {
+		if errors.Is(err, media.ErrMetadataVersion) {
+			return media.FormatTimestamp(positionMs), nil
+		}
+		return "", err
+	}
+	return meta.FormatReplySnippet(positionMs), nil
 }
 
 // open reads the blob a reference names and decrypts it as its place in the

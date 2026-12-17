@@ -350,8 +350,22 @@ func TestMetadataRoundTripAndSnippetAt(t *testing.T) {
 	if s := got.SnippetAt(29500); s != "and then the cat jumped in the soup" {
 		t.Fatalf("SnippetAt(29500) = %q", s)
 	}
+	// Right after a punchline (within 2s grace window) catches the just-finished segment.
+	if s := got.SnippetAt(34500); s != "and then the cat jumped in the soup" {
+		t.Fatalf("SnippetAt(34500 grace) = %q", s)
+	}
+	// Far away from any segment returns empty.
 	if s := got.SnippetAt(10000); s != "" {
 		t.Fatalf("SnippetAt(10000) = %q, want empty", s)
+	}
+	if r := got.FormatReplySnippet(29500); r != `0:29 re:"and then the cat jumped in the soup"` {
+		t.Fatalf("FormatReplySnippet(29500) = %q", r)
+	}
+	if r := got.FormatReplySnippet(10000); r != "0:10" {
+		t.Fatalf("FormatReplySnippet(10000) = %q, want 0:10", r)
+	}
+	if ts := FormatTimestamp(3729000); ts != "1:02:09" {
+		t.Fatalf("FormatTimestamp(3729000) = %q, want 1:02:09", ts)
 	}
 }
 
