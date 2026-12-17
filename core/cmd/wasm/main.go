@@ -17,13 +17,20 @@ import (
 )
 
 type request struct {
-	Offline                                       bool
-	Op, Origin, Input, Callback, DID, Space, RKey string
-	Pending                                       browser.Pending
-	Record                                        waffle.VideoRecord
-	Key                                           []byte
-	Index                                         int
-	Durations                                     []int64
+	Offline                                                  bool
+	Op, Origin, Input, Callback, DID, TargetDID, Space, RKey string
+	Pending                                                  browser.Pending
+	Record                                                   waffle.VideoRecord
+	Metadata                                                 media.Metadata
+	Bookmark                                                 waffle.BookmarkRecord
+	ReadState                                                waffle.ReadStateRecord
+	KeyBackup                                                waffle.KeyBackupRecord
+	Settings                                                 waffle.SettingsRecord
+	MemberKey                                                waffle.MemberKeyRecord
+	Declaration                                              waffle.DeclarationRecord
+	Key                                                      []byte
+	Index                                                    int
+	Durations                                                []int64
 }
 
 var (
@@ -42,6 +49,10 @@ func run(q request, data []byte) (any, error) {
 	case "seal":
 		if sealer != nil {
 			return sealer.Add(q.Index, data)
+		}
+	case "sealMetadata":
+		if sealer != nil {
+			return sealer.AddMetadata(q.Metadata)
 		}
 	case "finish":
 		if sealer != nil {
@@ -63,6 +74,8 @@ func run(q request, data []byte) (any, error) {
 		return q.Record.OpenPart(media.DemoKey(), q.Index, data)
 	case "open":
 		return q.Record.OpenPart(q.Key, q.Index, data)
+	case "openMetadata":
+		return q.Record.OpenMetadata(q.Key, data)
 	case "login", "complete":
 		client, err = browser.New(q.Origin)
 		if err != nil {
@@ -75,7 +88,10 @@ func run(q request, data []byte) (any, error) {
 	case "logout":
 		client = nil
 		return nil, nil
-	case "space", "upload", "publish", "read", "download":
+	case "space", "personalSpace", "upload", "uploadMetadata", "uploadEnvelope",
+		"publish", "read", "download",
+		"putBookmark", "putReadState", "putKeyBackup", "putSettings", "putMemberKey",
+		"putDeclaration", "deleteDeclaration", "getDeclaration":
 		if client == nil {
 			return nil, errors.New("sign in again")
 		}
@@ -85,14 +101,36 @@ func run(q request, data []byte) (any, error) {
 		switch q.Op {
 		case "space":
 			return client.CreateSpace(ctx)
+		case "personalSpace":
+			return client.CreatePersonalSpace(ctx)
 		case "upload":
 			return nil, client.Upload(ctx, q.Record, q.Index, data)
+		case "uploadMetadata":
+			return nil, client.UploadMetadata(ctx, q.Record, data)
+		case "uploadEnvelope":
+			return nil, client.UploadKeyEnvelope(ctx, q.Record, data)
 		case "publish":
 			return nil, client.Publish(ctx, q.Space, q.RKey, q.Record)
 		case "read":
 			return nil, client.Read(ctx, q.Space, q.RKey, q.Record)
 		case "download":
 			return client.Download(ctx, q.Record, q.Key, q.Index, q.Offline)
+		case "putBookmark":
+			return nil, client.PutBookmark(ctx, q.Space, q.RKey, q.Bookmark)
+		case "putReadState":
+			return nil, client.PutReadState(ctx, q.Space, q.RKey, q.ReadState)
+		case "putKeyBackup":
+			return nil, client.PutKeyBackup(ctx, q.Space, q.KeyBackup)
+		case "putSettings":
+			return nil, client.PutSettings(ctx, q.Space, q.Settings)
+		case "putMemberKey":
+			return nil, client.PutMemberKey(ctx, q.Space, q.MemberKey)
+		case "putDeclaration":
+			return nil, client.PutDeclaration(ctx, q.Declaration)
+		case "deleteDeclaration":
+			return nil, client.DeleteDeclaration(ctx)
+		case "getDeclaration":
+			return client.GetDeclaration(ctx, q.TargetDID)
 		}
 	}
 	return nil, errors.New("unexpected worker command")
