@@ -307,3 +307,58 @@ test(
     }
   },
 )
+
+test('copy reply formats timestamp and encrypted transcript via Go WASM', async (t) => {
+  const { page } = await open(t, chromium)
+  await page.click('#demo')
+  await played(page)
+  await page.locator('video').evaluate((v) => {
+    v.currentTime = 29
+  })
+  await played(page, 29.1)
+  await page.click('#reply')
+  await page.waitForFunction(() =>
+    document.querySelector('#status').textContent.startsWith('Copied: 0:29'),
+  )
+  // Exercise sealMetadata -> openMetadata -> formatReply (incl. 2s grace window) directly in the WASM worker.
+  const result = await page.evaluate(async () => {
+    const worker = new Worker('/worker.js', { type: 'module' })
+    let seq = 0
+    const send = (request, bytes = new Uint8Array()) =>
+      new Promise((resolve, reject) => {
+        const id = ++seq
+        const onMsg = ({ data }) => {
+          if (data.id !== id) return
+          worker.removeEventListener('message', onMsg)
+          if (data.error) reject(Error(data.error))
+          else resolve(data.value)
+        }
+        worker.addEventListener('message', onMsg)
+        worker.postMessage({ id, request, bytes }, [bytes.buffer])
+      })
+    try {
+      await send({ op: 'begin', durations: [35000] })
+      await send({ op: 'seal', index: -1 }, new TextEncoder().encode('init'))
+      await send({ op: 'seal', index: 0 }, new TextEncoder().encode('seg0'))
+      const sealedMeta = await send({
+        op: 'sealMetadata',
+        metadata: {
+          language: 'en',
+          transcript: [
+            { startMs: 29000, endMs: 33500, text: 'and then the cat jumped in the soup' },
+          ],
+        },
+      })
+      const { record, key } = await send({ op: 'finish' })
+      const opened = await send({ op: 'openMetadata', record, key }, sealedMeta)
+      const direct = await send({ op: 'formatReply', metadata: opened, positionMs: 29500 })
+      const grace = await send({ op: 'formatReply', metadata: opened, positionMs: 34500 })
+      return { direct, grace, hasMetaBlob: Boolean(record.media.metadata) }
+    } finally {
+      worker.terminate()
+    }
+  })
+  assert.equal(result.hasMetaBlob, true)
+  assert.equal(result.direct, '0:29 re:"and then the cat jumped in the soup"')
+  assert.equal(result.grace, '0:34 re:"and then the cat jumped in the soup"')
+})

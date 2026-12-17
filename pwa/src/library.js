@@ -67,11 +67,12 @@ export async function remove(id) {
   await Promise.all([
     tx.objectStore('clips').delete(id),
     tx.objectStore('parts').delete(IDBKeyRange.bound([id, -1], [id, 1000])),
+    tx.objectStore('parts').delete([id, 'meta']),
     tx.done,
   ])
 }
 
-export async function save(file, report, signal, recorded = false) {
+export async function save(file, report, signal, recorded = false, transcript = null) {
   const store = await db
   const id = crypto.randomUUID()
   const progress = ({ software, percent, direct }) =>
@@ -111,6 +112,13 @@ export async function save(file, report, signal, recorded = false) {
         )
         await store.put('parts', sealed, [id, i - 1])
         parts[i] = null
+      }
+      if (transcript?.length) {
+        signal.throwIfAborted()
+        const sealedMeta = await call('sealMetadata', {
+          metadata: { language: navigator.language || 'en', transcript },
+        })
+        await store.put('parts', sealedMeta, [id, 'meta'])
       }
       const { key, record, rkey } = await call('finish')
       const clip = { record, rkey, id, created: Date.now(), envelope: await protect(id, key) }
@@ -155,6 +163,14 @@ export async function upload(clip, did, report, signal) {
           if (attempt === 2 || !navigator.onLine) throw err
           await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt))
         }
+      }
+    }
+    if (record.media.metadata) {
+      const sealedMeta = await store.get('parts', [id, 'meta'])
+      if (sealedMeta) {
+        signal.throwIfAborted()
+        report('Uploading encrypted transcript…')
+        await call('uploadMetadata', { did, record }, sealedMeta)
       }
     }
     signal.throwIfAborted()
@@ -204,6 +220,16 @@ export async function source(clip, remote) {
       const sealed = await (await db).get('parts', [clip.id, index])
       return call('open', { record, index, key }, sealed)
     },
+    async metadata() {
+      if (demo || !record.media?.metadata) return null
+      if (remote) {
+        const raw = await call('downloadMetadata', { record, key, did: clip.did })
+        return JSON.parse(new TextDecoder().decode(raw))
+      }
+      const sealed = await (await db).get('parts', [clip.id, 'meta'])
+      if (!sealed) return null
+      return call('openMetadata', { record, key }, sealed)
+    },
   }
 }
 
@@ -220,6 +246,7 @@ export async function evict(id) {
     await Promise.all([
       clips.put(clip, id),
       tx.objectStore('parts').delete(IDBKeyRange.bound([id, -1], [id, 1000])),
+      tx.objectStore('parts').delete([id, 'meta']),
       tx.done,
     ])
   })
@@ -243,6 +270,11 @@ export async function download(clip, report, signal) {
       // Each verified part matches the pinned CID, so an interrupted download
       // cannot change the contents of a previously complete local copy.
       await store.put('parts', sealed, [id, index])
+    }
+    if (record.media.metadata) {
+      signal.throwIfAborted()
+      const sealedMeta = await call('downloadMetadata', { offline: true, record, key, did })
+      await store.put('parts', sealedMeta, [id, 'meta'])
     }
     current.remoteOnly = false
     await store.put('clips', current, id)

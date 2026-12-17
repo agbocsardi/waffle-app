@@ -3,7 +3,7 @@ import { list, remove, upload, download, evict, save, source, protect, recover }
 
 const el = (id) => document.getElementById(id)
 const video = el('video')
-let did, task, stream, recorder, timer, url, file, recorded
+let did, task, stream, recorder, recognition, timer, url, file, recorded, transcript, activeMedia
 const show = (id, yes = true) => (el(id).hidden = !yes)
 const report = (message) => (el('status').textContent = message)
 const clock = (seconds) =>
@@ -18,6 +18,14 @@ el('today').textContent = new Date().toLocaleDateString(undefined, { weekday: 'l
 
 function stopCamera() {
   clearInterval(timer)
+  if (recognition) {
+    try {
+      recognition.stop()
+    } catch {
+      /* ignore */
+    }
+    recognition = null
+  }
   if (recorder?.state === 'recording') recorder.stop()
   recorder = null
   for (const track of stream?.getTracks() || []) track.stop()
@@ -35,12 +43,12 @@ function clear() {
   video.removeAttribute('src')
   video.load()
   if (url) URL.revokeObjectURL(url)
-  url = file = null
+  url = file = activeMedia = null
   video.controls = false
   video.muted = false
   video.style.transform = ''
   video.hidden = false
-  for (const id of ['record', 'timer', 'again', 'save', 'cancel', 'auth']) show(id, false)
+  for (const id of ['record', 'timer', 'again', 'save', 'reply', 'cancel', 'auth']) show(id, false)
   report('')
 }
 
@@ -167,11 +175,31 @@ async function watch(clip, remote) {
   try {
     const [{ play }, media] = await Promise.all([import('./player.js'), source(clip, remote)])
     signal.throwIfAborted()
+    activeMedia = { media, metaPromise: null }
+    show('reply')
     await play(video, media, signal, report, (err) => {
       if (!signal.aborted) error(err)
     })
   } catch (err) {
     if (!signal.aborted) error(err)
+  }
+}
+
+async function copyReply() {
+  if (!activeMedia) return
+  try {
+    if (!activeMedia.metaPromise) {
+      activeMedia.metaPromise = activeMedia.media.metadata().catch(() => null)
+    }
+    const metadata = (await activeMedia.metaPromise) || {}
+    const positionMs = Math.max(0, Math.round((video.currentTime || 0) * 1000))
+    const snippet = await call('formatReply', { metadata, positionMs })
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(snippet).catch(() => {})
+    }
+    report('Copied: ' + snippet)
+  } catch (err) {
+    error(err)
   }
 }
 
@@ -267,14 +295,48 @@ function startCapture(stream) {
 function toggleRecord() {
   if (recorder) {
     el('record').disabled = true
+    if (recognition) {
+      try {
+        recognition.stop()
+      } catch {
+        /* ignore */
+      }
+      recognition = null
+    }
     if (recorder.state !== 'inactive') recorder.stop()
     return
   }
   const signal = task.signal
   try {
     const chunks = []
+    transcript = []
     const { capture, direct } = startCapture(stream)
     recorder = capture
+    const start = performance.now()
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (SpeechRec) {
+      try {
+        const sr = new SpeechRec()
+        sr.continuous = true
+        sr.interimResults = false
+        sr.lang = navigator.language || 'en-US'
+        let segStart = 0
+        sr.onresult = (e) => {
+          for (let i = e.resultIndex; i < e.results.length; i++) {
+            if (!e.results[i].isFinal) continue
+            const text = e.results[i][0]?.transcript?.trim()
+            const endMs = Math.max(segStart, Math.round(performance.now() - start))
+            if (text) transcript.push({ startMs: segStart, endMs, text })
+            segStart = endMs
+          }
+        }
+        sr.onerror = () => {}
+        sr.start()
+        recognition = sr
+      } catch {
+        recognition = null
+      }
+    }
     capture.ondataavailable = (e) => {
       if (e.data.size) chunks.push(e.data)
     }
@@ -290,10 +352,9 @@ function toggleRecord() {
         home('No recording captured. Please try again.')
         return
       }
-      review(new Blob(chunks, { type: capture.mimeType }), true)
+      review(new Blob(chunks, { type: capture.mimeType }), true, transcript)
     }
     if (direct) report('Recording in HEVC')
-    const start = performance.now()
     el('record').textContent = 'Stop recording'
     timer = setInterval(() => {
       const elapsed = (performance.now() - start) / 1000
@@ -305,10 +366,11 @@ function toggleRecord() {
   }
 }
 
-function review(blob, fromCamera) {
+function review(blob, fromCamera, capturedTranscript = null) {
   studio('Review your check-in')
   file = blob
   recorded = fromCamera
+  transcript = capturedTranscript
   video.controls = true
   video.src = url = URL.createObjectURL(blob)
   show('save')
@@ -324,7 +386,7 @@ async function encrypt() {
   show('cancel')
   report('Preparing video…')
   try {
-    const { direct } = await save(file, report, signal, recorded)
+    const { direct } = await save(file, report, signal, recorded, transcript)
     if (!signal.aborted)
       await home(
         direct
@@ -404,7 +466,8 @@ el('file').onchange = (e) => {
   e.target.value = ''
 }
 el('save').onclick = encrypt
-el('cancel').onclick = () => review(file, recorded)
+el('reply').onclick = copyReply
+el('cancel').onclick = () => review(file, recorded, transcript)
 el('demo').onclick = () => watch(null, false)
 el('back').onclick = () => home()
 el('home').onclick = (e) => {
