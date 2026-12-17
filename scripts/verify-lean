@@ -1,0 +1,35 @@
+#!/bin/bash
+# Verify Sippy's Lean 4 formal oracle, prove zero sorry/axioms, and fuzz-check
+# 1,001 traces (30,000+ transitions) against the real Go core.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
+SEED_OFFSET="${1:-0}"
+[[ "$SEED_OFFSET" =~ ^[0-9]+$ ]] || { echo "usage: $0 [seed-offset]" >&2; exit 2; }
+
+if ! command -v lake >/dev/null 2>&1; then
+  for candidate in "${ELAN_HOME:-}" "$HOME/.elan" "$HOME/.cache/picnick-lean/tools/elan"; do
+    if [[ -n "$candidate" && -x "$candidate/bin/lake" ]]; then
+      export ELAN_HOME="$candidate"
+      export PATH="$candidate/bin:$PATH"
+      break
+    fi
+  done
+fi
+command -v lake >/dev/null 2>&1 || { echo "lake not found; install elan or set ELAN_HOME" >&2; exit 2; }
+
+if ! command -v go >/dev/null 2>&1 && [[ -x "$HOME/.local/bin/go" ]]; then
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+command -v go >/dev/null 2>&1 || { echo "go not found" >&2; exit 2; }
+
+cd "$ROOT/spec/lean"
+export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"
+lake build
+if grep -En '(^|[^[:alnum:]_])(sorry|admit|axiom)([^[:alnum:]_]|$)' Sippy.lean Main.lean; then
+  echo "FAIL: proof placeholder or axiom found in spec/lean" >&2
+  exit 1
+fi
+
+cd "$ROOT/core"
+"$ROOT/spec/lean/.lake/build/bin/traces" "$SEED_OFFSET" | go run ./cmd/verifyoracle

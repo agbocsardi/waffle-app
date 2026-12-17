@@ -1,0 +1,9 @@
+name = "Sippy"
+defaultTargets = ["Sippy", "traces"]
+
+[[lean_lib]]
+name = "Sippy"
+
+[[lean_exe]]
+name = "traces"
+root = "Main"
