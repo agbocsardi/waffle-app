@@ -208,6 +208,7 @@ func SetDNSServers(servers string) error
 func (c *OAuthClient) StartLogin(input string, signer DPoPSigner) (*LoginStart, error)
 func (c *OAuthClient) CompleteLogin(callbackURL string, storedState []byte, signer DPoPSigner) (*Session, error)
 func (c *OAuthClient) Refresh(session *Session, signer DPoPSigner) (*Session, error)
+func (c *OAuthClient) SignOut(session *Session, signer DPoPSigner) error
 func IsReauthRequired(err error) bool
 func SetDevNetwork(proxyURL string, caPEM []byte, plcURL string) error
 ```
@@ -376,15 +377,20 @@ only expiry matters [OAuth §Tokens and Session Lifetime].
 
 ## 8. Sign-out
 
-Local, in this order: delete the session record (tokens, nonces, DID), then
-destroy the DPoP key (delete the Keychain/Keystore entry), then clear in-memory
-state. Destroying the key is what makes the abandoned tokens unusable to anyone
-who later reads the device.
+Sign-out is both server-side (when supported) and local:
 
-The atproto profile defines no token revocation endpoint, so sign-out cannot
-tell the authorization server anything: the session ends when its refresh token
-expires, or when the user deletes the OAuth session in the PDS's own session
-management interface [OAuth §Authorization Interface]. See §10.
+1. Call `OAuthClient.SignOut(session, signer)` (or `browser.Client.Logout` on
+   the web). The core fetches authorization-server metadata, verifies the issuer
+   still fronts the account's PDS, and if `revocation_endpoint` is advertised,
+   posts an RFC 7009 DPoP-bound revocation (`token=<refresh_token>`,
+   `token_type_hint=refresh_token`, `client_id=<client_id>`) with automatic
+   `use_dpop_nonce` retry. If `revocation_endpoint` is absent, it succeeds as a
+   no-op.
+2. Regardless of whether the network revocation succeeds (e.g., offline), clear
+   local state in this order: delete the session record (tokens, nonces, DID),
+   destroy the DPoP key (delete the Keychain/Keystore entry), and clear
+   in-memory state. Destroying the key ensures abandoned tokens cannot be used
+   even if revocation could not reach the server.
 
 ## 9. Rules the core enforces
 
@@ -404,6 +410,7 @@ management interface [OAuth §Authorization Interface]. See §10.
 | callback `state` equals the persisted state, compared in constant time | `OAuthClient.CompleteLogin` (`ErrMixUp`) |
 | callback URL is the registered redirect; no repeated callback parameters | `parseCallback` |
 | refresh verifies the issuer still fronts the account's PDS before sending the refresh token | `RefreshWithSigner` |
+| sign-out revokes the refresh token at `revocation_endpoint` (HTTPS, DPoP-bound) after verifying the issuer fronts the PDS | `RevokeWithSigner`, `OAuthClient.SignOut`, `browser.Client.Logout` |
 | stored login state and stored session belong to this `client_id` | `decodeLoginState`, `OAuthClient.Refresh` |
 | every sign-in and refresh call is bounded by a context timeout | `StartLogin`, `CompleteLogin`, `Refresh` |
 | `_atproto` TXT lookups use the app-supplied nameservers when set, otherwise the system resolver; only IP addresses are accepted | `oauth.TXTLookup`, `mobile.SetDNSServers` |
@@ -445,9 +452,11 @@ These are unresolved or unverified; do not read them as agreed behaviour.
    treats an absent nonce as acceptable and only requires a retry when the
    server answers with `use_dpop_nonce`. Do real PDSes enforce the strict rule?
    If so, the core needs a stricter check.
-5. **Token revocation.** No revocation endpoint exists in the profile, so
-   sign-out is local only (§8). Confirm that deleting the session in the PDS web
-   UI is the only server-side revocation path for a public native client.
+5. **Token revocation.** Implemented via RFC 7009 `revocation_endpoint`
+   discovery + DPoP-bound revocation (§8), falling back cleanly to local
+   cleanup when an authorization server omits `revocation_endpoint` or is
+   unreachable. Live revocation behaviour against a real PDS should be verified
+   in the Snowglobe test suite.
 6. **Signature encoding.** Does CryptoKit/SecKey ever return the high-S form for
    P-256, and does Android's `SHA256withECDSA`? The core normalizes either way,
    but the DER → raw conversion and low-S behaviour should be checked on real
@@ -521,5 +530,6 @@ URL. Go uses fetch with credentials omitted and redirects rejected.
 The same tab holds an encrypted pending login across the redirect for up to
 ten minutes. The worker checks client, redirect, expiry, state and issuer.
 A per-login software DPoP key and rotating session live only in worker memory
-after exchange. Reloading requires sign-in again. Sign-out clears the worker
-session. Saved local recordings are device data, independent of login.
+after exchange. Reloading requires sign-in again. Sign-out revokes the refresh
+token at the authorization server (best-effort) and clears the worker session.
+Saved local recordings are device data, independent of login.

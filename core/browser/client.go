@@ -155,6 +155,23 @@ func (c *Client) Authorize(ctx context.Context, did string) error {
 	return c.setSession(next)
 }
 
+// Logout revokes the active session's refresh token at the authorization server
+// (best-effort) and wipes the in-memory tokens and DPoP key.
+func (c *Client) Logout(ctx context.Context) error {
+	t := c.tokens
+	var nonce string
+	if c.acct.DPoP != nil {
+		nonce = c.acct.DPoP.Nonce(t.Issuer)
+	}
+	c.tokens = oauth.TokenSet{}
+	c.acct = spaces.Account{}
+	c.reader = spaces.Credential{}
+	if t.DID == "" || t.Issuer == "" || t.RefreshToken == "" || t.DPoPKey == nil {
+		return nil
+	}
+	return c.auth.Revoke(ctx, t.DID, t.Issuer, c.clientID, t.RefreshToken, t.DPoPKey, nonce)
+}
+
 func (c *Client) CreateSpace(ctx context.Context) (string, error) {
 	return c.pds.CreateSpace(ctx, c.acct, waffle.SpaceType)
 }

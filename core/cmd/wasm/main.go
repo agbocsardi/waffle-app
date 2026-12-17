@@ -89,7 +89,10 @@ func run(q request, data []byte) (any, error) {
 		}
 		return client.Complete(ctx, q.Pending, q.Callback)
 	case "logout":
-		client = nil
+		if client != nil {
+			_ = client.Logout(ctx)
+			client = nil
+		}
 		return nil, nil
 	case "space", "personalSpace", "upload", "uploadMetadata", "uploadEnvelope",
 		"publish", "read", "download", "downloadMetadata",

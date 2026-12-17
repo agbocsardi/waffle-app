@@ -2,10 +2,14 @@ package browser
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
 	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
 	"github.com/agbocsardi/waffle-app/core/waffle"
 )
@@ -78,5 +82,74 @@ func TestVerifiedDownload(t *testing.T) {
 		if data, err := verifiedDownload(r, wrong, -1, init, offline); err == nil || data != nil {
 			t.Fatal("returned unauthenticated data")
 		}
+	}
+}
+
+func TestLogoutRevokesAndClearsSession(t *testing.T) {
+	var revoked string
+	var serverURL string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/oauth-protected-resource":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"resource":              serverURL,
+				"authorization_servers": []string{serverURL},
+			})
+		case "/.well-known/oauth-authorization-server":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issuer":                                serverURL,
+				"authorization_endpoint":                serverURL + "/authorize",
+				"token_endpoint":                        serverURL + "/token",
+				"pushed_authorization_request_endpoint": serverURL + "/par",
+				"revocation_endpoint":                   serverURL + "/revoke",
+				"scopes_supported":                      []string{"atproto"},
+				"dpop_signing_alg_values_supported":     []string{"ES256"},
+				"code_challenge_methods_supported":      []string{"S256"},
+			})
+		case "/revoke":
+			_ = r.ParseForm()
+			revoked = r.PostForm.Get("token")
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	serverURL = srv.URL
+
+	key, err := dpop.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{
+		clientID: "https://free.example/oauth/client-metadata.json",
+		auth: oauth.Client{
+			HTTP:       srv.Client(),
+			Config:     oauth.ClientConfig{PublicURL: "https://free.example"},
+			ResolveDID: func(context.Context, string) (string, error) { return serverURL, nil },
+		},
+	}
+	if err := c.setSession(oauth.TokenSet{
+		DID:          "did:plc:alice",
+		Issuer:       serverURL,
+		PDSURL:       serverURL,
+		AccessToken:  "access-1",
+		RefreshToken: "refresh-1",
+		DPoPKey:      key,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.Logout(context.Background()); err != nil {
+		t.Fatalf("Logout: %v", err)
+	}
+	if revoked != "refresh-1" {
+		t.Fatalf("revoked token = %q, want refresh-1", revoked)
+	}
+	if c.tokens.RefreshToken != "" || c.tokens.AccessToken != "" || c.acct.DID != "" {
+		t.Fatal("Logout left session state behind")
+	}
+	if err := c.Authorize(context.Background(), "did:plc:alice"); !errors.Is(err, oauth.ErrReauthRequired) {
+		t.Fatalf("Authorize after Logout = %v, want ErrReauthRequired", err)
 	}
 }

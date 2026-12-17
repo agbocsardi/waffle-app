@@ -257,6 +257,29 @@ func (c *OAuthClient) Refresh(session *Session, signer DPoPSigner) (*Session, er
 	return refreshed, nil
 }
 
+// SignOut revokes the session's refresh token at its authorization server's
+// revocation_endpoint so sign-out terminates the session on the PDS. Callers
+// should always clear local session state afterwards even if revocation fails
+// offline.
+func (c *OAuthClient) SignOut(session *Session, signer DPoPSigner) error {
+	if session == nil {
+		return fmt.Errorf("mobile: session is required: %w", oauth.ErrInvalidInput)
+	}
+	if session.ClientID != c.clientID {
+		return fmt.Errorf("mobile: session belongs to client %q, not %q: %w", session.ClientID, c.clientID, oauth.ErrInvalidInput)
+	}
+	if strings.TrimSpace(session.DID) == "" || strings.TrimSpace(session.Issuer) == "" || strings.TrimSpace(session.RefreshToken) == "" {
+		return nil
+	}
+	adapter, err := newSignerAdapter(signer)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), refreshTimeout)
+	defer cancel()
+	return c.oauth.RevokeWithSigner(ctx, session.DID, session.Issuer, session.ClientID, session.RefreshToken, adapter, session.DPoPNonce)
+}
+
 // IsReauthRequired reports whether err means the stored session is dead and the
 // user has to sign in again, as opposed to a transient failure the app should
 // retry with backoff.

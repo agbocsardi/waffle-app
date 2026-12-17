@@ -114,11 +114,13 @@ type fixture struct {
 	pds *httptest.Server
 	as  *httptest.Server
 
-	mu        sync.Mutex
-	parForms  []url.Values
-	parProofs []string
-	tokForms  []url.Values
-	tokProofs []string
+	mu           sync.Mutex
+	parForms     []url.Values
+	parProofs    []string
+	tokForms     []url.Values
+	tokProofs    []string
+	revokeForms  []url.Values
+	revokeProofs []string
 	// token handles requests to the token endpoint; nil means the default
 	// authorization-code or refresh response.
 	token http.HandlerFunc
@@ -150,11 +152,21 @@ func newFixture(t *testing.T) *fixture {
 				"authorization_endpoint":                f.as.URL + "/oauth/authorize",
 				"token_endpoint":                        f.as.URL + "/oauth/token",
 				"pushed_authorization_request_endpoint": f.as.URL + "/oauth/par",
+				"revocation_endpoint":                   f.as.URL + "/oauth/revoke",
 				"scopes_supported":                      []string{"atproto", "transition:generic"},
 				"dpop_signing_alg_values_supported":     []string{"ES256"},
 				"code_challenge_methods_supported":      []string{"S256"},
 				"require_pushed_authorization_requests": true,
 			})
+		case "/oauth/revoke":
+			if err := r.ParseForm(); err != nil {
+				panic(err)
+			}
+			f.mu.Lock()
+			f.revokeForms = append(f.revokeForms, r.PostForm)
+			f.revokeProofs = append(f.revokeProofs, r.Header.Get("DPoP"))
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusOK)
 		case "/oauth/par":
 			if err := r.ParseForm(); err != nil {
 				panic(err)
@@ -594,6 +606,41 @@ func TestRefreshRejectsBadInput(t *testing.T) {
 	}
 	if _, tokens, _ := f.recorded(); len(tokens) != 0 {
 		t.Fatalf("%d token requests were made for rejected input", len(tokens))
+	}
+}
+
+func TestSignOutRevokesRefreshToken(t *testing.T) {
+	f := newFixture(t)
+	start, signer := f.login(t, testDID)
+	client := f.client(t)
+	session, err := client.CompleteLogin(f.callback(start, "code-1", start.State, f.as.URL), start.StoredState, signer)
+	if err != nil {
+		t.Fatalf("CompleteLogin: %v", err)
+	}
+	if err := client.SignOut(session, signer); err != nil {
+		t.Fatalf("SignOut: %v", err)
+	}
+	f.mu.Lock()
+	forms := append([]url.Values{}, f.revokeForms...)
+	proofs := append([]string{}, f.revokeProofs...)
+	f.mu.Unlock()
+	if len(forms) != 1 || len(proofs) != 1 {
+		t.Fatalf("recorded %d revoke forms and %d proofs, want 1 each", len(forms), len(proofs))
+	}
+	if got := forms[0].Get("token"); got != testRefreshToken {
+		t.Fatalf("revoked token = %q, want %q", got, testRefreshToken)
+	}
+	if got := forms[0].Get("token_type_hint"); got != "refresh_token" {
+		t.Fatalf("token_type_hint = %q, want refresh_token", got)
+	}
+	if got := forms[0].Get("client_id"); got != testNativeClient {
+		t.Fatalf("client_id = %q, want %q", got, testNativeClient)
+	}
+	verifyProof(t, proofs[0], signer)
+
+	foreign := &Session{DID: testDID, Issuer: f.as.URL, ClientID: "https://evil.example.com/oauth/client-metadata.json", RefreshToken: testRefreshToken}
+	if err := client.SignOut(foreign, signer); !errors.Is(err, oauth.ErrInvalidInput) {
+		t.Fatalf("foreign SignOut error = %v", err)
 	}
 }
 

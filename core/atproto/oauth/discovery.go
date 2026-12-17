@@ -39,6 +39,7 @@ type AuthServerMetadata struct {
 	AuthorizationEndpoint string
 	TokenEndpoint         string
 	PAREndpoint           string
+	RevocationEndpoint    string
 	ScopesSupported       []string
 	DPoPAlgs              []string
 	RequirePAR            bool
@@ -89,6 +90,7 @@ type authServerDocument struct {
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
 	TokenEndpoint         string   `json:"token_endpoint"`
 	PAREndpoint           string   `json:"pushed_authorization_request_endpoint"`
+	RevocationEndpoint    string   `json:"revocation_endpoint"`
 	ScopesSupported       []string `json:"scopes_supported"`
 	DPoPAlgs              []string `json:"dpop_signing_alg_values_supported"`
 	CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
@@ -195,11 +197,20 @@ func (c *Client) FetchAuthServer(ctx context.Context, issuer string) (AuthServer
 		return AuthServerMetadata{}, fmt.Errorf("oauth: %s does not list S256 in code_challenge_methods_supported", origin)
 	}
 
+	var revocationEndpoint string
+	if strings.TrimSpace(doc.RevocationEndpoint) != "" {
+		revocationEndpoint, err = endpointURL(doc.RevocationEndpoint, "revocation_endpoint")
+		if err != nil {
+			return AuthServerMetadata{}, err
+		}
+	}
+
 	return AuthServerMetadata{
 		Issuer:                origin,
 		AuthorizationEndpoint: validated["authorization_endpoint"],
 		TokenEndpoint:         validated["token_endpoint"],
 		PAREndpoint:           validated["pushed_authorization_request_endpoint"],
+		RevocationEndpoint:    revocationEndpoint,
 		ScopesSupported:       doc.ScopesSupported,
 		DPoPAlgs:              doc.DPoPAlgs,
 		RequirePAR:            doc.RequirePAR,
