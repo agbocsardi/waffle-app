@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
 	"github.com/agbocsardi/waffle-app/core/atproto/httpsig"
+	"github.com/agbocsardi/waffle-app/core/atproto/social"
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
 	"github.com/agbocsardi/waffle-app/core/blob"
 	"github.com/agbocsardi/waffle-app/core/groupkeys"
@@ -34,11 +36,13 @@ type capturedFP struct {
 type fakeFP struct {
 	t *testing.T
 
-	mu       sync.Mutex
-	requests []capturedFP
-	records  map[string][]spaces.Record // space\nrepo\ncollection -> records
-	uploads  map[string][]byte
-	uploaded int
+	mu            sync.Mutex
+	requests      []capturedFP
+	records       map[string][]spaces.Record // space\nrepo\ncollection -> records
+	publicRecords map[string]json.RawMessage // repo\ncollection\nrkey -> value
+	blobs         map[string][]byte          // repo\ncid -> bytes
+	uploads       map[string][]byte
+	uploaded      int
 
 	members       map[string][]spaces.Member
 	createConvURI string
@@ -51,10 +55,12 @@ type fakeFP struct {
 func newFakeFP(t *testing.T) (*fakeFP, *httptest.Server) {
 	t.Helper()
 	f := &fakeFP{
-		t:       t,
-		records: make(map[string][]spaces.Record),
-		uploads: make(map[string][]byte),
-		members: make(map[string][]spaces.Member),
+		t:             t,
+		records:       make(map[string][]spaces.Record),
+		publicRecords: make(map[string]json.RawMessage),
+		blobs:         make(map[string][]byte),
+		uploads:       make(map[string][]byte),
+		members:       make(map[string][]spaces.Member),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(srv.Close)
@@ -98,6 +104,31 @@ func (f *fakeFP) addRecord(space, repo, collection, rkey string, value any) {
 	f.records[key] = list
 }
 
+func (f *fakeFP) addPublicRecord(repo, collection, rkey string, value any) {
+	var raw json.RawMessage
+	switch v := value.(type) {
+	case json.RawMessage:
+		raw = append(json.RawMessage(nil), v...)
+	case []byte:
+		raw = append(json.RawMessage(nil), v...)
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			f.t.Fatalf("marshal seed public record: %v", err)
+		}
+		raw = encoded
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publicRecords[repo+"\n"+collection+"\n"+rkey] = raw
+}
+
+func (f *fakeFP) addBlob(repo, cid string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blobs[repo+"\n"+cid] = append([]byte(nil), data...)
+}
+
 func (f *fakeFP) requestsCopy() []capturedFP {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -120,13 +151,56 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, capturedFP{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: body})
 	f.mu.Unlock()
 
-	w.Header().Set("Content-Type", "application/json")
 	write := func(status int, value any) {
+		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(value)
 	}
 
 	switch r.URL.Path {
+	case "/xrpc/com.atproto.repo.getRecord":
+		q := r.URL.Query()
+		key := q.Get("repo") + "\n" + q.Get("collection") + "\n" + q.Get("rkey")
+		f.mu.Lock()
+		raw, ok := f.publicRecords[key]
+		f.mu.Unlock()
+		if !ok {
+			write(http.StatusNotFound, map[string]any{"error": "RecordNotFound"})
+			return
+		}
+		write(http.StatusOK, map[string]any{
+			"uri":   "at://" + q.Get("repo") + "/" + q.Get("collection") + "/" + q.Get("rkey"),
+			"cid":   "cid-public",
+			"value": raw,
+		})
+	case "/xrpc/com.atproto.space.getRecord":
+		q := r.URL.Query()
+		f.mu.Lock()
+		recs := append([]spaces.Record(nil), f.records[recKey(q.Get("space"), q.Get("repo"), q.Get("collection"))]...)
+		f.mu.Unlock()
+		for _, rec := range recs {
+			if rec.RKey == q.Get("rkey") {
+				write(http.StatusOK, map[string]any{
+					"uri":   "at:space/" + q.Get("repo") + "/" + rec.RKey,
+					"cid":   rec.CID,
+					"value": rec.Value,
+				})
+				return
+			}
+		}
+		write(http.StatusNotFound, map[string]any{"error": "RecordNotFound"})
+	case "/xrpc/com.atproto.space.getBlob":
+		q := r.URL.Query()
+		f.mu.Lock()
+		data, ok := f.blobs[q.Get("repo")+"\n"+q.Get("cid")]
+		f.mu.Unlock()
+		if !ok {
+			write(http.StatusNotFound, map[string]any{"error": "BlobNotFound"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	case "/xrpc/com.atproto.space.getDelegationToken":
 		write(http.StatusOK, map[string]any{"token": "delegation-token"})
 	case "/xrpc/com.atproto.space.getSpaceCredential":
@@ -932,6 +1006,203 @@ func TestSyncSeesReturnedRecordIDsSorted(t *testing.T) {
 	}
 	if len(res.Snapshot.Videos) != 2 {
 		t.Fatalf("videos = %+v", res.Snapshot.Videos)
+	}
+}
+
+func TestParseVideoID(t *testing.T) {
+	conv := "at:space/did:plc:alice/" + SpaceType + "/3k7x2ab3cd4ef"
+	id := VideoID(conv, "did:plc:bob", "3k7x2ab3cd4eg")
+	space, author, rkey, ok := ParseVideoID(id)
+	if !ok || space != conv || author != "did:plc:bob" || rkey != "3k7x2ab3cd4eg" {
+		t.Fatalf("ParseVideoID(%q) = %q, %q, %q, %v", id, space, author, rkey, ok)
+	}
+	alt := VideoID("at://did:plc:alice/space/"+SpaceType+"/3k7x2ab3cd4ef", "did:plc:bob", "3k7x2ab3cd4eg")
+	if _, _, _, ok := ParseVideoID(alt); !ok {
+		t.Fatalf("ParseVideoID rejected at:// space form %q", alt)
+	}
+	bad := []string{
+		"",
+		"at:space/did:plc:alice/" + SpaceType + "/tid",
+		"not-a-space/did:plc:bob/rkey",
+		"at:space/did:plc:alice/" + SpaceType + "/tid/bob/rkey",
+		"at:space/did:plc:alice/" + SpaceType + "/tid/did:plc:bob/",
+		"at:space/did:plc:alice/" + SpaceType + "/tid/did:plc:bob/bad|rkey",
+		"at:space/did:plc:alice/" + SpaceType + "/tid/plc:bob/rkey",
+		"at:space/did:plc:alice/" + SpaceType + "/tid/did:plc:bob/rkey/extra",
+	}
+	for _, raw := range bad {
+		if _, _, _, ok := ParseVideoID(raw); ok {
+			t.Errorf("ParseVideoID(%q) succeeded, want false", raw)
+		}
+	}
+}
+
+func TestSyncHydratesProfiles(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	const viewer, bob, carol, dave = "did:plc:viewer", "did:plc:bob", "did:plc:carol", "did:plc:dave"
+	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	fake.personalURI = personal
+	fake.personalReady = true
+	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	fake.members[conv] = []spaces.Member{
+		{DID: viewer, Read: true, Write: true},
+		{DID: bob, Read: true, Write: true},
+		{DID: carol, Read: true, Write: true},
+		{DID: dave, Read: true, Write: true},
+	}
+	avatar := testBlobRef(t, "bob-avatar", "image/webp")
+	fake.addPublicRecord(viewer, ProfileCollection, ProfileRKey, ProfileRecord{
+		Type: ProfileCollection, DisplayName: "Viewer", UpdatedAt: "2026-12-21T10:00:00Z",
+	})
+	fake.addPublicRecord(bob, ProfileCollection, ProfileRKey, ProfileRecord{
+		Type: ProfileCollection, DisplayName: "Bob Native", TimeZone: "Europe/Budapest",
+		Avatar: &avatar, UpdatedAt: "2026-12-21T10:00:00Z",
+	})
+	fake.addPublicRecord(dave, ProfileCollection, ProfileRKey, ProfileRecord{
+		Type: ProfileCollection, DisplayName: "Dave", TimeZone: "Mars/Olympus", UpdatedAt: "2026-12-21T10:00:00Z",
+	})
+
+	var socialMu sync.Mutex
+	var socialActors []string
+	socialSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/xrpc/app.bsky.actor.getProfile" {
+			t.Errorf("unexpected social path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		actor := r.URL.Query().Get("actor")
+		socialMu.Lock()
+		socialActors = append(socialActors, actor)
+		socialMu.Unlock()
+		if actor != carol {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"ProfileNotFound"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"did": carol, "handle": "carol.bsky.social", "displayName": " Carol \tSmith ",
+			"avatar": "https://cdn.bsky.app/carol.jpg",
+		})
+	}))
+	defer socialSrv.Close()
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	engine.Social = &social.Client{HTTP: socialSrv.Client(), BaseURL: socialSrv.URL}
+	res, err := engine.Sync(context.Background(), testAccount(viewer, srv))
+	if err != nil {
+		t.Fatalf("Sync with profiles: %v", err)
+	}
+	people := make(map[string]int, len(res.Snapshot.People))
+	for i, p := range res.Snapshot.People {
+		people[p.DID] = i
+	}
+	bobPerson := res.Snapshot.People[people[bob]]
+	if bobPerson.DisplayName != "Bob Native" || bobPerson.TimeZone != "Europe/Budapest" || bobPerson.AvatarCID != avatar.Ref.Link || bobPerson.Handle != "" || bobPerson.AvatarURL != "" {
+		t.Fatalf("bob person = %+v", bobPerson)
+	}
+	carolPerson := res.Snapshot.People[people[carol]]
+	if carolPerson.Handle != "carol.bsky.social" || carolPerson.DisplayName != "Carol Smith" || carolPerson.AvatarURL != "https://cdn.bsky.app/carol.jpg" || carolPerson.AvatarCID != "" || carolPerson.TimeZone != "" {
+		t.Fatalf("carol person = %+v", carolPerson)
+	}
+	davePerson := res.Snapshot.People[people[dave]]
+	if davePerson.DisplayName != "" || davePerson.TimeZone != "" || davePerson.Handle != "" || davePerson.AvatarURL != "" || davePerson.AvatarCID != "" {
+		t.Fatalf("dave broken profile should stay blank: %+v", davePerson)
+	}
+	if len(socialActors) != 1 || socialActors[0] != carol {
+		t.Fatalf("social calls = %v, want only carol", socialActors)
+	}
+}
+
+func TestFetchVideoRecordAndDownloadVerifiedBlob(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const viewer, bob = "did:plc:viewer", "did:plc:bob"
+	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	rec := testPlainVideo(t, "2026-12-17T11:00:00Z")
+	fake.addRecord(conv, bob, CollectionVideo, "vid1", rec)
+	fake.addRecord(conv, bob, CollectionVideo, "bad", json.RawMessage(`{"$type":"app.waffle.temp.video","createdAt":"2026-12-17T11:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"bad-cid"},"mimeType":"video/mp4","size":10}}}`))
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	acct := testAccount(viewer, srv)
+	got, err := engine.FetchVideoRecord(ctx, acct, conv, bob, "vid1")
+	if err != nil {
+		t.Fatalf("FetchVideoRecord: %v", err)
+	}
+	if got.Type != CollectionVideo || got.CreatedAt != rec.CreatedAt || got.Media.Video.Ref.Link != rec.Media.Video.Ref.Link {
+		t.Fatalf("FetchVideoRecord = %+v, want %+v", got, rec)
+	}
+	if _, err := engine.FetchVideoRecord(ctx, acct, conv, bob, "bad"); err == nil {
+		t.Fatal("FetchVideoRecord accepted an invalid record")
+	}
+	for _, tc := range []struct {
+		name, space, author, rkey string
+	}{
+		{"bad space", "not-a-space", bob, "vid1"},
+		{"bad author", conv, "bob", "vid1"},
+		{"empty rkey", conv, bob, ""},
+		{"pipe rkey", conv, bob, "bad|rkey"},
+	} {
+		if _, err := engine.FetchVideoRecord(ctx, acct, tc.space, tc.author, tc.rkey); err == nil {
+			t.Errorf("FetchVideoRecord(%s) succeeded, want error", tc.name)
+		}
+	}
+
+	sealed := []byte("sealed blob bytes")
+	ref := testBlobRef(t, string(sealed), octetStreamMime)
+	fake.addBlob(bob, ref.Ref.Link, sealed)
+	data, err := engine.DownloadVerifiedBlob(ctx, acct, conv, bob, ref)
+	if err != nil {
+		t.Fatalf("DownloadVerifiedBlob: %v", err)
+	}
+	if !bytes.Equal(data, sealed) {
+		t.Fatalf("DownloadVerifiedBlob = %q, want %q", data, sealed)
+	}
+
+	// Credential reuse helper fetches a second blob without minting a new credential.
+	cred, err := engine.PDS.GetSpaceCredential(ctx, acct, conv, engine.Signer)
+	if err != nil {
+		t.Fatalf("GetSpaceCredential: %v", err)
+	}
+	sealed2 := []byte("second sealed blob")
+	ref2 := testBlobRef(t, string(sealed2), octetStreamMime)
+	fake.addBlob(bob, ref2.Ref.Link, sealed2)
+	data2, err := engine.DownloadVerifiedBlobWithCred(ctx, cred, bob, ref2)
+	if err != nil || !bytes.Equal(data2, sealed2) {
+		t.Fatalf("DownloadVerifiedBlobWithCred = %q, %v", data2, err)
+	}
+
+	// Corrupted bytes are rejected with a CID mismatch.
+	corrupt := append([]byte(nil), sealed...)
+	corrupt[0] ^= 0xff
+	corruptRef := testBlobRef(t, string(sealed), octetStreamMime)
+	fake.addBlob(bob, corruptRef.Ref.Link, corrupt)
+	if _, err := engine.DownloadVerifiedBlob(ctx, acct, conv, bob, corruptRef); !errors.Is(err, ErrBlobCID) {
+		t.Fatalf("DownloadVerifiedBlob corrupted = %v, want ErrBlobCID", err)
+	}
+	// Short bytes are rejected with a size mismatch.
+	fake.addBlob(bob, corruptRef.Ref.Link, sealed[:len(sealed)-1])
+	if _, err := engine.DownloadVerifiedBlob(ctx, acct, conv, bob, corruptRef); !errors.Is(err, ErrBlobSize) {
+		t.Fatalf("DownloadVerifiedBlob short = %v, want ErrBlobSize", err)
+	}
+	// Invalid references are rejected before any request.
+	badRef := ref
+	badRef.Ref.Link = "../etc/passwd"
+	if _, err := engine.DownloadVerifiedBlob(ctx, acct, conv, bob, badRef); err == nil {
+		t.Fatal("DownloadVerifiedBlob accepted an invalid CID")
+	}
+	zeroRef := ref
+	zeroRef.Size = 0
+	if _, err := engine.DownloadVerifiedBlob(ctx, acct, conv, bob, zeroRef); err == nil {
+		t.Fatal("DownloadVerifiedBlob accepted zero size")
+	}
+	tooBig := ref
+	tooBig.Size = maxSegmentBytes + 1
+	if _, err := engine.DownloadVerifiedBlob(ctx, acct, conv, bob, tooBig); err == nil {
+		t.Fatal("DownloadVerifiedBlob accepted oversized ref")
 	}
 }
 

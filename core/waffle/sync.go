@@ -8,13 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/agbocsardi/waffle-app/core/atproto/groups"
+	"github.com/agbocsardi/waffle-app/core/atproto/social"
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
+	"github.com/agbocsardi/waffle-app/core/blob"
 	"github.com/agbocsardi/waffle-app/core/groupkeys"
 	"github.com/agbocsardi/waffle-app/core/media"
 	"github.com/agbocsardi/waffle-app/core/snapshot"
@@ -46,6 +49,9 @@ type SyncEngine struct {
 	PDS    *spaces.Client
 	Groups *groups.Client
 	Signer spaces.RequestSigner
+	// Social optionally supplies public Bluesky profiles for people with no
+	// Sippy profile record (non-fatal when nil or failing).
+	Social *social.Client
 	// Now optionally overrides the clock (tests / deterministic callers).
 	Now func() time.Time
 	// KnownMembers optionally supplies member DIDs discovered earlier for a
@@ -238,6 +244,44 @@ func videoID(spaceURI, authorDID, rkey string) string {
 // VideoID returns the stable cache ID for a video record in a space.
 func VideoID(spaceURI, authorDID, rkey string) string {
 	return videoID(spaceURI, authorDID, rkey)
+}
+
+// ParseVideoID splits a cache video ID produced by VideoID back into its space
+// URI, author DID and record key, reporting false when any part is malformed.
+func ParseVideoID(id string) (space, authorDID, rkey string, ok bool) {
+	last := strings.LastIndexByte(id, '/')
+	if last <= 0 || last == len(id)-1 {
+		return "", "", "", false
+	}
+	rkey = id[last+1:]
+	rest := id[:last]
+	prev := strings.LastIndexByte(rest, '/')
+	if prev <= 0 || prev == len(rest)-1 {
+		return "", "", "", false
+	}
+	authorDID = rest[prev+1:]
+	space = rest[:prev]
+	if _, _, valid := parseConversationSpace(space); !valid {
+		return "", "", "", false
+	}
+	if !validVideoAuthorDID(authorDID) || !validVideoRKey(rkey) {
+		return "", "", "", false
+	}
+	return space, authorDID, rkey, true
+}
+
+func validVideoAuthorDID(did string) bool {
+	if !strings.HasPrefix(did, "did:") || len(did) <= len("did:") || strings.TrimSpace(did) != did {
+		return false
+	}
+	return !strings.ContainsAny(did, " \t\r\n|/")
+}
+
+func validVideoRKey(rkey string) bool {
+	if rkey == "" || strings.TrimSpace(rkey) != rkey {
+		return false
+	}
+	return !strings.ContainsAny(rkey, " \t\r\n|/")
 }
 
 func videoBlobRefs(rec VideoRecord) (videoCID, posterCID string) {
@@ -470,7 +514,133 @@ func (e *SyncEngine) Sync(ctx context.Context, viewer spaces.Account) (*SyncResu
 		seen = append(seen, id)
 	}
 	sort.Strings(seen)
+	e.hydrateProfiles(ctx, &snap)
 	return &SyncResult{Snapshot: snap, Seen: seen}, nil
+}
+
+// hydrateProfiles fills each person's public profile best-effort. A Sippy
+// profile record wins; only a missing record falls back to Bluesky. Any error
+// or invalid record leaves that person's profile fields blank so sync never
+// fails because one friend's profile is broken or offline.
+func (e *SyncEngine) hydrateProfiles(ctx context.Context, snap *snapshot.Snapshot) {
+	for i := range snap.People {
+		person := &snap.People[i]
+		if person.DID == "" {
+			continue
+		}
+		var rec ProfileRecord
+		_, err := e.PDS.GetPublicRecord(ctx, person.DID, ProfileCollection, ProfileRKey, &rec)
+		if err == nil {
+			if ValidateProfileRecord(rec) != nil {
+				continue
+			}
+			person.DisplayName = rec.DisplayName
+			person.TimeZone = rec.TimeZone
+			if rec.Avatar != nil {
+				person.AvatarCID = rec.Avatar.Ref.Link
+			}
+			continue
+		}
+		if !errors.Is(err, spaces.ErrNotFound) || e.Social == nil {
+			continue
+		}
+		profile, serr := e.Social.GetProfile(ctx, person.DID)
+		if serr != nil || profile.DID != person.DID {
+			continue
+		}
+		mapped, avatarURL := ProfileFromBluesky(profile, "", e.now())
+		person.Handle = profile.Handle
+		person.DisplayName = mapped.DisplayName
+		person.AvatarURL = avatarURL
+	}
+}
+
+// FetchVideoRecord reads and validates one app.waffle.temp.video record from
+// an untrusted space repository.
+func (e *SyncEngine) FetchVideoRecord(ctx context.Context, viewer spaces.Account, space, authorDID, rkey string) (VideoRecord, error) {
+	if err := e.validate(); err != nil {
+		return VideoRecord{}, err
+	}
+	if _, _, ok := parseConversationSpace(space); !ok {
+		return VideoRecord{}, fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	if !validVideoAuthorDID(authorDID) {
+		return VideoRecord{}, fmt.Errorf("waffle: invalid author DID %q", authorDID)
+	}
+	if !validVideoRKey(rkey) {
+		return VideoRecord{}, fmt.Errorf("waffle: invalid video record key %q", rkey)
+	}
+	cred, err := e.PDS.GetSpaceCredential(ctx, viewer, space, e.Signer)
+	if err != nil {
+		return VideoRecord{}, fmt.Errorf("waffle: conversation credential: %w", err)
+	}
+	var rec VideoRecord
+	if _, err := e.PDS.GetRecord(ctx, cred, authorDID, CollectionVideo, rkey, &rec); err != nil {
+		return VideoRecord{}, fmt.Errorf("waffle: get video record: %w", err)
+	}
+	if err := rec.Validate(); err != nil {
+		return VideoRecord{}, err
+	}
+	return rec, nil
+}
+
+func validateDownloadBlobRef(ref spaces.BlobRef) error {
+	if err := blob.ValidateCID(ref.Ref.Link); err != nil {
+		return fmt.Errorf("waffle: blob reference: %w", err)
+	}
+	if ref.Size <= 0 || ref.Size > maxSegmentBytes {
+		return fmt.Errorf("waffle: blob size %d is outside (0, %d]", ref.Size, maxSegmentBytes)
+	}
+	return nil
+}
+
+// DownloadVerifiedBlob downloads one space blob for authorDID and verifies its
+// size and CID before returning it.
+func (e *SyncEngine) DownloadVerifiedBlob(ctx context.Context, viewer spaces.Account, space, authorDID string, ref spaces.BlobRef) ([]byte, error) {
+	if err := e.validate(); err != nil {
+		return nil, err
+	}
+	if _, _, ok := parseConversationSpace(space); !ok {
+		return nil, fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	if !validVideoAuthorDID(authorDID) {
+		return nil, fmt.Errorf("waffle: invalid author DID %q", authorDID)
+	}
+	if err := validateDownloadBlobRef(ref); err != nil {
+		return nil, err
+	}
+	cred, err := e.PDS.GetSpaceCredential(ctx, viewer, space, e.Signer)
+	if err != nil {
+		return nil, fmt.Errorf("waffle: conversation credential: %w", err)
+	}
+	return e.DownloadVerifiedBlobWithCred(ctx, cred, authorDID, ref)
+}
+
+// DownloadVerifiedBlobWithCred downloads and verifies one blob using an
+// existing space credential, so callers can reuse it across init and segments.
+func (e *SyncEngine) DownloadVerifiedBlobWithCred(ctx context.Context, cred spaces.Credential, authorDID string, ref spaces.BlobRef) ([]byte, error) {
+	if err := e.validate(); err != nil {
+		return nil, err
+	}
+	if !validVideoAuthorDID(authorDID) {
+		return nil, fmt.Errorf("waffle: invalid author DID %q", authorDID)
+	}
+	if err := validateDownloadBlobRef(ref); err != nil {
+		return nil, err
+	}
+	body, _, err := e.PDS.GetBlob(ctx, cred, authorDID, ref.Ref.Link)
+	if err != nil {
+		return nil, fmt.Errorf("waffle: get blob: %w", err)
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, ref.Size+1))
+	if err != nil {
+		return nil, fmt.Errorf("waffle: read blob: %w", err)
+	}
+	if err := VerifyBlob(ref, data); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, ref.Ref.Link)
+	}
+	return data, nil
 }
 
 func cloneInts(in []int) []int {
