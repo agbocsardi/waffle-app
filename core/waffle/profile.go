@@ -21,7 +21,8 @@ const (
 	maxProfileDisplayNameRunes = 64
 	maxProfileDisplayNameBytes = 640
 	maxProfileTimeZoneBytes    = 64
-	maxProfileAvatarBytes      = 1000000
+	// MaxProfileAvatarBytes is the lexicon maxSize for profile avatar blobs.
+	MaxProfileAvatarBytes = 1000000
 )
 
 // ProfileRecord is app.waffle.temp.profile (rkey: "self") in the user's public
@@ -85,8 +86,8 @@ func validateProfileAvatar(ref spaces.BlobRef) error {
 	default:
 		return fmt.Errorf("mime %q is not an accepted image type", ref.MimeType)
 	}
-	if ref.Size <= 0 || ref.Size > maxProfileAvatarBytes {
-		return fmt.Errorf("size %d is outside (0, %d]", ref.Size, maxProfileAvatarBytes)
+	if ref.Size <= 0 || ref.Size > MaxProfileAvatarBytes {
+		return fmt.Errorf("size %d is outside (0, %d]", ref.Size, MaxProfileAvatarBytes)
 	}
 	return nil
 }

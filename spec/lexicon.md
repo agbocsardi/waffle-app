@@ -24,7 +24,7 @@ Snowglobe and read back unchanged (throwaway probe, not committed).
 | Key wrapping / PQ readiness (2026-12-17) | **Per-video hybrid PQ wrapping** (ML-KEM-768 + X25519) via an **open `key` union** on `encryptedMedia`, with **identity-tied account keys** (encrypted backup in `personal` space) | AES-256-GCM blobs are already quantum-resistant; hybrid ML-KEM-768 + X25519 (Go stdlib `crypto/mlkem`) makes key wrapping PQ too, with zero ordering server (unlike MLS, impossible to fork!). Identity-tied keys (1 wrap per member, ~1.2 KB each) keep iOS, Android, web, and alt clients seamlessly in sync. Keeping `keys: [...]` as a list supports rotation and future multi-device without schema changes, and the open `key` union leaves room for PQ-MLS later. |
 | Reactions & replies (2026-12-17) | **Drop `reaction` from v1**; use copyable timestamped transcript snippets into external chat apps | Keeps v1 small and avoids turning Sippy into another chat app. Adding a new `reaction` collection later is always non-breaking. |
 | Public `declaration` (2026-12-17) | Optional `declaration` (`rkey: "literal:self"`) in user's public repo (Germ style) | Publishes *"I use Sippy"* + public PQ device keys so friends can invite by handle. Optional: privacy-maximalist users can omit it and join via out-of-band invite links + in-space device keys. |
-| Public `profile` (2026-12-21) | Optional `profile` (`rkey: "literal:self"`) in user's public repo: display name, avatar, optional IANA `timeZone`; optional Bluesky import | Friends see who sent a waffle and when it was recorded in the sender's local time. `timeZone` is optional for users who prefer not to publish it, and the apps can offer to import a Bluesky profile's display name, avatar, and valid time zone (re-uploading the avatar to the user's PDS). |
+| Public `profile` (2026-12-21) | Optional `profile` (`rkey: "literal:self"`) in user's public repo: display name, avatar, optional IANA `timeZone`; optional Bluesky import | Friends see who sent a waffle and when it was recorded in the sender's local time. `timeZone` is optional for users who prefer not to publish it, and the apps can offer to import a Bluesky profile's display name and avatar (re-uploading the avatar to the user's PDS; `timeZone` is chosen on device). |
 
 ## 2. Rules we follow (from the atproto docs)
 
@@ -128,8 +128,8 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - `timeZone` is optional so users can keep their time zone private: when
   present, friends show a waffle's recording time and the friend's current
   local time in that zone; when omitted, only the viewer's zone is used.
-- If the user has a Bluesky profile, the apps offer to import its display name,
-  avatar, and (when it is a valid IANA zone) time zone. The avatar is
+- If the user has a Bluesky profile, the apps offer to import its display name
+  and avatar (while `timeZone` is optionally set on device). The avatar is
   downloaded from Bluesky and re-uploaded to the user's PDS, with receipt
   CID/size/MIME verified before the profile record is written.
 

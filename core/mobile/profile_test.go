@@ -201,6 +201,28 @@ func TestProfileClientFetchProfileRejectsMalformedRecord(t *testing.T) {
 	}
 }
 
+func TestProfileClientFetchProfileDoesNotFallbackOnPDSError(t *testing.T) {
+	pds := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "InternalServerError"})
+	}))
+	defer pds.Close()
+
+	blueskyCalls := 0
+	bluesky := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blueskyCalls++
+		writeJSON(w, http.StatusOK, map[string]any{"did": "did:plc:alice", "handle": "alice.bsky.social"})
+	}))
+	defer bluesky.Close()
+
+	c := newTestProfileClient(pds, bluesky)
+	if _, err := c.FetchProfile("did:plc:alice"); err == nil {
+		t.Fatal("FetchProfile succeeded on PDS 500")
+	}
+	if blueskyCalls != 0 {
+		t.Fatalf("Bluesky fallback ran %d times on PDS 500, want 0", blueskyCalls)
+	}
+}
+
 func TestProfileClientFetchProfileRejectsBadDID(t *testing.T) {
 	calls := 0
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

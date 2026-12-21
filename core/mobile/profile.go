@@ -121,8 +121,9 @@ func (c *ProfileClient) PreviewBlueskyImport(actor string) (*Profile, error) {
 }
 
 // SaveProfile validates and writes the user's public app.waffle.temp.profile
-// record, optionally uploading an avatar blob first. The session's access token
-// is DPoP-bound to signer.
+// record, optionally uploading an avatar blob first. Passing an empty
+// avatarBytes omits (clears) the avatar on the replaced self record. The
+// session's access token is DPoP-bound to signer.
 func (c *ProfileClient) SaveProfile(session *Session, signer DPoPSigner, displayName, timeZone string, avatarBytes []byte, avatarMime string) (*Profile, error) {
 	if c == nil || c.spaces == nil {
 		return nil, errors.New("mobile: profile client is not initialized")
@@ -155,6 +156,9 @@ func (c *ProfileClient) SaveProfile(session *Session, signer DPoPSigner, display
 		UpdatedAt:   updatedAt.Format(time.RFC3339),
 	}
 	if len(avatarBytes) > 0 {
+		if int64(len(avatarBytes)) > waffle.MaxProfileAvatarBytes {
+			return nil, fmt.Errorf("mobile: avatar exceeds %d bytes: %w", waffle.MaxProfileAvatarBytes, oauth.ErrInvalidInput)
+		}
 		cid, err := blob.CIDForRaw(bytes.NewReader(avatarBytes))
 		if err != nil {
 			return nil, fmt.Errorf("mobile: compute avatar CID: %w", err)
