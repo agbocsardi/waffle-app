@@ -236,6 +236,46 @@ func nextDue(convs []DayConversation, now time.Time, loc *time.Location) *NextDu
 	return nil
 }
 
+// NextReminders returns up to count upcoming local-day start instants (midnight
+// in loc) on which at least one conversation is due, strictly after now. The
+// count is clamped to [0, 64]; a non-positive count or an empty conversation
+// list returns nil. A due day's own midnight is not strictly after now and is
+// therefore skipped, so reminders are always scheduled in the future. Empty or
+// invalid schedules fall back to DefaultDays.
+func NextReminders(conversations []DayConversation, now time.Time, loc *time.Location, count int) []time.Time {
+	if count <= 0 || len(conversations) == 0 {
+		return nil
+	}
+	if count > 64 {
+		count = 64
+	}
+	sets := make([]map[time.Weekday]struct{}, len(conversations))
+	for i, c := range conversations {
+		sets[i] = daySet(c.Days)
+	}
+	local := now.In(loc)
+	out := make([]time.Time, 0, count)
+	// Any effective schedule has at least one weekday, so a due day appears
+	// within every 7 days; bound the walk generously for the 64-reminder cap.
+	for offset := 0; offset <= 7*count+7 && len(out) < count; offset++ {
+		day := time.Date(local.Year(), local.Month(), local.Day()+offset, 0, 0, 0, 0, loc)
+		if !day.After(now) {
+			continue
+		}
+		due := false
+		for _, set := range sets {
+			if _, ok := set[day.Weekday()]; ok {
+				due = true
+				break
+			}
+		}
+		if due {
+			out = append(out, day)
+		}
+	}
+	return out
+}
+
 // EffectiveDays is the schedule the day rules apply: sorted, with out-of-range
 // weekdays dropped and DefaultDays standing in for a schedule with no usable
 // weekday. Callers show this schedule so a conversation with no days cannot be

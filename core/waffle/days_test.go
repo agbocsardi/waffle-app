@@ -368,6 +368,96 @@ func TestTodayNextDueOnlyWhenQuiet(t *testing.T) {
 	}
 }
 
+func TestNextReminders(t *testing.T) {
+	utc := time.UTC
+	wed := DayConversation{ID: "wed", Days: []time.Weekday{time.Wednesday}}
+	sunMon := DayConversation{ID: "sunmon", Days: []time.Weekday{time.Sunday, time.Monday}}
+
+	// Monday 2026-01-12 10:00 UTC: next due days are Wed Jan 14, Sun Jan 18, Mon Jan 19.
+	now := local(t, utc, 2026, time.January, 12, 10, 0)
+	got := NextReminders([]DayConversation{wed, sunMon}, now, utc, 3)
+	want := []time.Time{
+		time.Date(2026, time.January, 14, 0, 0, 0, 0, utc),
+		time.Date(2026, time.January, 18, 0, 0, 0, 0, utc),
+		time.Date(2026, time.January, 19, 0, 0, 0, 0, utc),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("NextReminders = %v, want %v", got, want)
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) {
+			t.Fatalf("NextReminders[%d] = %v, want %v", i, got[i], want[i])
+		}
+	}
+
+	// A due day's own midnight is not strictly after now, so it is skipped.
+	midnight := local(t, utc, 2026, time.January, 7, 0, 0)
+	got = NextReminders([]DayConversation{wed}, midnight, utc, 1)
+	if len(got) != 1 || !got[0].Equal(time.Date(2026, time.January, 14, 0, 0, 0, 0, utc)) {
+		t.Fatalf("NextReminders at due-day midnight = %v, want Jan 14", got)
+	}
+
+	// Empty days use the Wednesday default; invalid weekdays alone do too.
+	got = NextReminders([]DayConversation{{ID: "default"}}, now, utc, 1)
+	if len(got) != 1 || !got[0].Equal(time.Date(2026, time.January, 14, 0, 0, 0, 0, utc)) {
+		t.Fatalf("NextReminders default days = %v, want Jan 14", got)
+	}
+	got = NextReminders([]DayConversation{{ID: "bad", Days: []time.Weekday{time.Weekday(42)}}}, now, utc, 1)
+	if len(got) != 1 || !got[0].Equal(time.Date(2026, time.January, 14, 0, 0, 0, 0, utc)) {
+		t.Fatalf("NextReminders invalid days fallback = %v, want Jan 14", got)
+	}
+
+	// Time zone decides the calendar day: Wed 16:00 UTC is already Thu in Tokyo.
+	tokyo := testLoc(t, "Asia/Tokyo")
+	got = NextReminders([]DayConversation{wed}, time.Date(2026, time.January, 7, 16, 0, 0, 0, utc), tokyo, 1)
+	wantTokyo := time.Date(2026, time.January, 14, 0, 0, 0, 0, tokyo)
+	if len(got) != 1 || !got[0].Equal(wantTokyo) {
+		t.Fatalf("NextReminders Tokyo = %v, want %v", got, wantTokyo)
+	}
+	if got[0].UTC().Format(time.RFC3339) != "2026-01-13T15:00:00Z" {
+		t.Fatalf("NextReminders Tokyo instant = %s, want 2026-01-13T15:00:00Z", got[0].UTC().Format(time.RFC3339))
+	}
+}
+
+func TestNextRemindersBoundsAndClamp(t *testing.T) {
+	utc := time.UTC
+	wed := DayConversation{ID: "wed", Days: []time.Weekday{time.Wednesday}}
+	now := local(t, utc, 2026, time.January, 12, 10, 0)
+	if got := NextReminders(nil, now, utc, 5); len(got) != 0 {
+		t.Fatalf("NextReminders(nil) = %v, want empty", got)
+	}
+	if got := NextReminders([]DayConversation{wed}, now, utc, 0); len(got) != 0 {
+		t.Fatalf("NextReminders(count=0) = %v, want empty", got)
+	}
+	if got := NextReminders([]DayConversation{wed}, now, utc, -3); len(got) != 0 {
+		t.Fatalf("NextReminders(count=-3) = %v, want empty", got)
+	}
+	if got := NextReminders([]DayConversation{wed}, now, utc, 100); len(got) != 64 {
+		t.Fatalf("NextReminders(count=100) = %d entries, want 64", len(got))
+	}
+	if got := NextReminders([]DayConversation{wed}, now, utc, 2); len(got) != 2 || !got[0].Before(got[1]) {
+		t.Fatalf("NextReminders = %v, want 2 ascending times", got)
+	}
+}
+
+func TestNextRemindersAcrossDST(t *testing.T) {
+	lon := testLoc(t, "Europe/London")
+	sunday := DayConversation{ID: "sun", Days: []time.Weekday{time.Sunday}}
+
+	// Saturday before the spring-forward Sunday (2026-03-29).
+	now := local(t, lon, 2026, time.March, 28, 12, 0)
+	got := NextReminders([]DayConversation{sunday}, now, lon, 2)
+	if len(got) != 2 {
+		t.Fatalf("NextReminders = %v, want 2", got)
+	}
+	if got[0].UTC().Format(time.RFC3339) != "2026-03-29T00:00:00Z" {
+		t.Errorf("pre-DST midnight = %s, want 2026-03-29T00:00:00Z", got[0].UTC().Format(time.RFC3339))
+	}
+	if got[1].UTC().Format(time.RFC3339) != "2026-04-04T23:00:00Z" {
+		t.Errorf("post-DST midnight = %s, want 2026-04-04T23:00:00Z", got[1].UTC().Format(time.RFC3339))
+	}
+}
+
 func TestTodayDefaultDays(t *testing.T) {
 	utc := time.UTC
 	convs := []DayConversation{
