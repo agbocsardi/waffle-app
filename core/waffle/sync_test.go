@@ -1,0 +1,936 @@
+package waffle
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
+	"github.com/agbocsardi/waffle-app/core/atproto/httpsig"
+	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
+	"github.com/agbocsardi/waffle-app/core/blob"
+	"github.com/agbocsardi/waffle-app/core/groupkeys"
+	"github.com/agbocsardi/waffle-app/core/media"
+	"github.com/agbocsardi/waffle-app/core/store"
+)
+
+type capturedFP struct {
+	Method string
+	Path   string
+	Query  url.Values
+	Body   []byte
+}
+
+type fakeFP struct {
+	t *testing.T
+
+	mu       sync.Mutex
+	requests []capturedFP
+	records  map[string][]spaces.Record // space\nrepo\ncollection -> records
+	uploads  map[string][]byte
+	uploaded int
+
+	members       map[string][]spaces.Member
+	createConvURI string
+	personalURI   string
+	personalReady bool
+	corruptUpload bool
+	listMembers   int
+}
+
+func newFakeFP(t *testing.T) (*fakeFP, *httptest.Server) {
+	t.Helper()
+	f := &fakeFP{
+		t:       t,
+		records: make(map[string][]spaces.Record),
+		uploads: make(map[string][]byte),
+		members: make(map[string][]spaces.Member),
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
+	t.Cleanup(srv.Close)
+	return f, srv
+}
+
+func recKey(space, repo, collection string) string {
+	return space + "\n" + repo + "\n" + collection
+}
+
+func (f *fakeFP) addRecord(space, repo, collection, rkey string, value any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var raw json.RawMessage
+	switch v := value.(type) {
+	case json.RawMessage:
+		raw = append(json.RawMessage(nil), v...)
+	case []byte:
+		raw = append(json.RawMessage(nil), v...)
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			f.t.Fatalf("marshal seed record: %v", err)
+		}
+		raw = encoded
+	}
+	key := recKey(space, repo, collection)
+	list := f.records[key]
+	replaced := false
+	for i := range list {
+		if list[i].RKey == rkey {
+			list[i].Value = raw
+			list[i].CID = "cid-" + rkey
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		list = append(list, spaces.Record{Collection: collection, RKey: rkey, CID: "cid-" + rkey, Value: raw})
+	}
+	f.records[key] = list
+}
+
+func (f *fakeFP) requestsCopy() []capturedFP {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]capturedFP(nil), f.requests...)
+}
+
+func (f *fakeFP) uploadsCopy() map[string][]byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string][]byte, len(f.uploads))
+	for k, v := range f.uploads {
+		out[k] = append([]byte(nil), v...)
+	}
+	return out
+}
+
+func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+	f.mu.Lock()
+	f.requests = append(f.requests, capturedFP{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Body: body})
+	f.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+	write := func(status int, value any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(value)
+	}
+
+	switch r.URL.Path {
+	case "/xrpc/com.atproto.space.getDelegationToken":
+		write(http.StatusOK, map[string]any{"token": "delegation-token"})
+	case "/xrpc/com.atproto.space.getSpaceCredential":
+		var req struct {
+			Space string `json:"space"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		ready := req.Space != f.personalURI || f.personalReady
+		f.mu.Unlock()
+		if !ready {
+			write(http.StatusNotFound, map[string]any{"error": "SpaceNotFound"})
+			return
+		}
+		write(http.StatusOK, map[string]any{"credential": "cred-" + req.Space})
+	case "/xrpc/com.atproto.space.listRecords":
+		space := r.URL.Query().Get("space")
+		repo := r.URL.Query().Get("repo")
+		collection := r.URL.Query().Get("collection")
+		f.mu.Lock()
+		recs := append([]spaces.Record(nil), f.records[recKey(space, repo, collection)]...)
+		f.mu.Unlock()
+		encodeRecords := make([]map[string]any, 0, len(recs))
+		for _, rec := range recs {
+			encodeRecords = append(encodeRecords, map[string]any{
+				"uri":        fmt.Sprintf("at:space/%s/%s", repo, rec.RKey),
+				"cid":        rec.CID,
+				"collection": rec.Collection,
+				"rkey":       rec.RKey,
+				"value":      rec.Value,
+			})
+		}
+		write(http.StatusOK, map[string]any{"records": encodeRecords})
+	case "/xrpc/com.atproto.space.putRecord":
+		var req struct {
+			Space      string          `json:"space"`
+			Repo       string          `json:"repo"`
+			Collection string          `json:"collection"`
+			RKey       string          `json:"rkey"`
+			Record     json.RawMessage `json:"record"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			f.t.Errorf("putRecord body: %v", err)
+			write(http.StatusBadRequest, map[string]any{"error": "InvalidRequest"})
+			return
+		}
+		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
+		write(http.StatusOK, map[string]any{
+			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
+			"cid": "cid-" + req.RKey,
+		})
+	case "/xrpc/com.atproto.space.createRecord":
+		var req struct {
+			Space      string          `json:"space"`
+			Repo       string          `json:"repo"`
+			Collection string          `json:"collection"`
+			RKey       string          `json:"rkey"`
+			Record     json.RawMessage `json:"record"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			f.t.Errorf("createRecord body: %v", err)
+			write(http.StatusBadRequest, map[string]any{"error": "InvalidRequest"})
+			return
+		}
+		rkey := req.RKey
+		if rkey == "" {
+			rkey = "created-tid"
+		}
+		f.addRecord(req.Space, req.Repo, req.Collection, rkey, req.Record)
+		write(http.StatusOK, map[string]any{
+			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, rkey),
+			"cid": "cid-" + rkey,
+		})
+	case "/xrpc/com.atproto.space.deleteRecord":
+		var req struct {
+			Space      string `json:"space"`
+			Repo       string `json:"repo"`
+			Collection string `json:"collection"`
+			RKey       string `json:"rkey"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		key := recKey(req.Space, req.Repo, req.Collection)
+		var kept []spaces.Record
+		for _, rec := range f.records[key] {
+			if rec.RKey != req.RKey {
+				kept = append(kept, rec)
+			}
+		}
+		f.records[key] = kept
+		f.mu.Unlock()
+		write(http.StatusOK, map[string]any{})
+	case "/xrpc/com.atproto.simplespace.createSpace":
+		var req struct {
+			SpaceType string `json:"spaceType"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		uri := f.createConvURI
+		f.mu.Unlock()
+		if uri == "" {
+			uri = "at:space/did:plc:alice/" + req.SpaceType + "/3k7x2ab3cd4ef"
+		}
+		write(http.StatusOK, map[string]any{"uri": uri})
+	case "/xrpc/com.atproto.space.createSpace":
+		var req struct {
+			SpaceType string `json:"spaceType"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		uri := f.personalURI
+		f.personalReady = true
+		f.mu.Unlock()
+		if uri == "" {
+			uri = "at:space/did:plc:alice/" + req.SpaceType + "/self"
+		}
+		write(http.StatusOK, map[string]any{"space": uri, "uri": uri})
+	case "/xrpc/com.atproto.simplespace.listMembers":
+		f.mu.Lock()
+		f.listMembers++
+		members := append([]spaces.Member(nil), f.members[r.URL.Query().Get("space")]...)
+		f.mu.Unlock()
+		write(http.StatusOK, map[string]any{"members": members})
+	case "/xrpc/com.atproto.simplespace.putMember":
+		write(http.StatusOK, map[string]any{})
+	case "/xrpc/com.atproto.simplespace.removeMember":
+		write(http.StatusOK, map[string]any{})
+	case "/xrpc/com.atproto.repo.uploadBlob":
+		cid, err := blob.CIDForRaw(bytes.NewReader(body))
+		if err != nil {
+			f.t.Errorf("uploadBlob CID: %v", err)
+			write(http.StatusInternalServerError, map[string]any{"error": "InternalServerError"})
+			return
+		}
+		f.mu.Lock()
+		f.uploaded++
+		f.uploads[cid] = append([]byte(nil), body...)
+		corrupt := f.corruptUpload
+		f.mu.Unlock()
+		link := cid
+		if corrupt {
+			link, _ = blob.CIDForRaw(strings.NewReader("different"))
+		}
+		write(http.StatusOK, map[string]any{"blob": map[string]any{
+			"$type":    "blob",
+			"ref":      map[string]any{"$link": link},
+			"mimeType": r.Header.Get("Content-Type"),
+			"size":     len(body),
+		}})
+	default:
+		f.t.Errorf("unexpected fake PDS request: %s %s", r.Method, r.URL.Path)
+		write(http.StatusNotFound, map[string]any{"error": "NotFound"})
+	}
+}
+
+func testSpaceSigner(t *testing.T) spaces.RequestSigner {
+	t.Helper()
+	key, err := dpop.GenerateKey()
+	if err != nil {
+		t.Fatalf("dpop.GenerateKey: %v", err)
+	}
+	signer, err := httpsig.NewSigner(key)
+	if err != nil {
+		t.Fatalf("httpsig.NewSigner: %v", err)
+	}
+	return signer
+}
+
+func testPDSClient(srv *httptest.Server) *spaces.Client {
+	return &spaces.Client{
+		HTTP: srv.Client(),
+		Resolve: func(context.Context, string) (string, error) {
+			return srv.URL, nil
+		},
+	}
+}
+
+func testAccount(did string, srv *httptest.Server) spaces.Account {
+	return spaces.Account{DID: did, PDS: srv.URL, AccessJWT: "access-token"}
+}
+
+func testBlobRef(t *testing.T, content, mime string) spaces.BlobRef {
+	t.Helper()
+	cid, err := blob.CIDForRaw(bytes.NewReader([]byte(content)))
+	if err != nil {
+		t.Fatalf("CIDForRaw: %v", err)
+	}
+	ref := spaces.BlobRef{Type: "blob", MimeType: mime, Size: int64(len(content))}
+	ref.Ref.Link = cid
+	return ref
+}
+
+func testPlainVideo(t *testing.T, createdAt string) VideoRecord {
+	t.Helper()
+	return VideoRecord{
+		Type:       CollectionVideo,
+		CreatedAt:  createdAt,
+		DurationMs: 8000,
+		Media: Media{
+			Kind:  MediaKindPlain,
+			Video: testBlobRef(t, "plain-video-"+createdAt, VideoMimeType),
+		},
+	}
+}
+
+func testEncryptedVideo(t *testing.T, createdAt string, withPoster bool) VideoRecord {
+	t.Helper()
+	poster := testBlobRef(t, "poster-"+createdAt, octetStreamMime)
+	rec := VideoRecord{
+		Type:        CollectionVideo,
+		CreatedAt:   createdAt,
+		DurationMs:  12000,
+		AspectRatio: &AspectRatio{Width: 720, Height: 1280},
+		Media: Media{
+			Kind:   MediaKindEncrypted,
+			Scheme: media.Scheme,
+			Init:   testBlobRef(t, "init-"+createdAt, octetStreamMime),
+			Segments: []Segment{{
+				Blob:       testBlobRef(t, "seg-"+createdAt, octetStreamMime),
+				DurationMs: 6000,
+			}},
+		},
+	}
+	if withPoster {
+		rec.Media.Poster = &poster
+	}
+	return rec
+}
+
+func TestSyncPersonalSpaceConversationAndMalformedRecords(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const viewer, bob, carol = "did:plc:viewer", "did:plc:bob", "did:plc:carol"
+	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	archived := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4eg"
+	fake.personalURI = personal
+	fake.personalReady = true
+
+	// Bookmarks + read state in the viewer's personal space.
+	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	fake.addRecord(personal, viewer, CollectionBookmark, "bm2", BookmarkRecord{
+		Type: CollectionBookmark, Space: archived, JoinedAt: "2026-01-01T00:00:00Z", Archived: true,
+	})
+	fake.addRecord(personal, viewer, CollectionReadState, "bm1", ReadStateRecord{
+		Type: CollectionReadState, LastSeenAt: "2026-12-17T12:00:00Z",
+	})
+	fake.addRecord(personal, viewer, CollectionReadState, "orphan", ReadStateRecord{
+		Type: CollectionReadState, LastSeenAt: "2026-12-17T12:00:00Z",
+	})
+
+	fake.members[conv] = []spaces.Member{
+		{DID: viewer, Read: true, Write: true},
+		{DID: bob, Read: true, Write: true},
+		{DID: carol, Read: true, Write: true},
+	}
+
+	// Settings: bob's newer record wins; carol's invalid records are dropped.
+	fake.addRecord(conv, viewer, CollectionSettings, "self", SettingsRecord{
+		Type: CollectionSettings, Title: "Old title", Days: []int{3}, UpdatedAt: "2026-12-17T10:00:00Z",
+	})
+	fake.addRecord(conv, bob, CollectionSettings, "self", SettingsRecord{
+		Type: CollectionSettings, Title: "Crew", Days: []int{1, 3}, UpdatedAt: "2026-12-17T11:00:00Z",
+	})
+	fake.addRecord(conv, carol, CollectionSettings, "self", map[string]any{
+		"$type": CollectionSettings, "title": "Bad days", "days": []int{9}, "updatedAt": "2026-12-17T12:00:00Z",
+	})
+	fake.addRecord(conv, carol, CollectionSettings, "other", json.RawMessage(`"not-an-object"`))
+
+	// A valid memberKey for bob, and a malformed one for carol.
+	kp, err := groupkeys.GenerateKeyPair(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.addRecord(conv, bob, CollectionMemberKey, "self", MemberKeyRecord{
+		Type: CollectionMemberKey,
+		Keys: []PublicKeyEntry{{
+			KeyID: kp.KeyID, Algorithm: kp.Algorithm, PublicKey: kp.PublicKey(), CreatedAt: "2026-12-17T09:00:00Z",
+		}},
+	})
+	fake.addRecord(conv, carol, CollectionMemberKey, "self", json.RawMessage(`{"$type":"app.waffle.temp.memberKey","keys":[]}`))
+
+	// Videos: two before lastSeen (bob + viewer), one after (bob encrypted), one carol plain, plus malformed.
+	before := testPlainVideo(t, "2026-12-17T11:00:00Z")
+	fake.addRecord(conv, bob, CollectionVideo, "vid-a-before", before)
+	viewerOwn := testPlainVideo(t, "2026-12-17T10:30:00Z")
+	fake.addRecord(conv, viewer, CollectionVideo, "vid-viewer", viewerOwn)
+	after := testEncryptedVideo(t, "2026-12-17T13:00:00Z", true)
+	fake.addRecord(conv, bob, CollectionVideo, "vid-b-after", after)
+	carolVideo := testPlainVideo(t, "2026-12-17T14:00:00Z")
+	fake.addRecord(conv, carol, CollectionVideo, "vid-c-after", carolVideo)
+	fake.addRecord(conv, carol, CollectionVideo, "vid-c-bad", json.RawMessage(`{"$type":"app.waffle.temp.video","createdAt":"2026-12-17T14:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"not-a-cid"},"mimeType":"video/mp4","size":10}}}`))
+	fake.addRecord(conv, carol, CollectionVideo, "vid-c-bad-time", json.RawMessage(`{"$type":"app.waffle.temp.video","createdAt":"not-a-time","media":{"$type":"app.waffle.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"`+carolVideo.Media.Video.Ref.Link+`"},"mimeType":"video/mp4","size":1}}}`))
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	engine.Now = func() time.Time { return time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC) }
+	res, err := engine.Sync(ctx, testAccount(viewer, srv))
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res == nil || res.Snapshot.Version != store.SnapshotVersion {
+		t.Fatalf("result snapshot = %+v", res)
+	}
+	if res.Snapshot.ViewerDID != viewer {
+		t.Fatalf("ViewerDID = %q", res.Snapshot.ViewerDID)
+	}
+	if len(res.Snapshot.Conversations) != 1 {
+		t.Fatalf("conversations = %+v, want 1 (archived ignored)", res.Snapshot.Conversations)
+	}
+	c := res.Snapshot.Conversations[0]
+	if c.ID != conv || c.Kind != KindGroup || c.Title != "Crew" || c.OwnerDID != viewer {
+		t.Fatalf("conversation = %+v", c)
+	}
+	if len(c.MemberDIDs) != 3 {
+		t.Fatalf("members = %v, want viewer,bob,carol", c.MemberDIDs)
+	}
+	memberSet := map[string]bool{}
+	for _, did := range c.MemberDIDs {
+		memberSet[did] = true
+	}
+	for _, did := range []string{viewer, bob, carol} {
+		if !memberSet[did] {
+			t.Fatalf("members missing %s: %v", did, c.MemberDIDs)
+		}
+	}
+	if len(c.Days) != 2 || c.Days[0] != time.Monday || c.Days[1] != time.Wednesday {
+		t.Fatalf("days = %v, want Monday and Wednesday", c.Days)
+	}
+	if c.Since.Format(time.RFC3339) != "2026-01-01T00:00:00Z" {
+		t.Fatalf("since = %v", c.Since)
+	}
+	if len(res.Snapshot.Videos) != 4 {
+		t.Fatalf("videos = %d: %+v, want 4 valid", len(res.Snapshot.Videos), res.Snapshot.Videos)
+	}
+	people := map[string]bool{}
+	for _, p := range res.Snapshot.People {
+		people[p.DID] = true
+	}
+	for _, did := range []string{viewer, bob, carol} {
+		if !people[did] {
+			t.Fatalf("people missing %s: %+v", did, res.Snapshot.People)
+		}
+	}
+
+	var encryptedFound bool
+	var seenBefore, seenAfter string
+	for _, v := range res.Snapshot.Videos {
+		if v.ConversationID != conv {
+			t.Fatalf("video conversation = %q", v.ConversationID)
+		}
+		if v.AuthorDID == bob && v.CreatedAt.Equal(time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)) {
+			seenBefore = v.ID
+		}
+		if v.AuthorDID == bob && v.CreatedAt.Equal(time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)) {
+			seenAfter = v.ID
+			encryptedFound = true
+			if v.MediaKind != MediaKindEncrypted || v.AspectWidth != 720 || v.AspectHeight != 1280 ||
+				v.DurationMs != 12000 || v.PosterCID != after.Media.Poster.Ref.Link {
+				t.Fatalf("encrypted video = %+v", v)
+			}
+		}
+	}
+	if !encryptedFound {
+		t.Fatal("valid encrypted carol/bob video missing")
+	}
+	if len(res.Seen) != 2 {
+		t.Fatalf("seen = %v, want 2 videos at/before lastSeenAt", res.Seen)
+	}
+	seen := map[string]bool{}
+	for _, id := range res.Seen {
+		seen[id] = true
+	}
+	if seenBefore == "" || !seen[seenBefore] {
+		t.Fatalf("seen = %v, want before video %q", res.Seen, seenBefore)
+	}
+	if seenAfter == "" || seen[seenAfter] {
+		t.Fatalf("seen = %v, must not include after video %q", res.Seen, seenAfter)
+	}
+	// Orphaned readState rkey is ignored and never listed by readers.
+	if fake.listMembers != 1 {
+		t.Fatalf("ListMembers calls = %d, want 1 for owner", fake.listMembers)
+	}
+}
+
+func TestSyncNonOwnerUsesKnownMembersAndDoesNotFailOnForbiddenListMembers(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const viewer, owner, bob = "did:plc:viewer", "did:plc:owner", "did:plc:bob"
+	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + owner + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	fake.personalURI = personal
+	fake.personalReady = true
+	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	fake.addRecord(conv, bob, CollectionSettings, "self", SettingsRecord{
+		Type: CollectionSettings, Title: "Remote", Days: []int{2}, UpdatedAt: "2026-12-17T11:00:00Z",
+	})
+	fake.addRecord(conv, bob, CollectionVideo, "vid1", testPlainVideo(t, "2026-12-17T11:30:00Z"))
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	engine.KnownMembers = map[string][]string{conv: {owner, viewer, bob}}
+	res, err := engine.Sync(ctx, testAccount(viewer, srv))
+	if err != nil {
+		t.Fatalf("Sync non-owner: %v", err)
+	}
+	if len(res.Snapshot.Conversations) != 1 {
+		t.Fatalf("conversations = %+v", res.Snapshot.Conversations)
+	}
+	c := res.Snapshot.Conversations[0]
+	if c.Kind != KindGroup || c.Title != "Remote" {
+		t.Fatalf("conversation = %+v", c)
+	}
+	if len(c.MemberDIDs) != 3 {
+		t.Fatalf("members = %v, want owner+viewer+hint bob", c.MemberDIDs)
+	}
+	if len(res.Snapshot.Videos) != 1 || res.Snapshot.Videos[0].AuthorDID != bob {
+		t.Fatalf("videos = %+v", res.Snapshot.Videos)
+	}
+	if fake.listMembers != 0 {
+		t.Fatalf("ListMembers called %d times for non-owner", fake.listMembers)
+	}
+}
+
+func TestConversationManagementOperations(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const alice, bob = "did:plc:alice", "did:plc:bob"
+	personal := "at:space/" + alice + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + alice + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	fake.personalURI = personal
+	fake.personalReady = false
+	fake.createConvURI = conv
+	acct := testAccount(alice, srv)
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	now := time.Date(2026, 12, 17, 18, 30, 0, 0, time.UTC)
+	engine.Now = func() time.Time { return now }
+
+	space, err := engine.CreateConversationSpace(ctx, acct, "  Book club  ", []int{1, 3})
+	if err != nil {
+		t.Fatalf("CreateConversationSpace: %v", err)
+	}
+	if space != conv {
+		t.Fatalf("space = %q, want %q", space, conv)
+	}
+
+	var sawSettings, sawBookmark, sawCreatePersonal bool
+	for _, req := range fake.requestsCopy() {
+		switch req.Path {
+		case "/xrpc/com.atproto.space.createSpace":
+			var b map[string]any
+			_ = json.Unmarshal(req.Body, &b)
+			if b["spaceType"] == SpaceTypePersonal && b["skey"] == "self" {
+				sawCreatePersonal = true
+			}
+		case "/xrpc/com.atproto.space.putRecord":
+			var reqBody struct {
+				Space      string          `json:"space"`
+				Repo       string          `json:"repo"`
+				Collection string          `json:"collection"`
+				RKey       string          `json:"rkey"`
+				Record     json.RawMessage `json:"record"`
+			}
+			_ = json.Unmarshal(req.Body, &reqBody)
+			if reqBody.Collection == CollectionSettings {
+				var s SettingsRecord
+				_ = json.Unmarshal(reqBody.Record, &s)
+				if reqBody.Space == conv && reqBody.RKey == "self" && s.Title == "Book club" &&
+					len(s.Days) == 2 && s.Days[0] == 1 && s.Days[1] == 3 && s.Type == CollectionSettings &&
+					s.UpdatedAt == now.Format(time.RFC3339Nano) {
+					sawSettings = true
+				}
+			}
+			if reqBody.Collection == CollectionBookmark {
+				var b BookmarkRecord
+				_ = json.Unmarshal(reqBody.Record, &b)
+				if reqBody.Space == personal && reqBody.RKey == "3k7x2ab3cd4ef" && b.Space == conv &&
+					b.JoinedAt == now.Format(time.RFC3339Nano) && b.Type == CollectionBookmark {
+					sawBookmark = true
+				}
+			}
+		}
+	}
+	if !sawCreatePersonal || !sawSettings || !sawBookmark {
+		t.Fatalf("create personal=%v settings=%v bookmark=%v; requests=%+v", sawCreatePersonal, sawSettings, sawBookmark, fake.requestsCopy())
+	}
+
+	// Update settings.
+	if err := engine.UpdateConversationSettings(ctx, acct, conv, "Renamed", []int{0, 6}); err != nil {
+		t.Fatalf("UpdateConversationSettings: %v", err)
+	}
+	gotSettings := fake.records[recKey(conv, alice, CollectionSettings)]
+	if len(gotSettings) != 1 {
+		t.Fatalf("settings records = %+v", gotSettings)
+	}
+	var updated SettingsRecord
+	if err := json.Unmarshal(gotSettings[0].Value, &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Title != "Renamed" || len(updated.Days) != 2 || updated.Days[0] != 0 || updated.Days[1] != 6 {
+		t.Fatalf("updated settings = %+v", updated)
+	}
+	if _, ok := ResolveSettings([]MemberSettings{{DID: alice, Record: updated}}); !ok {
+		t.Fatal("updated settings did not validate")
+	}
+
+	// Invite member.
+	if err := engine.InviteMember(ctx, acct, conv, bob); err != nil {
+		t.Fatalf("InviteMember: %v", err)
+	}
+	var sawPutMember bool
+	for _, req := range fake.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.simplespace.putMember" {
+			var b map[string]any
+			_ = json.Unmarshal(req.Body, &b)
+			if b["space"] == conv && b["did"] == bob && b["read"] == true && b["write"] == true {
+				sawPutMember = true
+			}
+		}
+	}
+	if !sawPutMember {
+		t.Fatal("InviteMember did not call putMember(read=true,write=true)")
+	}
+
+	// Push read state (explicit rkey).
+	seenAt := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+	if err := engine.PushReadState(ctx, acct, conv, "rs-explicit", seenAt); err != nil {
+		t.Fatalf("PushReadState explicit: %v", err)
+	}
+	rs := fake.records[recKey(personal, alice, CollectionReadState)]
+	if len(rs) != 1 || rs[0].RKey != "rs-explicit" {
+		t.Fatalf("readState records = %+v", rs)
+	}
+	var rsRec ReadStateRecord
+	if err := json.Unmarshal(rs[0].Value, &rsRec); err != nil {
+		t.Fatal(err)
+	}
+	if rsRec.Type != CollectionReadState || rsRec.LastSeenAt != seenAt.Format(time.RFC3339Nano) {
+		t.Fatalf("readState = %+v", rsRec)
+	}
+
+	// Push read state with empty rkey resolves from bookmark.
+	fake.addRecord(personal, alice, CollectionBookmark, "bm-from-space", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	if err := engine.PushReadState(ctx, acct, conv, "", seenAt.Add(time.Hour)); err != nil {
+		t.Fatalf("PushReadState lookup: %v", err)
+	}
+	rs = fake.records[recKey(personal, alice, CollectionReadState)]
+	if len(rs) != 2 {
+		t.Fatalf("readState records after lookup = %+v", rs)
+	}
+
+	// Leave removes bookmark and its readState sidecar (bookmark rkey lookup).
+	fake.addRecord(personal, alice, CollectionReadState, "bm-from-space", ReadStateRecord{
+		Type: CollectionReadState, LastSeenAt: "2026-12-17T18:00:00Z",
+	})
+	if err := engine.LeaveConversation(ctx, acct, conv, "bm-from-space"); err != nil {
+		t.Fatalf("LeaveConversation: %v", err)
+	}
+	remainingBookmarks := fake.records[recKey(personal, alice, CollectionBookmark)]
+	for _, rec := range remainingBookmarks {
+		if rec.RKey == "bm-from-space" {
+			t.Fatalf("LeaveConversation left bookmark: %+v", remainingBookmarks)
+		}
+	}
+	remainingRead := fake.records[recKey(personal, alice, CollectionReadState)]
+	for _, rec := range remainingRead {
+		if rec.RKey == "bm-from-space" {
+			t.Fatalf("LeaveConversation left readState: %+v", remainingRead)
+		}
+	}
+}
+
+func TestLeaveConversationFindsBookmarkWhenRKeyEmpty(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const alice = "did:plc:alice"
+	personal := "at:space/" + alice + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + alice + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	fake.personalURI = personal
+	fake.personalReady = true
+	fake.addRecord(personal, alice, CollectionBookmark, "bm-lookup", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	if err := engine.LeaveConversation(ctx, testAccount(alice, srv), conv, ""); err != nil {
+		t.Fatalf("LeaveConversation lookup: %v", err)
+	}
+	if recs := fake.records[recKey(personal, alice, CollectionBookmark)]; len(recs) != 0 {
+		t.Fatalf("bookmark survived: %+v", recs)
+	}
+}
+
+func TestConversationSettingsAndActiveMemberKeysHelpers(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const viewer, owner, bob = "did:plc:viewer", "did:plc:owner", "did:plc:bob"
+	conv := "at:space/" + owner + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	fake.members[conv] = []spaces.Member{{DID: bob, Read: true, Write: true}}
+	fake.members[conv] = append(fake.members[conv], spaces.Member{DID: viewer, Read: true, Write: true})
+	fake.addRecord(conv, bob, CollectionSettings, "self", SettingsRecord{
+		Type: CollectionSettings, Title: "Helpers", Days: []int{4}, UpdatedAt: "2026-12-17T11:00:00Z",
+	})
+	kp, err := groupkeys.GenerateKeyPair(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.addRecord(conv, bob, CollectionMemberKey, "self", MemberKeyRecord{
+		Type: CollectionMemberKey,
+		Keys: []PublicKeyEntry{{
+			KeyID: kp.KeyID, Algorithm: kp.Algorithm, PublicKey: kp.PublicKey(), CreatedAt: "2026-12-17T09:00:00Z",
+		}},
+	})
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	acct := testAccount(viewer, srv)
+	settings, ok, err := engine.ConversationSettings(ctx, acct, conv, []string{owner, viewer, bob})
+	if err != nil || !ok {
+		t.Fatalf("ConversationSettings = %+v, %v, %v", settings, ok, err)
+	}
+	if settings.Title != "Helpers" || len(settings.Days) != 1 || settings.Days[0] != 4 {
+		t.Fatalf("settings = %+v", settings)
+	}
+	keys, err := engine.ActiveMemberKeys(ctx, acct, conv, []string{owner, viewer, bob})
+	if err != nil {
+		t.Fatalf("ActiveMemberKeys: %v", err)
+	}
+	if len(keys) != 1 || keys[0].DID != bob || keys[0].KeyID != kp.KeyID {
+		t.Fatalf("active keys = %+v", keys)
+	}
+}
+
+func TestSealAndPublishVideoEncryptsUploadsVerifiesAndCreatesRecord(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const alice, bob = "did:plc:alice", "did:plc:bob"
+	space := "at:space/" + alice + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	engine.Now = func() time.Time { return now }
+
+	aliceKP, err := groupkeys.GenerateKeyPair(time.Date(2026, 12, 17, 8, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobKP, err := groupkeys.GenerateKeyPair(time.Date(2026, 12, 17, 8, 5, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipients := []groupkeys.Recipient{
+		{DID: alice, KeyID: aliceKP.KeyID, Algorithm: aliceKP.Algorithm, PublicKey: aliceKP.PublicKey()},
+		{DID: bob, KeyID: bobKP.KeyID, Algorithm: bobKP.Algorithm, PublicKey: bobKP.PublicKey()},
+	}
+	initPlain := []byte("ftyp+moov-init")
+	segments := [][]byte{[]byte("moof+mdat-0"), []byte("moof+mdat-1")}
+	durations := []int64{6000, 4000}
+	meta := media.Metadata{
+		Language: "en",
+		Transcript: []media.TranscriptSegment{{
+			StartMs: 500, EndMs: 2500, Text: "hello there",
+		}},
+	}
+
+	rkey, rec, cek, err := engine.SealAndPublishVideo(ctx, testAccount(alice, srv), space,
+		initPlain, segments, durations, 720, 1280, &meta, recipients)
+	if err != nil {
+		t.Fatalf("SealAndPublishVideo: %v", err)
+	}
+	if len(rkey) != 13 {
+		t.Fatalf("rkey = %q, want a 13-char TID", rkey)
+	}
+	if rec.Type != CollectionVideo || rec.Media.Kind != MediaKindEncrypted || rec.Media.Scheme != media.Scheme {
+		t.Fatalf("record = %+v", rec)
+	}
+	if rec.DurationMs != 10000 || rec.AspectRatio == nil || rec.AspectRatio.Width != 720 || rec.AspectRatio.Height != 1280 {
+		t.Fatalf("duration/aspect = %d %+v", rec.DurationMs, rec.AspectRatio)
+	}
+	if len(rec.Media.Segments) != 2 || rec.Media.Segments[0].DurationMs != 6000 || rec.Media.Segments[1].DurationMs != 4000 {
+		t.Fatalf("segments = %+v", rec.Media.Segments)
+	}
+	if rec.Media.Metadata == nil || rec.Media.Key == nil || rec.Media.Key.Kind != MediaKeyKindRecipientEnvelope ||
+		rec.Media.Key.Scheme != groupkeys.SchemeHybridMlKem768X25519V1 {
+		t.Fatalf("metadata/key = %+v / %+v", rec.Media.Metadata, rec.Media.Key)
+	}
+	uploads := fake.uploadsCopy()
+	if len(uploads) != 5 || fake.uploaded != 5 {
+		t.Fatalf("uploads = %d unique %d, want init+2 segments+metadata+envelope", len(uploads), fake.uploaded)
+	}
+	if err := VerifyBlob(rec.Media.Init, uploads[rec.Media.Init.Ref.Link]); err != nil {
+		t.Fatalf("init upload: %v", err)
+	}
+	for i, seg := range rec.Media.Segments {
+		if err := VerifyBlob(seg.Blob, uploads[seg.Blob.Ref.Link]); err != nil {
+			t.Fatalf("segment %d upload: %v", i, err)
+		}
+	}
+	if err := VerifyBlob(*rec.Media.Metadata, uploads[rec.Media.Metadata.Ref.Link]); err != nil {
+		t.Fatalf("metadata upload: %v", err)
+	}
+	if err := VerifyBlob(rec.Media.Key.Envelope, uploads[rec.Media.Key.Envelope.Ref.Link]); err != nil {
+		t.Fatalf("envelope upload: %v", err)
+	}
+	if len(cek) != media.KeySize {
+		t.Fatalf("cek length = %d", len(cek))
+	}
+	if gotInit, err := rec.OpenPart(cek, -1, uploads[rec.Media.Init.Ref.Link]); err != nil || !bytes.Equal(gotInit, initPlain) {
+		t.Fatalf("OpenPart init = %q, err=%v", gotInit, err)
+	}
+	if gotSeg, err := rec.OpenPart(cek, 1, uploads[rec.Media.Segments[1].Blob.Ref.Link]); err != nil || !bytes.Equal(gotSeg, segments[1]) {
+		t.Fatalf("OpenPart seg1 = %q, err=%v", gotSeg, err)
+	}
+	gotMeta, err := rec.OpenMetadata(cek, uploads[rec.Media.Metadata.Ref.Link])
+	if err != nil || gotMeta.FormatReplySnippet(1000) != `0:01 re:"hello there"` {
+		t.Fatalf("OpenMetadata = %+v, %v", gotMeta, err)
+	}
+
+	// The envelope unwraps with each recipient's private key.
+	unwrapCtx := groupkeys.WrapContext{SpaceURI: space, AuthorDID: alice, RKey: rkey}
+	envBytes := uploads[rec.Media.Key.Envelope.Ref.Link]
+	for _, tc := range []struct {
+		did string
+		kp  *groupkeys.KeyPair
+	}{{alice, aliceKP}, {bob, bobKP}} {
+		got, err := groupkeys.UnwrapCEK(unwrapCtx, tc.did, []*groupkeys.KeyPair{tc.kp}, envBytes)
+		if err != nil || !bytes.Equal(got, cek) {
+			t.Fatalf("UnwrapCEK(%s) = %x, err=%v", tc.did, got, err)
+		}
+	}
+
+	// The PDS received the record under the same rkey returned.
+	var created bool
+	for _, req := range fake.requestsCopy() {
+		if req.Path != "/xrpc/com.atproto.space.createRecord" {
+			continue
+		}
+		var body struct {
+			Space      string `json:"space"`
+			Collection string `json:"collection"`
+			RKey       string `json:"rkey"`
+		}
+		_ = json.Unmarshal(req.Body, &body)
+		if body.Space == space && body.Collection == CollectionVideo && body.RKey == rkey {
+			created = true
+		}
+	}
+	if !created {
+		t.Fatal("video record was not created under the returned rkey")
+	}
+
+	// A PDS returning a different receipt must fail before any record is written.
+	beforeCreate := 0
+	for _, req := range fake.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.space.createRecord" {
+			beforeCreate++
+		}
+	}
+	fake.mu.Lock()
+	fake.corruptUpload = true
+	fake.mu.Unlock()
+	if _, _, _, err := engine.SealAndPublishVideo(ctx, testAccount(alice, srv), space,
+		initPlain, segments, durations, 720, 1280, nil, nil); err == nil {
+		t.Fatal("SealAndPublishVideo accepted a mismatched upload receipt")
+	}
+	afterCreate := 0
+	for _, req := range fake.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.space.createRecord" {
+			afterCreate++
+		}
+	}
+	if afterCreate != beforeCreate {
+		t.Fatalf("createRecord count changed from %d to %d after rejected upload", beforeCreate, afterCreate)
+	}
+}
+
+func TestSyncSeesReturnedRecordIDsSorted(t *testing.T) {
+	// This guards deterministic Seen ordering when merging remote read state.
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const viewer = "did:plc:viewer"
+	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	fake.personalURI = personal
+	fake.personalReady = true
+	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	fake.addRecord(personal, viewer, CollectionReadState, "bm1", ReadStateRecord{
+		Type: CollectionReadState, LastSeenAt: "2026-12-17T12:00:00Z",
+	})
+	fake.members[conv] = []spaces.Member{{DID: viewer, Read: true, Write: true}, {DID: "did:plc:bob", Read: true, Write: true}}
+	fake.addRecord(conv, "did:plc:bob", CollectionVideo, "v2", testPlainVideo(t, "2026-12-17T11:00:00Z"))
+	fake.addRecord(conv, "did:plc:bob", CollectionVideo, "v1", testPlainVideo(t, "2026-12-17T10:00:00Z"))
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	res, err := engine.Sync(ctx, testAccount(viewer, srv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sort.StringsAreSorted(res.Seen) {
+		t.Fatalf("Seen not sorted: %v", res.Seen)
+	}
+	if len(res.Snapshot.Videos) != 2 {
+		t.Fatalf("videos = %+v", res.Snapshot.Videos)
+	}
+}
