@@ -213,7 +213,7 @@ func TestMetadataPublicClientUnchanged(t *testing.T) {
 		t.Fatalf("MetadataDocument: %v", err)
 	}
 	want := `{"client_id":"https://waffle.example.com/oauth/client-metadata.json",` +
-		`"client_name":"Waffle",` +
+		`"client_name":"Sippy",` +
 		`"client_uri":"https://waffle.example.com",` +
 		`"redirect_uris":["https://waffle.example.com/oauth/callback"],` +
 		`"grant_types":["authorization_code","refresh_token"],` +

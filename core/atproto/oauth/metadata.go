@@ -38,7 +38,7 @@ const (
 	callbackPath = "/oauth/callback"
 
 	// defaultClientName is published when ClientConfig.ClientName is empty.
-	defaultClientName = "Waffle"
+	defaultClientName = "Sippy"
 
 	// loopbackClientID is the portless loopback client_id from the AT Protocol
 	// OAuth spec; the redirect URI and scope travel as its query parameters.
