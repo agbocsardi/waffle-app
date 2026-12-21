@@ -271,17 +271,32 @@ func ParseVideoID(id string) (space, authorDID, rkey string, ok bool) {
 }
 
 func validVideoAuthorDID(did string) bool {
-	if !strings.HasPrefix(did, "did:") || len(did) <= len("did:") || strings.TrimSpace(did) != did {
+	if !strings.HasPrefix(did, "did:") || strings.TrimSpace(did) != did {
 		return false
 	}
-	return !strings.ContainsAny(did, " \t\r\n|/")
+	rest := did[len("did:"):]
+	sep := strings.IndexByte(rest, ':')
+	if sep <= 0 || sep == len(rest)-1 {
+		return false
+	}
+	for i := 0; i < len(did); i++ {
+		if did[i] <= 0x20 || did[i] == 0x7f || did[i] == '|' || did[i] == '/' {
+			return false
+		}
+	}
+	return true
 }
 
 func validVideoRKey(rkey string) bool {
-	if rkey == "" || strings.TrimSpace(rkey) != rkey {
+	if rkey == "" || rkey == "." || rkey == ".." || strings.TrimSpace(rkey) != rkey {
 		return false
 	}
-	return !strings.ContainsAny(rkey, " \t\r\n|/")
+	for i := 0; i < len(rkey); i++ {
+		if rkey[i] <= 0x20 || rkey[i] == 0x7f || rkey[i] == '|' || rkey[i] == '/' {
+			return false
+		}
+	}
+	return true
 }
 
 func videoBlobRefs(rec VideoRecord) (videoCID, posterCID string) {
@@ -524,6 +539,9 @@ func (e *SyncEngine) Sync(ctx context.Context, viewer spaces.Account) (*SyncResu
 // fails because one friend's profile is broken or offline.
 func (e *SyncEngine) hydrateProfiles(ctx context.Context, snap *snapshot.Snapshot) {
 	for i := range snap.People {
+		if ctx.Err() != nil {
+			return
+		}
 		person := &snap.People[i]
 		if person.DID == "" {
 			continue

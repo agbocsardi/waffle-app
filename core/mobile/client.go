@@ -218,7 +218,7 @@ func (c *WaffleClient) Unseen(conversationID string, nowMs int64, tz string) (*W
 
 // MarkSeen records waffles as watched. It is how the player clears New.
 func (c *WaffleClient) MarkSeen(ids *StringList) error {
-	if ids == nil || ids.Len() == 0 {
+	if c == nil || c.store == nil || ids == nil || ids.Len() == 0 {
 		return nil
 	}
 	return c.store.MarkSeen(ids.items)

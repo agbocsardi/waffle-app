@@ -417,6 +417,22 @@ func TestNextReminders(t *testing.T) {
 	if got[0].UTC().Format(time.RFC3339) != "2026-01-13T15:00:00Z" {
 		t.Fatalf("NextReminders Tokyo instant = %s, want 2026-01-13T15:00:00Z", got[0].UTC().Format(time.RFC3339))
 	}
+
+	// Midnight DST spring-forward (America/Havana 2026-03-08 00:00 -> 01:00)
+	// must still match Sunday rather than shifting weekday back to Saturday.
+	havana := testLoc(t, "America/Havana")
+	sun := DayConversation{ID: "sun", Days: []time.Weekday{time.Sunday}}
+	sat := DayConversation{ID: "sat", Days: []time.Weekday{time.Saturday}}
+	friEvening := time.Date(2026, time.March, 6, 18, 0, 0, 0, havana)
+	gotSun := NextReminders([]DayConversation{sun}, friEvening, havana, 1)
+	wantSun := time.Date(2026, time.March, 8, 0, 0, 0, 0, havana)
+	if len(gotSun) != 1 || !gotSun[0].Equal(wantSun) {
+		t.Fatalf("NextReminders Havana Sunday DST = %v, want %v", gotSun, wantSun)
+	}
+	gotSat := NextReminders([]DayConversation{sat}, friEvening, havana, 2)
+	if len(gotSat) != 2 || gotSat[1].Sub(gotSat[0]) < 6*24*time.Hour {
+		t.Fatalf("NextReminders Havana Saturday double-fired across midnight DST: %v", gotSat)
+	}
 }
 
 func TestNextRemindersBoundsAndClamp(t *testing.T) {

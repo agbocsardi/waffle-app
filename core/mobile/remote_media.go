@@ -100,10 +100,13 @@ func (c *WaffleClient) PushReadState(conversationID string) error {
 // A local write failure is returned directly; a remote push failure is
 // returned after the local state has already been saved.
 func (c *WaffleClient) MarkSeenAndSync(ids *StringList) error {
+	if c == nil || c.store == nil || ids == nil || ids.Len() == 0 {
+		return nil
+	}
 	if err := c.MarkSeen(ids); err != nil {
 		return err
 	}
-	if c == nil || c.remote == nil || c.store == nil || ids == nil || ids.Len() == 0 {
+	if c.remote == nil {
 		return nil
 	}
 	view := c.snapshotView()
@@ -124,12 +127,13 @@ func (c *WaffleClient) MarkSeenAndSync(ids *StringList) error {
 		seen[convID] = struct{}{}
 		conversations = append(conversations, convID)
 	}
+	var errs []error
 	for _, convID := range conversations {
 		if err := c.PushReadState(convID); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // OpenRemoteMedia fetches and opens one encrypted waffle from the network: it

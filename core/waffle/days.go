@@ -262,9 +262,13 @@ func NextReminders(conversations []DayConversation, now time.Time, loc *time.Loc
 		if !day.After(now) {
 			continue
 		}
+		// Derive the weekday from the calendar date in UTC so zones with a
+		// 00:00 DST spring-forward (e.g. America/Havana) do not shift day
+		// back to 23:00 on the previous weekday.
+		weekday := time.Date(local.Year(), local.Month(), local.Day()+offset, 12, 0, 0, 0, time.UTC).Weekday()
 		due := false
 		for _, set := range sets {
-			if _, ok := set[day.Weekday()]; ok {
+			if _, ok := set[weekday]; ok {
 				due = true
 				break
 			}

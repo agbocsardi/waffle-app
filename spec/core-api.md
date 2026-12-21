@@ -308,8 +308,9 @@ the local blob cache first), unwraps the per-video CEK, and returns the same
 `MediaSource` player view. Missing init/segment/metadata blobs are fetched on
 demand from the author's PDS through the signed-in session (refreshing OAuth
 tokens and firing `Listener.SessionChanged` when needed), verified against the
-record's size and CID, and written atomically to `cacheDir/blobs/<cid>` before
-use. Unverified bytes are never cached. Repeated reads hit the disk cache with
+record's size and CID, and written atomically to `cacheDir/blobs/<cid>`
+(best-effort for on-demand media blobs so a full disk still serves verified
+bytes). Unverified bytes are never cached. Repeated reads hit the disk cache with
 no extra blob requests.
 
 `PushReadState(conversationID)` computes the latest `CreatedAt` among locally
