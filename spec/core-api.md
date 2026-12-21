@@ -31,7 +31,7 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Today(nowMs int64, tz string) (*TodayView, error)
   TodayView{ New *WaffleList; YourTurn *TurnList; Quiet bool; NextDueMs int64; NextDue *ConversationList; Recent *WaffleList }
   Turn{ Conversation *Conversation; PeerSent bool; SentCount, Total int64 }
-(c) NextReminders(nowMs int64, tz string, count int) Int64List // wave 2b
+(c) NextReminders(nowMs int64, tz string, count int) (*Int64List, error) // wave 2b
 
 // Friends + conversation
 (c) Conversations() *ConversationList
@@ -43,10 +43,13 @@ type Listener interface { SessionChanged(s *Session); DataChanged(scope string) 
 (c) Waffles(ids *StringList) *WaffleList                 // in the order given
 (c) Unseen(conversationID string, nowMs int64, tz string) (*WaffleList, error)
 (c) MarkSeen(ids *StringList) error
+(c) MarkSeenAndSync(ids *StringList) error // local first, then push readState
+(c) PushReadState(conversationID string) error
 (c) Poster(waffleID string) ([]byte, error)
 
-// Player media (spike: reads blobs from a local directory, no network yet)
+// Player media: local spike and network-backed remote playback
 OpenEncryptedMedia(recordJSON []byte, blobDir string, key []byte) (*MediaSource, error)
+(c) OpenRemoteMedia(waffleID string) (*MediaSource, error)
   (m) SegmentCount() int              // segments in play order
   (m) SegmentDurationMs(i int) int64  // from the record
   (m) SegmentStartMs(i int) int64     // sum of the durations before i (media.md)
@@ -92,7 +95,7 @@ seen half-written:
   "snapshot": {
     "version": 1,
     "viewerDid": "did:plc:...",
-    "people": [{"did": "", "handle": "", "displayName": "", "timeZone": "", "avatarPath": ""}],
+    "people": [{"did": "", "handle": "", "displayName": "", "timeZone": "", "avatarPath": "", "avatarCid": "", "avatarUrl": ""}],
     "conversations": [{"id": "", "kind": "direct", "title": "", "ownerDid": "", "memberDids": [], "days": [3], "since": "2025-01-01T00:00:00Z"}],
     "videos": [{"id": "", "conversationId": "", "authorDid": "", "createdAt": "2025-01-01T00:00:00Z", "durationMs": 0, "aspectWidth": 0, "aspectHeight": 0, "mediaKind": "plain", "videoCid": "", "posterCid": "", "localPath": ""}]
   },
@@ -125,7 +128,7 @@ to flat gomobile structs and add nothing.
 | Type | Fields |
 | --- | --- |
 | `Waffle` | ID, ConversationID, AuthorDID, CreatedAtMs, DurationMs, AspectWidth, AspectHeight, MediaKind, VideoCID, PosterCID, LocalPath, Seen |
-| `Person` | DID, Handle, DisplayName, TimeZone, AvatarPath |
+| `Person` | DID, Handle, DisplayName, TimeZone, AvatarPath, AvatarCID, AvatarURL |
 | `Conversation` | ID, Kind, DisplayName, OwnerDID, Members (`*PersonList`, viewer excluded), DaysMask, SinceMs, Latest (`*Waffle`) |
 | `Turn` | Conversation, PeerSent, SentCount, Total |
 | `Round` | StartMs, Current, Waffles, MyTurnPending |
@@ -206,9 +209,13 @@ listings are skipped rather than aborting the whole sync.
 The resulting snapshot replaces the local cache snapshot after merging the
 remotely seen video IDs (existing seen state is retained), and
 `Listener.DataChanged("all")` fires. Conversation IDs are their space URIs;
-video IDs are stable per space/author/record key. People entries currently
-carry the discovered DIDs only, because profile records are wave 4. Local-only
-recordings are replaced by the remote snapshot on sync.
+video IDs are stable per space/author/record key. Every person in the snapshot
+is hydrated best-effort from their public `app.waffle.temp.profile` record
+(`displayName`, `timeZone`, avatar CID); only when that record is missing does
+sync fall back to the public Bluesky profile (`handle`, sanitized display name,
+avatar URL). A profile fetch or validation failure leaves that person's
+profile fields blank and never fails sync. Local-only recordings are replaced
+by the remote snapshot on sync.
 
 ### Conversation management
 
@@ -283,6 +290,35 @@ The demo's waffles have a `LocalPath` of `demo:<clip>.mp4` (`demo:anna.mp4`,
 `demo:leo.mp4`, `demo:mia.mp4`, `demo:mum.mp4`), which each app resolves to a
 clip in its own bundle (`fixtures/videos/demo`). Only demo data uses that
 prefix: a `local` waffle added for a recording carries a plain file path.
+
+## Wave 2b remote media, reminders and read state
+
+`NextReminders(nowMs, tz, count)` returns up to `count` (clamped to `[0, 64]`)
+upcoming local-day start instants (midnight in `tz`) on which at least one
+cached conversation is due, as unix milliseconds in an `Int64List`. A day's own
+midnight is not strictly after `nowMs` and is skipped, so reminders are always
+in the future. Empty or invalid schedules fall back to the default Wednesday;
+DST transitions use the location's own midnight.
+
+`OpenRemoteMedia(waffleID)` requires a signed-in client with an attached
+`Keyring`. It parses the stable video ID into space/author/rkey, fetches and
+validates the `app.waffle.temp.video` record, requires playable encrypted media
+with a recipient key envelope, fetches and verifies the envelope blob (using
+the local blob cache first), unwraps the per-video CEK, and returns the same
+`MediaSource` player view. Missing init/segment/metadata blobs are fetched on
+demand from the author's PDS through the signed-in session (refreshing OAuth
+tokens and firing `Listener.SessionChanged` when needed), verified against the
+record's size and CID, and written atomically to `cacheDir/blobs/<cid>` before
+use. Unverified bytes are never cached. Repeated reads hit the disk cache with
+no extra blob requests.
+
+`PushReadState(conversationID)` computes the latest `CreatedAt` among locally
+seen videos of that conversation (if any) and writes the viewer's
+`app.waffle.temp.readState` sidecar in their personal space. `MarkSeenAndSync`
+marks the given IDs seen locally first, then best-effort pushes readState for
+each affected conversation when signed in: local state always succeeds
+offline, a local write error is returned directly, and a remote push failure is
+returned after the local write has succeeded.
 
 ## Media spike: the player's read path
 
