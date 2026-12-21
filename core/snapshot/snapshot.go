@@ -33,6 +33,11 @@ type Person struct {
 	DisplayName string `json:"displayName"`
 	TimeZone    string `json:"timeZone"`
 	AvatarPath  string `json:"avatarPath"`
+	// AvatarCID is the CID of the avatar blob in the person's Sippy profile.
+	AvatarCID string `json:"avatarCid,omitempty"`
+	// AvatarURL is the public Bluesky avatar URL used when no Sippy profile
+	// (and therefore no Sippy avatar blob) exists.
+	AvatarURL string `json:"avatarUrl,omitempty"`
 }
 
 // Conversation is one Waffle conversation as the views see it.
