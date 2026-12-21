@@ -1,0 +1,44 @@
+{
+  "lexicon": 1,
+  "id": "app.waffle.temp.profile",
+  "description": "Development namespace: not stable.",
+  "defs": {
+    "main": {
+      "type": "record",
+      "key": "literal:self",
+      "description": "Optional public Sippy profile record with the user's display name, photo, and time zone. Friends read it to show who sent a waffle and when it was recorded in the sender's local time.",
+      "record": {
+        "type": "object",
+        "required": ["updatedAt"],
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "description": "Display name shown to friends.",
+            "maxGraphemes": 64,
+            "maxLength": 640
+          },
+          "avatar": {
+            "type": "blob",
+            "description": "Profile photo.",
+            "accept": [
+              "image/png",
+              "image/jpeg",
+              "image/webp"
+            ],
+            "maxSize": 1000000
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "IANA time zone identifier (e.g. Europe/Budapest). Optional for users who prefer not to publish their time zone.",
+            "maxLength": 64
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "datetime",
+            "description": "Client-declared time this profile was last updated."
+          }
+        }
+      }
+    }
+  }
+}

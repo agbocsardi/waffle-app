@@ -2,7 +2,7 @@
 
 Status: **draft, development namespace**. The draft JSON schemas live in
 [`lexicons/app/waffle/temp/`](../lexicons/app/waffle/temp/) and pass
-`goat lex lint` (updated 2026-12-17). Nothing is published. `core/waffle` still
+`goat lex lint` (updated 2026-12-21). Nothing is published. `core/waffle` still
 reads the earlier `.temp.` video shape until ported (see [records.md](records.md)
 and §6). On 2026-12-07 a plain video, an encrypted-placeholder video and a
 reaction were written into a real `app.waffle.temp.conversation` space on
@@ -24,6 +24,7 @@ Snowglobe and read back unchanged (throwaway probe, not committed).
 | Key wrapping / PQ readiness (2026-12-17) | **Per-video hybrid PQ wrapping** (ML-KEM-768 + X25519) via an **open `key` union** on `encryptedMedia`, with **identity-tied account keys** (encrypted backup in `personal` space) | AES-256-GCM blobs are already quantum-resistant; hybrid ML-KEM-768 + X25519 (Go stdlib `crypto/mlkem`) makes key wrapping PQ too, with zero ordering server (unlike MLS, impossible to fork!). Identity-tied keys (1 wrap per member, ~1.2 KB each) keep iOS, Android, web, and alt clients seamlessly in sync. Keeping `keys: [...]` as a list supports rotation and future multi-device without schema changes, and the open `key` union leaves room for PQ-MLS later. |
 | Reactions & replies (2026-12-17) | **Drop `reaction` from v1**; use copyable timestamped transcript snippets into external chat apps | Keeps v1 small and avoids turning Sippy into another chat app. Adding a new `reaction` collection later is always non-breaking. |
 | Public `declaration` (2026-12-17) | Optional `declaration` (`rkey: "literal:self"`) in user's public repo (Germ style) | Publishes *"I use Sippy"* + public PQ device keys so friends can invite by handle. Optional: privacy-maximalist users can omit it and join via out-of-band invite links + in-space device keys. |
+| Public `profile` (2026-12-21) | Optional `profile` (`rkey: "literal:self"`) in user's public repo: display name, avatar, optional IANA `timeZone`; optional Bluesky import | Friends see who sent a waffle and when it was recorded in the sender's local time. `timeZone` is optional for users who prefer not to publish it, and the apps can offer to import a Bluesky profile's display name, avatar, and valid time zone (re-uploading the avatar to the user's PDS). |
 
 ## 2. Rules we follow (from the atproto docs)
 
@@ -117,6 +118,21 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - Optional: users who want to hide even Sippy membership omit this record and
   join via out-of-band invite links + in-space public key records.
 
+### Public Repo: `app.waffle.temp.profile` (`type: "record"`) *(optional)*
+
+- `key: "literal:self"` in the user's public repo.
+- `displayName` (optional, ≤ 64 graphemes / 640 bytes), `avatar` blob
+  (optional, `image/png`, `image/jpeg` or `image/webp`, ≤ 1 MB), optional
+  `timeZone` (IANA identifier, e.g. `Europe/Budapest`, ≤ 64 bytes), and
+  required `updatedAt`.
+- `timeZone` is optional so users can keep their time zone private: when
+  present, friends show a waffle's recording time and the friend's current
+  local time in that zone; when omitted, only the viewer's zone is used.
+- If the user has a Bluesky profile, the apps offer to import its display name,
+  avatar, and (when it is a valid IANA zone) time zone. The avatar is
+  downloaded from Bluesky and re-uploaded to the user's PDS, with receipt
+  CID/size/MIME verified before the profile record is written.
+
 ### Shared definitions: `app.waffle.temp.defs`
 
 - `encryptedMedia`: HLS-style encrypted video ([media.md](media.md)):
@@ -142,7 +158,7 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 
 - Bundles OAuth permissions for `conversation` spaces (`video`, `settings`,
   manage spaces), the user's `personal` space, and the public `declaration`
-  record.
+  and `profile` records.
 - Requested as `include:app.waffle.temp.authBasic` plus a separate `blob:` scope
   for uploads. Not wired into the apps yet (they still request
   `atproto transition:generic`).

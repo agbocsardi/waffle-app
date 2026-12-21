@@ -56,7 +56,8 @@
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "app.waffle.temp.declaration"
+            "app.waffle.temp.declaration",
+            "app.waffle.temp.profile"
           ],
           "action": [
             "create",
