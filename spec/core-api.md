@@ -321,6 +321,40 @@ each affected conversation when signed in: local state always succeeds
 offline, a local write error is returned directly, and a remote push failure is
 returned after the local write has succeeded.
 
+### Resumable background uploads (`core/uploads` + `mobile.UploadManager`)
+
+Native background transfer engines (iOS `URLSessionUploadTask` from file,
+Android `WorkManager`) drive `mobile.UploadManager` so large encrypted check-ins
+survive app suspension and process restarts without holding a whole clip in RAM:
+
+```go
+NewUploadManager(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*UploadManager, error)
+(m) AttachKeyring(kr *Keyring)
+(m) PrepareSend(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (string, error)
+(m) UploadRequest(uploadID string) (*HTTPRequest, error)
+(m) CompleteUpload(uploadID string, status int, body []byte, dpopNonce string) (bool, error)
+(m) PendingUploads() *UploadList
+(m) CancelUpload(uploadID string) error
+(m) Close()
+IsUploadRetryable(err error) bool
+```
+
+- `PrepareSend` fetches active conversation member keys, streams one staged
+  segment at a time (`init.mp4`, `seg-<i>.m4s`, rejecting symlinks and oversized
+  files), seals each blob + optional encrypted `metadata` + PQ key envelope
+  atomically into `cacheDir/uploads/<jobID>/<cid>`, and persists `queue.json`
+  atomically.
+- `UploadRequest(uploadID)` refreshes OAuth tokens if near expiry (firing
+  `Listener.SessionChanged` outside locks) and mints a fresh just-in-time DPoP
+  proof for the next incomplete step: file-backed `BodyPath` for
+  `com.atproto.repo.uploadBlob` steps, then JSON `BodyBytes` for
+  `com.atproto.space.createRecord`.
+- `CompleteUpload` caches any returned `DPoP-Nonce` header on the PDS origin,
+  verifies exact blob receipt equality (`CID`, `size`, `mimeType`, `$type`)
+  before advancing, treats `status <= 0` / `401` / `400 use_dpop_nonce` / `408`
+  / `429` / `5xx` as retryable without advancing, and deletes staged blobs once
+  the record step completes (or on `CancelUpload`).
+
 ## Media spike: the player's read path
 
 The player's media calls for the [media.md](media.md) playback spike. They are

@@ -1,0 +1,19 @@
+when:
+  - event: ["push", "pull_request"]
+    branch: ["main"]
+    paths: ["lexicons/**"]
+
+engine: nixery
+
+dependencies:
+  nixpkgs:
+    - go
+    - git
+    - bash
+
+environment:
+  GOTOOLCHAIN: auto
+
+steps:
+  - name: lexicon lint
+    command: go run github.com/bluesky-social/indigo/cmd/goat@v0.2.11 lex lint

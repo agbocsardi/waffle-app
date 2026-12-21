@@ -1,0 +1,26 @@
+when:
+  - event: ["push", "pull_request"]
+    branch: ["main"]
+    paths: ["core/**", "lexicons/**", "scripts/test-core"]
+
+engine: nixery
+
+dependencies:
+  nixpkgs:
+    - go
+    - git
+    - bash
+
+environment:
+  GOTOOLCHAIN: auto
+
+steps:
+  - name: core vet and race tests
+    command: |
+      cd core
+      go vet ./...
+      go test -race ./...
+  - name: wasm build check
+    command: |
+      cd core
+      GOOS=js GOARCH=wasm go build -o /dev/null ./cmd/wasm

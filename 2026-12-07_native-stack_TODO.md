@@ -30,7 +30,7 @@
 - [x] Group key management, `spec/group-keys.md` + `core/groupkeys` (hybrid ML-KEM-768 + X25519 per-video wrapping, identity-tied account keys, Recovery Key + Argon2id `keyBackup`) + `core/mobile` gomobile bridge
 - [ ] Recording + transcode to 720p H.264 on device (AVFoundation / CameraX + Media3 Transformer)
 - [ ] Background upload (URLSession background / WorkManager)
-- [ ] CI running `scripts/test-*`
+- [x] CI running core vet/race/WASM + lexicon lint on Tangled Spindle (`.tangled/workflows/core.yml`, `.tangled/workflows/lexicons.yml`)
 - [x] UI round 1a (Android): onboarding, Today + quiet day, Friends, conversation, invite sheet, Settings, Profile on sample data (`design/ui-build.md`)
 - [x] UI round 1a (iOS): the same screens in SwiftUI
 - [x] UI round 1b: player with notes, after sheet, camera record + review, iOS + Android
@@ -43,7 +43,7 @@
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
-- [x] Core API wave 2b: network `Sync` (personal-space bookmarks/readState, settings/memberKey/video sync), conversation management, `PublishEncryptedMedia`; `OpenMedia` network fetch still pending
+- [x] Core API wave 2b: network `Sync` (personal-space bookmarks/readState, profile hydration, settings/video sync), conversation management, `OpenRemoteMedia`, `NextReminders`, `MarkSeenAndSync`, and resumable background upload seam (`core/uploads` + `mobile.UploadManager`)
 - [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
 - [x] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
@@ -568,3 +568,9 @@ Kept the original browser data and protocol identifiers.
 - [x] Implemented `core/waffle/sync.go`: read-only personal-space bookmark/readState sync, owner `ListMembers` + non-owner member fallback from known DIDs, latest-wins settings, malformed-record resilience, remote seen IDs, create/update settings, invite, leave, push readState, and encrypted `SealAndPublishVideo` with verified blob receipts.
 - [x] Implemented `core/mobile/sync.go`: `NewWaffleClient`, `Listener`, serialized OAuth refresh (60 s skew, `ErrReauthRequired`), `AttachKeyring`, `Close`, `Sync`, `CreateGroup`/`Rename`/`SetDays`/`Invite`/`Leave`, and bounded/symlink-safe `PublishEncryptedMedia` from staged init/segments/durations with PQ envelope wrapping.
 - [x] Documented wave 2b in `spec/core-api.md`. Tests: `./scripts/test-core`, `go vet`, `-race`, WASM build.
+
+### 2026-12-21 · Remote loop completion, resumable background uploads & Tangled Spindle CI
+
+- [x] Completed `WaffleClient` remote loop (`core/waffle/days.go`, `core/waffle/sync.go`, `core/mobile/media_source.go`, `core/mobile/remote_media.go`): profile hydration during `Sync` (Sippy profile with Bluesky fallback), on-demand verified encrypted `OpenRemoteMedia` with atomic local blob caching, DST-safe `NextReminders`, and `PushReadState`/`MarkSeenAndSync`.
+- [x] Implemented resumable background-upload seam (`core/uploads/queue.go`, `core/mobile/uploads.go`): streaming one-segment-at-a-time sealing to disk, atomic `queue.json` persistence, just-in-time DPoP proofs + auto token refresh (`UploadRequest`), PDS nonce caching + exact blob receipt verification (`CompleteUpload`), and crash/restart resumption.
+- [x] Added path-gated Tangled Spindle CI workflows (`.tangled/workflows/core.yml` for Go vet/race/WASM and `.tangled/workflows/lexicons.yml` for `goat lex lint` only on `lexicons/**` changes).
