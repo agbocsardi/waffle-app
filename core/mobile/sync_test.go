@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
+	"github.com/agbocsardi/waffle-app/core/atproto/social"
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
 	"github.com/agbocsardi/waffle-app/core/atproto/transport"
 	"github.com/agbocsardi/waffle-app/core/blob"
@@ -35,12 +36,15 @@ type syncCapturedRequest struct {
 type syncTestPDS struct {
 	t *testing.T
 
-	mu        sync.Mutex
-	serverURL string
-	requests  []syncCapturedRequest
-	records   map[string][]spaces.Record
-	uploads   map[string][]byte
-	uploaded  int
+	mu            sync.Mutex
+	serverURL     string
+	requests      []syncCapturedRequest
+	records       map[string][]spaces.Record
+	publicRecords map[string]json.RawMessage
+	blobs         map[string][]byte
+	profiles      map[string]any
+	uploads       map[string][]byte
+	uploaded      int
 
 	didByPath map[string]string
 	members   map[string][]spaces.Member
@@ -60,11 +64,14 @@ type syncTestPDS struct {
 func newSyncTestPDS(t *testing.T) (*syncTestPDS, *httptest.Server) {
 	t.Helper()
 	f := &syncTestPDS{
-		t:         t,
-		records:   make(map[string][]spaces.Record),
-		uploads:   make(map[string][]byte),
-		didByPath: make(map[string]string),
-		members:   make(map[string][]spaces.Member),
+		t:             t,
+		records:       make(map[string][]spaces.Record),
+		publicRecords: make(map[string]json.RawMessage),
+		blobs:         make(map[string][]byte),
+		profiles:      make(map[string]any),
+		uploads:       make(map[string][]byte),
+		didByPath:     make(map[string]string),
+		members:       make(map[string][]spaces.Member),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	f.serverURL = srv.URL
@@ -124,6 +131,37 @@ func (f *syncTestPDS) recordsCopy(space, repo, collection string) []spaces.Recor
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]spaces.Record(nil), f.records[syncRecKey(space, repo, collection)]...)
+}
+
+func (f *syncTestPDS) addPublicRecord(repo, collection, rkey string, value any) {
+	var raw json.RawMessage
+	switch v := value.(type) {
+	case json.RawMessage:
+		raw = append(json.RawMessage(nil), v...)
+	case []byte:
+		raw = append(json.RawMessage(nil), v...)
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			f.t.Fatalf("marshal seed public record: %v", err)
+		}
+		raw = encoded
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.publicRecords[repo+"\n"+collection+"\n"+rkey] = raw
+}
+
+func (f *syncTestPDS) addBlob(repo, cid string, data []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.blobs[repo+"\n"+cid] = append([]byte(nil), data...)
+}
+
+func (f *syncTestPDS) addProfile(actor string, profile any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.profiles[actor] = profile
 }
 
 func (f *syncTestPDS) requestsCopy() []syncCapturedRequest {
@@ -211,6 +249,59 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"scope":         "atproto transition:generic",
 			"sub":           viewer,
 		})
+	case "/xrpc/com.atproto.repo.getRecord":
+		q := r.URL.Query()
+		key := q.Get("repo") + "\n" + q.Get("collection") + "\n" + q.Get("rkey")
+		f.mu.Lock()
+		raw, ok := f.publicRecords[key]
+		f.mu.Unlock()
+		if !ok {
+			writeJSONResp(http.StatusNotFound, map[string]any{"error": "RecordNotFound"})
+			return
+		}
+		writeJSONResp(http.StatusOK, map[string]any{
+			"uri":   "at://" + q.Get("repo") + "/" + q.Get("collection") + "/" + q.Get("rkey"),
+			"cid":   "cid-public",
+			"value": raw,
+		})
+	case "/xrpc/com.atproto.space.getRecord":
+		q := r.URL.Query()
+		f.mu.Lock()
+		recs := append([]spaces.Record(nil), f.records[syncRecKey(q.Get("space"), q.Get("repo"), q.Get("collection"))]...)
+		f.mu.Unlock()
+		for _, rec := range recs {
+			if rec.RKey == q.Get("rkey") {
+				writeJSONResp(http.StatusOK, map[string]any{
+					"uri":   "at:space/" + q.Get("repo") + "/" + rec.RKey,
+					"cid":   rec.CID,
+					"value": rec.Value,
+				})
+				return
+			}
+		}
+		writeJSONResp(http.StatusNotFound, map[string]any{"error": "RecordNotFound"})
+	case "/xrpc/com.atproto.space.getBlob":
+		q := r.URL.Query()
+		f.mu.Lock()
+		data, ok := f.blobs[q.Get("repo")+"\n"+q.Get("cid")]
+		f.mu.Unlock()
+		if !ok {
+			writeJSONResp(http.StatusNotFound, map[string]any{"error": "BlobNotFound"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+	case "/xrpc/app.bsky.actor.getProfile":
+		actor := r.URL.Query().Get("actor")
+		f.mu.Lock()
+		profile, ok := f.profiles[actor]
+		f.mu.Unlock()
+		if !ok {
+			writeJSONResp(http.StatusNotFound, map[string]any{"error": "ProfileNotFound"})
+			return
+		}
+		writeJSONResp(http.StatusOK, profile)
 	case "/xrpc/com.atproto.space.getDelegationToken":
 		writeJSONResp(http.StatusOK, map[string]any{"token": "delegation-token"})
 	case "/xrpc/com.atproto.space.getSpaceCredential":
@@ -385,6 +476,7 @@ func newSyncWaffleClient(t *testing.T, srv *httptest.Server, session *Session, s
 	if err != nil {
 		t.Fatalf("NewWaffleClient: %v", err)
 	}
+	client.social = &social.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	return client
 }
 

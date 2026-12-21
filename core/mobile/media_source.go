@@ -50,6 +50,9 @@ type MediaSource struct {
 	durations   []int64
 	starts      []int64
 	total       int64
+	// fetcher downloads and returns verified blob bytes when a blob is not in
+	// blobDir. Nil keeps the source local-directory only.
+	fetcher func(ref spaces.BlobRef) ([]byte, error)
 }
 
 // OpenEncryptedMedia validates an app.waffle.temp.video record and opens the
@@ -69,6 +72,12 @@ func OpenEncryptedMedia(recordJSON []byte, blobDir string, key []byte) (*MediaSo
 	if err := json.Unmarshal(recordJSON, &record); err != nil {
 		return nil, fmt.Errorf("mobile: media record: %w", err)
 	}
+	return newMediaSource(record, blobDir, key, nil)
+}
+
+// newMediaSource validates a decoded video record and builds the timeline and
+// blob access for it. fetcher may be nil for a local-directory-only source.
+func newMediaSource(record waffle.VideoRecord, blobDir string, key []byte, fetcher func(ref spaces.BlobRef) ([]byte, error)) (*MediaSource, error) {
 	if err := record.Validate(); err != nil {
 		return nil, err
 	}
@@ -102,6 +111,7 @@ func OpenEncryptedMedia(recordJSON []byte, blobDir string, key []byte) (*MediaSo
 		durations:   durations,
 		starts:      starts,
 		total:       total,
+		fetcher:     fetcher,
 	}, nil
 }
 
@@ -135,7 +145,7 @@ func OpenEncryptedMediaWithKeyring(recordJSON []byte, blobDir, spaceURI, authorD
 	if err != nil {
 		return nil, err
 	}
-	return OpenEncryptedMedia(recordJSON, blobDir, cek)
+	return newMediaSource(record, blobDir, cek, nil)
 }
 
 // SegmentCount is the number of segments in play order.
@@ -280,13 +290,43 @@ func (m *MediaSource) open(kind media.Kind, index uint32, ref spaces.BlobRef) ([
 // hashes to that CID. The CID is validated first, so it is a safe file name and
 // not, for example, a path traversal. The record's size is already bounded by
 // the lexicon, and at most one byte more is read, so an oversized file is never
-// held in memory whole.
+// held in memory whole. When the file is missing and a fetcher is configured,
+// the verified fetched bytes are written atomically to the cache before use.
 func (m *MediaSource) readBlob(ref spaces.BlobRef) ([]byte, error) {
 	cid, size := ref.Ref.Link, ref.Size
 	if err := blob.ValidateCID(cid); err != nil {
 		return nil, fmt.Errorf("mobile: blob reference: %w", err)
 	}
-	file, err := os.Open(filepath.Join(m.blobDir, cid))
+	path := filepath.Join(m.blobDir, cid)
+	sealed, err := readCachedBlob(path, cid, ref, size)
+	if err == nil {
+		return sealed, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) || m.fetcher == nil {
+		return nil, err
+	}
+	sealed, err = m.fetcher(ref)
+	if err != nil {
+		return nil, fmt.Errorf("mobile: fetch blob %s: %w", cid, err)
+	}
+	if err := waffle.VerifyBlob(ref, sealed); err != nil {
+		return nil, fmt.Errorf("%w: %s", err, cid)
+	}
+	// The cache is an optimization; if writing it fails, the verified bytes are
+	// still usable for this read.
+	_ = writeBlobAtomic(m.blobDir, cid, sealed)
+	return sealed, nil
+}
+
+func readCachedBlob(path, cid string, ref spaces.BlobRef, size int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, fmt.Errorf("mobile: read blob %s: %w", cid, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("mobile: read blob %s: not a regular file", cid)
+	}
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: read blob %s: %w", cid, err)
 	}
@@ -299,6 +339,33 @@ func (m *MediaSource) readBlob(ref spaces.BlobRef) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", err, cid)
 	}
 	return sealed, nil
+}
+
+// writeBlobAtomic writes verified blob bytes to dir/cid through a temporary
+// file in the same directory and a rename, so a crash never leaves a partial
+// blob under its CID name.
+func writeBlobAtomic(dir, cid string, data []byte) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".blob-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, filepath.Join(dir, cid))
 }
 
 // kindName names a blob kind for an error message.

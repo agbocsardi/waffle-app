@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/agbocsardi/waffle-app/core/atproto/social"
 	"github.com/agbocsardi/waffle-app/core/store"
 	"github.com/agbocsardi/waffle-app/core/waffle"
 )
@@ -21,6 +22,8 @@ import (
 // snapshots. Lists in the views are never nil: an empty view holds empty lists.
 type WaffleClient struct {
 	store    *store.Store
+	cacheDir string
+	social   *social.Client
 	indexMu  sync.Mutex
 	revision uint64
 	index    *snapshotView
@@ -40,7 +43,7 @@ func OpenWaffleClient(cacheDir string) (*WaffleClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &WaffleClient{store: cache}, nil
+	return &WaffleClient{store: cache, cacheDir: cacheDir}, nil
 }
 
 // Close releases any idle network connections owned by the client. It is safe
@@ -330,6 +333,11 @@ type Person struct {
 	// unparseable zone as UTC.
 	TimeZone   string
 	AvatarPath string
+	// AvatarCID is the person's Sippy profile avatar blob CID, when set.
+	AvatarCID string
+	// AvatarURL is their public Bluesky avatar URL, used when they have no
+	// Sippy profile.
+	AvatarURL string
 }
 
 // Conversation is a conversation as the apps show it.
@@ -776,6 +784,8 @@ func personView(person store.Person) *Person {
 		DisplayName: person.DisplayName,
 		TimeZone:    person.TimeZone,
 		AvatarPath:  person.AvatarPath,
+		AvatarCID:   person.AvatarCID,
+		AvatarURL:   person.AvatarURL,
 	}
 }
 

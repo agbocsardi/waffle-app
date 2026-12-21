@@ -18,6 +18,7 @@ import (
 	"github.com/agbocsardi/waffle-app/core/atproto/httpsig"
 	"github.com/agbocsardi/waffle-app/core/atproto/identity"
 	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
+	"github.com/agbocsardi/waffle-app/core/atproto/social"
 	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
 	"github.com/agbocsardi/waffle-app/core/atproto/transport"
 	"github.com/agbocsardi/waffle-app/core/groupkeys"
@@ -178,7 +179,12 @@ func NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, liste
 		prover:      prover,
 		dpopSigner:  adapter,
 	}
-	return &WaffleClient{store: cache, remote: remote}, nil
+	return &WaffleClient{
+		store:    cache,
+		cacheDir: cacheDir,
+		remote:   remote,
+		social:   &social.Client{HTTP: httpClient, BaseURL: social.PublicAppView},
+	}, nil
 }
 
 func (r *remoteClient) close() {
@@ -347,6 +353,7 @@ func (c *WaffleClient) Sync() error {
 	changed, err := r.refreshIfNeededLocked(ctx)
 	if err == nil {
 		engine := r.engine(c.knownMembersBySpace())
+		engine.Social = c.social
 		result, err = engine.Sync(ctx, r.account)
 	}
 	r.mu.Unlock()
