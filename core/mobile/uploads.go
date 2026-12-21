@@ -267,6 +267,7 @@ func (m *UploadManager) refreshIfNeededLocked(ctx context.Context) (*Session, er
 	}
 	m.session = next
 	m.account.AccessJWT = next.AccessToken
+	m.account.PDS = next.PDSURL
 	if next.DPoPNonce != "" {
 		m.prover.SetNonce(next.Issuer, next.DPoPNonce)
 	}
@@ -294,43 +295,44 @@ func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, 
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	defer cancel()
 
-	var job uploads.Job
 	m.mu.Lock()
 	changed, err := m.refreshIfNeededLocked(ctx)
-	if err == nil {
-		engine := waffle.NewSyncEngine(m.pds, nil, m.spaceSigner)
-		var recipients []groupkeys.Recipient
-		recipients, err = engine.ActiveMemberKeys(ctx, m.account, conversationID, nil)
-		if err == nil {
-			byDID := make(map[string]int, len(recipients)+1)
-			merged := make([]groupkeys.Recipient, 0, len(recipients)+1)
-			addRecipient := func(rec groupkeys.Recipient) {
-				if idx, ok := byDID[rec.DID]; ok {
-					merged[idx] = rec
-					return
-				}
-				byDID[rec.DID] = len(merged)
-				merged = append(merged, rec)
-			}
-			for _, rec := range recipients {
-				addRecipient(rec)
-			}
-			if keyring := m.currentKeyring(); keyring != nil {
-				if rec, ok := keyring.activeRecipient(m.account.DID); ok {
-					addRecipient(rec)
-				}
-			}
-			if len(merged) == 0 {
-				err = errors.New("mobile: no recipient keys available to wrap the video key")
-			} else {
-				job, err = m.queue.PrepareEncrypted(conversationID, m.account.DID, stagingDir, aspectW, aspectH, meta, merged)
-			}
-		}
-	}
+	acct := m.account
 	m.mu.Unlock()
 	if changed != nil {
 		m.notifySession(changed)
 	}
+	if err != nil {
+		return "", err
+	}
+
+	engine := waffle.NewSyncEngine(m.pds, nil, m.spaceSigner)
+	recipients, err := engine.ActiveMemberKeys(ctx, acct, conversationID, nil)
+	if err != nil {
+		return "", err
+	}
+	byDID := make(map[string]int, len(recipients)+1)
+	merged := make([]groupkeys.Recipient, 0, len(recipients)+1)
+	addRecipient := func(rec groupkeys.Recipient) {
+		if idx, ok := byDID[rec.DID]; ok {
+			merged[idx] = rec
+			return
+		}
+		byDID[rec.DID] = len(merged)
+		merged = append(merged, rec)
+	}
+	for _, rec := range recipients {
+		addRecipient(rec)
+	}
+	if keyring := m.currentKeyring(); keyring != nil {
+		if rec, ok := keyring.activeRecipient(acct.DID); ok {
+			addRecipient(rec)
+		}
+	}
+	if len(merged) == 0 {
+		return "", errors.New("mobile: no recipient keys available to wrap the video key")
+	}
+	job, err := m.queue.PrepareEncrypted(conversationID, acct.DID, stagingDir, aspectW, aspectH, meta, merged)
 	if err != nil {
 		return "", err
 	}
@@ -374,30 +376,28 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 
 	m.mu.Lock()
 	changed, err := m.refreshIfNeededLocked(ctx)
+	var rawPDS, accessToken, repoDID string
+	if err == nil && m.session != nil {
+		rawPDS = m.session.PDSURL
+		accessToken = m.session.AccessToken
+		repoDID = m.account.DID
+	}
+	m.mu.Unlock()
+	if changed != nil {
+		m.notifySession(changed)
+	}
 	if err != nil {
-		m.mu.Unlock()
-		if changed != nil {
-			m.notifySession(changed)
-		}
 		return nil, err
 	}
-	origin, err := uploadPDSOrigin(m.session.PDSURL)
+	origin, err := uploadPDSOrigin(rawPDS)
 	if err != nil {
-		m.mu.Unlock()
-		if changed != nil {
-			m.notifySession(changed)
-		}
 		return nil, fmt.Errorf("mobile: session PDS URL: %w", err)
 	}
 	step, ok, err := m.queue.NextStep(uploadID)
-	if err != nil || !ok {
-		m.mu.Unlock()
-		if changed != nil {
-			m.notifySession(changed)
-		}
-		if err != nil {
-			return nil, err
-		}
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
 		return nil, fmt.Errorf("mobile: upload %q has no remaining steps", uploadID)
 	}
 	job, _ := m.queue.Get(uploadID)
@@ -422,10 +422,6 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 		}
 	case uploads.StepKindRecord:
 		if step.Record == nil {
-			m.mu.Unlock()
-			if changed != nil {
-				m.notifySession(changed)
-			}
 			return nil, fmt.Errorf("mobile: upload %q record step is missing its record", uploadID)
 		}
 		endpoint = origin + "/xrpc/com.atproto.space.createRecord"
@@ -437,7 +433,7 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 			RKey       string              `json:"rkey,omitempty"`
 			Record     *waffle.VideoRecord `json:"record"`
 		}{
-			Repo:       m.account.DID,
+			Repo:       repoDID,
 			Space:      step.Space,
 			Collection: step.Collection,
 			RKey:       step.RKey,
@@ -445,29 +441,16 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 		}
 		bodyBytes, err = json.Marshal(payload)
 		if err != nil {
-			m.mu.Unlock()
-			if changed != nil {
-				m.notifySession(changed)
-			}
 			return nil, fmt.Errorf("mobile: encode createRecord payload: %w", err)
 		}
 	default:
-		m.mu.Unlock()
-		if changed != nil {
-			m.notifySession(changed)
-		}
 		return nil, fmt.Errorf("mobile: upload %q has unknown step kind %q", uploadID, step.Kind)
 	}
-	accessToken := m.session.AccessToken
 	proof, err := m.prover.Proof(http.MethodPost, endpoint, m.prover.Nonce(origin), accessToken)
 	if err != nil {
-		m.mu.Unlock()
-		if changed != nil {
-			m.notifySession(changed)
-		}
 		return nil, fmt.Errorf("mobile: build upload DPoP proof: %w", err)
 	}
-	req := &HTTPRequest{
+	return &HTTPRequest{
 		Method:        http.MethodPost,
 		URL:           endpoint,
 		ContentType:   contentType,
@@ -477,12 +460,7 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 		BodyBytes:     bodyBytes,
 		StepIndex:     step.Index,
 		TotalSteps:    totalSteps,
-	}
-	m.mu.Unlock()
-	if changed != nil {
-		m.notifySession(changed)
-	}
-	return req, nil
+	}, nil
 }
 
 // CompleteUpload reports the PDS response for the current uploadID step. A
@@ -505,7 +483,7 @@ func (m *UploadManager) CompleteUpload(uploadID string, status int, body []byte,
 		}
 	}
 	done, err := m.queue.CompleteStep(uploadID, status, body)
-	if done {
+	if done || (err != nil && !IsUploadRetryable(err)) {
 		m.notifyData("uploads")
 	}
 	return done, err

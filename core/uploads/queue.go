@@ -6,6 +6,7 @@
 package uploads
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -175,10 +176,6 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 		return Job{}, errors.New("uploads: staging directory is required")
 	}
 
-	initData, err := readBoundedRegularFile(filepath.Join(stagingDir, "init.mp4"), maxInitBytes)
-	if err != nil {
-		return Job{}, fmt.Errorf("uploads: read init.mp4: %w", err)
-	}
 	rawDurations, err := readBoundedRegularFile(filepath.Join(stagingDir, "durations.json"), maxDurations)
 	if err != nil {
 		return Job{}, fmt.Errorf("uploads: read durations.json: %w", err)
@@ -190,33 +187,81 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 	if len(durations) < 1 || len(durations) > maxSegments {
 		return Job{}, fmt.Errorf("uploads: durations.json segment count %d out of range [1, %d]", len(durations), maxSegments)
 	}
-	segments := make([][]byte, len(durations))
-	for i := range durations {
-		segments[i], err = readBoundedRegularFile(filepath.Join(stagingDir, fmt.Sprintf("seg-%d.m4s", i)), maxSegmentSize)
-		if err != nil {
-			return Job{}, fmt.Errorf("uploads: read segment %d: %w", i, err)
-		}
-	}
-
 	sealer, err := waffle.NewSealer(durations)
 	if err != nil {
 		return Job{}, err
+	}
+
+	q.mu.Lock()
+	jobID, err := q.uniqueJobIDLocked()
+	q.mu.Unlock()
+	if err != nil {
+		return Job{}, err
+	}
+	jobDir := filepath.Join(q.dir, jobID)
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.RemoveAll(jobDir)
+		}
+	}()
+	if err := os.MkdirAll(jobDir, queueDirPerm); err != nil {
+		return Job{}, fmt.Errorf("uploads: create job directory: %w", err)
+	}
+
+	written := make(map[string]struct{}, 4+len(durations))
+	stageBytes := func(data []byte) (string, error) {
+		cid, err := blob.CIDForRaw(bytes.NewReader(data))
+		if err != nil {
+			return "", err
+		}
+		if err := blob.ValidateCID(cid); err != nil {
+			return "", err
+		}
+		if _, ok := written[cid]; !ok {
+			if err := writeFileAtomic(jobDir, cid, data, blobFilePerm); err != nil {
+				return "", fmt.Errorf("uploads: stage blob %s: %w", cid, err)
+			}
+			written[cid] = struct{}{}
+		}
+		return cid, nil
+	}
+
+	initData, err := readBoundedRegularFile(filepath.Join(stagingDir, "init.mp4"), maxInitBytes)
+	if err != nil {
+		return Job{}, fmt.Errorf("uploads: read init.mp4: %w", err)
 	}
 	sealedInit, err := sealer.Add(-1, initData)
 	if err != nil {
 		return Job{}, err
 	}
-	sealedSegments := make([][]byte, len(segments))
-	for i := range segments {
-		sealedSegments[i], err = sealer.Add(i, segments[i])
+	if _, err := stageBytes(sealedInit); err != nil {
+		return Job{}, err
+	}
+	initData, sealedInit = nil, nil
+
+	// Stream one segment at a time so peak RAM stays bounded to a single
+	// segment regardless of video length.
+	for i := range durations {
+		segPlain, err := readBoundedRegularFile(filepath.Join(stagingDir, fmt.Sprintf("seg-%d.m4s", i)), maxSegmentSize)
+		if err != nil {
+			return Job{}, fmt.Errorf("uploads: read segment %d: %w", i, err)
+		}
+		sealedSeg, err := sealer.Add(i, segPlain)
 		if err != nil {
 			return Job{}, err
 		}
+		if _, err := stageBytes(sealedSeg); err != nil {
+			return Job{}, err
+		}
 	}
-	var sealedMeta []byte
+
 	if meta != nil {
-		sealedMeta, err = sealer.AddMetadata(*meta)
+		sealedMeta, err := sealer.AddMetadata(*meta)
 		if err != nil {
+			return Job{}, err
+		}
+		if _, err := stageBytes(sealedMeta); err != nil {
 			return Job{}, err
 		}
 	}
@@ -245,64 +290,38 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 	if err := rec.Validate(); err != nil {
 		return Job{}, err
 	}
-
-	type blobEntry struct {
-		ref  spaces.BlobRef
-		data []byte
-	}
-	entries := make([]blobEntry, 0, 4+len(rec.Media.Segments))
-	entries = append(entries, blobEntry{ref: rec.Media.Init, data: sealedInit})
-	for i := range rec.Media.Segments {
-		entries = append(entries, blobEntry{ref: rec.Media.Segments[i].Blob, data: sealedSegments[i]})
-	}
-	if rec.Media.Metadata != nil {
-		entries = append(entries, blobEntry{ref: *rec.Media.Metadata, data: sealedMeta})
-	}
-	if rec.Media.Key != nil {
-		entries = append(entries, blobEntry{ref: rec.Media.Key.Envelope, data: envelope})
-	}
-
-	q.mu.Lock()
-	defer q.mu.Unlock()
-
-	jobID, err := q.uniqueJobIDLocked()
-	if err != nil {
+	if _, err := stageBytes(envelope); err != nil {
 		return Job{}, err
 	}
-	jobDir := filepath.Join(q.dir, jobID)
-	committed := false
-	defer func() {
-		if !committed {
-			_ = os.RemoveAll(jobDir)
-		}
-	}()
-	if err := os.MkdirAll(jobDir, queueDirPerm); err != nil {
-		return Job{}, fmt.Errorf("uploads: create job directory: %w", err)
+
+	refs := make([]spaces.BlobRef, 0, 4+len(rec.Media.Segments))
+	refs = append(refs, rec.Media.Init)
+	for i := range rec.Media.Segments {
+		refs = append(refs, rec.Media.Segments[i].Blob)
+	}
+	if rec.Media.Metadata != nil {
+		refs = append(refs, *rec.Media.Metadata)
+	}
+	if rec.Media.Key != nil {
+		refs = append(refs, rec.Media.Key.Envelope)
 	}
 
-	steps := make([]Step, 0, len(entries)+1)
-	written := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
-		cid := entry.ref.Ref.Link
+	steps := make([]Step, 0, len(refs)+1)
+	for _, ref := range refs {
+		cid := ref.Ref.Link
 		if err := blob.ValidateCID(cid); err != nil {
 			return Job{}, fmt.Errorf("uploads: staged blob CID %q: %w", cid, err)
 		}
-		if err := waffle.VerifyBlob(entry.ref, entry.data); err != nil {
-			return Job{}, fmt.Errorf("uploads: staged blob %s: %w", cid, err)
-		}
 		if _, ok := written[cid]; !ok {
-			if err := writeFileAtomic(jobDir, cid, entry.data, blobFilePerm); err != nil {
-				return Job{}, fmt.Errorf("uploads: stage blob %s: %w", cid, err)
-			}
-			written[cid] = struct{}{}
+			return Job{}, fmt.Errorf("uploads: staged blob %s missing on disk", cid)
 		}
 		steps = append(steps, Step{
 			Index:       len(steps),
 			Kind:        StepKindBlob,
 			CID:         cid,
-			MimeType:    entry.ref.MimeType,
+			MimeType:    ref.MimeType,
 			BodyPath:    filepath.Join(jobDir, cid),
-			ExpectedRef: entry.ref,
+			ExpectedRef: ref,
 		})
 	}
 	steps = append(steps, Step{
@@ -315,6 +334,11 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 		Record:     &rec,
 	})
 
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, exists := q.jobs[jobID]; exists {
+		return Job{}, fmt.Errorf("uploads: job ID collision %q", jobID)
+	}
 	job := &Job{
 		ID:             jobID,
 		ConversationID: convID,
@@ -430,15 +454,20 @@ func (q *Queue) CompleteStep(jobID string, status int, respBody []byte) (done bo
 			job.State = oldState
 			return false, err
 		}
+		_ = os.RemoveAll(filepath.Join(q.dir, job.ID))
 		return true, nil
 	}
 	step := &job.Steps[idx]
 	if isNonceRetryStatus(status, respBody) {
 		return false, fmt.Errorf("%w: status %d", ErrNonceRetry, status)
 	}
-	if status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
+	if status <= 0 || status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
 		oldLast := job.LastError
-		job.LastError = fmt.Sprintf("HTTP %d", status)
+		if status <= 0 {
+			job.LastError = "transport error"
+		} else {
+			job.LastError = fmt.Sprintf("HTTP %d", status)
+		}
 		if err := q.persistLocked(); err != nil {
 			job.LastError = oldLast
 			return false, err
@@ -481,7 +510,9 @@ func (q *Queue) CompleteStep(jobID string, status int, respBody []byte) (done bo
 			job.LastError = oldLast
 			return false, err
 		}
-		_ = os.Remove(filepath.Join(q.dir, job.ID, step.CID))
+		if blob.ValidateCID(step.CID) == nil {
+			_ = os.Remove(filepath.Join(q.dir, job.ID, step.CID))
+		}
 		return false, nil
 	case StepKindRecord:
 		oldStep, oldState, oldLast := *step, job.State, job.LastError
