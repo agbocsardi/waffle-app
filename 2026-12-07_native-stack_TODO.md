@@ -57,7 +57,7 @@
 - [x] Independent iOS performance review: two rounds; all five reported findings addressed, none waived
 - [ ] iOS performance on a physical phone: open-to-record and tap-to-next latency, scroll hitches (Instruments), audio across playback/Record/Review/Retake and failed-take recovery
 - [ ] Decide `spec/core-api.md` provisional answers
-- [ ] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
+- [x] Profile record with photo, display name and time zone (lexicon + spec), optional Bluesky profile import (`design/README.md`)
 
 ## Log
 
@@ -555,3 +555,9 @@ Kept the original browser data and protocol identifiers.
 - [x] Permission-set OAuth scope readiness (`oauth.ScopePermissionSetTemp`, `oauth.ScopeForPermissionSet`, `mobile.NewOAuthClientWithScope`, `browser.NewWithScope`, `core/cmd/webmetadata`, `spec/oauth.md`); default stays `transition:generic` until `_lexicon` DNS records are published on the production domain.
 - [x] Handle typeahead + opt-in Bluesky profile & follow-graph discovery via public AppView (`core/atproto/social`, `core/mobile.SocialClient`, `core/browser/social.go`, WASM `searchHandles`/`getProfile`/`getFollows`).
 - [x] PWA polish (`pwa/`): Open Graph / Twitter Card metadata, handle-first sign-in with `<datalist>` typeahead, and accessible live encrypted captions synced to playback with a toggle; verified in Playwright Chromium tests.
+
+### 2026-12-21 · Sippy profile lexicon and mobile profile client
+
+- [x] Added `app.waffle.temp.profile` lexicon (`literal:self` public repo record: optional display name, avatar, IANA time zone, required `updatedAt`) and added it to `app.waffle.temp.authBasic` repo permissions; all lexicons pass `goat lex lint`.
+- [x] Added `core/waffle` profile validation and Bluesky mapping (`ValidateProfileRecord`, `ProfileFromBluesky`), with `goat lex validate` cross-check in tests and `spec/lexicon.md` documentation.
+- [x] Added gomobile-bindable `core/mobile.ProfileClient` / `Profile` (`NewProfileClient`, `FetchProfile` with Bluesky fallback, `PreviewBlueskyImport`, `SaveProfile` with verified avatar upload and DPoP proof), plus httptest TLS unit tests.
