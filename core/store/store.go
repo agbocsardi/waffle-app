@@ -231,6 +231,88 @@ func (s *Store) SeenIDs() []string {
 	return ids
 }
 
+// ReplaceWithSeen atomically replaces the cached snapshot and merges seenIDs
+// into the watched set in a single lock and file write.
+func (s *Store) ReplaceWithSeen(snap Snapshot, seenIDs []string) error {
+	if snap.Version > SnapshotVersion {
+		return fmt.Errorf("store: unsupported snapshot version %d", snap.Version)
+	}
+	clean := normalize(snap)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	nextSeen := make(map[string]struct{}, len(s.seen)+len(seenIDs))
+	for id := range s.seen {
+		nextSeen[id] = struct{}{}
+	}
+	for _, id := range seenIDs {
+		if id != "" {
+			nextSeen[id] = struct{}{}
+		}
+	}
+	if err := s.writeLocked(clean, nextSeen); err != nil {
+		return err
+	}
+	s.snap = clean
+	s.seen = nextSeen
+	s.revision++
+	return nil
+}
+
+// AddVideoEnsuringConversation atomically ensures conv exists in the snapshot
+// (inserting it only when absent), appends video, optionally marks video.ID
+// seen, and persists in one write under s.mu.
+func (s *Store) AddVideoEnsuringConversation(conv Conversation, video Video, markSeen bool) error {
+	if video.ID == "" {
+		return errors.New("store: video has no ID")
+	}
+	if video.ConversationID == "" {
+		return errors.New("store: video has no conversation ID")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.snap.Videos {
+		if existing.ID == video.ID {
+			return fmt.Errorf("store: video %q is already cached", video.ID)
+		}
+	}
+
+	next := s.snap.Clone()
+	known := false
+	for _, existing := range next.Conversations {
+		if existing.ID == video.ConversationID {
+			known = true
+			break
+		}
+	}
+	if !known {
+		if conv.ID != video.ConversationID {
+			return fmt.Errorf("store: video %q is of unknown conversation %q", video.ID, video.ConversationID)
+		}
+		next.Conversations = append(next.Conversations, conv)
+	}
+	next.Videos = append(next.Videos, video)
+
+	nextSeen := s.seen
+	if markSeen {
+		nextSeen = make(map[string]struct{}, len(s.seen)+1)
+		for id := range s.seen {
+			nextSeen[id] = struct{}{}
+		}
+		nextSeen[video.ID] = struct{}{}
+	}
+	if err := s.writeLocked(next, nextSeen); err != nil {
+		return err
+	}
+	s.snap = next
+	s.seen = nextSeen
+	s.revision++
+	return nil
+}
+
 // MergeSeen adds ids to the watched set, keeping existing seen state and
 // ignoring empty IDs and duplicates. It is additive across syncs.
 func (s *Store) MergeSeen(ids []string) error {

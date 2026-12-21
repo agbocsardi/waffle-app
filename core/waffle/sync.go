@@ -97,14 +97,14 @@ func personalSpaceURI(did string) string {
 func parseConversationSpace(uri string) (owner, key string, ok bool) {
 	if strings.HasPrefix(uri, "at:space/") {
 		parts := strings.Split(strings.TrimPrefix(uri, "at:space/"), "/")
-		if len(parts) >= 3 && strings.HasPrefix(parts[0], "did:") && parts[1] == SpaceType && parts[2] != "" {
+		if len(parts) == 3 && strings.HasPrefix(parts[0], "did:") && parts[1] == SpaceType && parts[2] != "" {
 			return parts[0], parts[2], true
 		}
 		return "", "", false
 	}
 	if strings.HasPrefix(uri, "at://") {
 		parts := strings.Split(strings.TrimPrefix(uri, "at://"), "/")
-		if len(parts) >= 4 && strings.HasPrefix(parts[0], "did:") && parts[1] == "space" && parts[2] == SpaceType && parts[3] != "" {
+		if len(parts) == 4 && strings.HasPrefix(parts[0], "did:") && parts[1] == "space" && parts[2] == SpaceType && parts[3] != "" {
 			return parts[0], parts[3], true
 		}
 	}
@@ -123,6 +123,7 @@ func ParseConversationSpace(uri string) (owner, key string, ok bool) {
 func (e *SyncEngine) listAll(ctx context.Context, cred spaces.Credential, repoDID, collection string) ([]spaces.Record, error) {
 	var out []spaces.Record
 	cursor := ""
+	seenCursors := make(map[string]struct{})
 	for page := 0; page < maxListPages; page++ {
 		records, next, err := e.PDS.ListRecords(ctx, cred, repoDID, collection, cursor)
 		if err != nil {
@@ -132,9 +133,10 @@ func (e *SyncEngine) listAll(ctx context.Context, cred spaces.Credential, repoDI
 		if next == "" {
 			return out, nil
 		}
-		if next == cursor {
-			return nil, errors.New("waffle: listRecords cursor did not advance")
+		if _, repeated := seenCursors[next]; repeated || next == cursor {
+			return nil, errors.New("waffle: listRecords cursor cycle detected")
 		}
+		seenCursors[next] = struct{}{}
 		cursor = next
 	}
 	return nil, errors.New("waffle: listRecords exceeded page limit")
@@ -143,7 +145,7 @@ func (e *SyncEngine) listAll(ctx context.Context, cred spaces.Credential, repoDI
 // personalCredential obtains a credential for the account's personal space.
 // When create is true a missing personal space is created; when false a
 // missing space is reported as ok=false with no error so sync can treat it as
-// an empty account.
+// an empty account without mutating the PDS.
 func (e *SyncEngine) personalCredential(ctx context.Context, acct spaces.Account, create bool) (uri string, cred spaces.Credential, ok bool, err error) {
 	canonical := personalSpaceURI(acct.DID)
 	cred, err = e.PDS.GetSpaceCredential(ctx, acct, canonical, e.Signer)
@@ -153,24 +155,18 @@ func (e *SyncEngine) personalCredential(ctx context.Context, acct spaces.Account
 	if !errors.Is(err, spaces.ErrNotFound) {
 		return "", spaces.Credential{}, false, err
 	}
+	if !create {
+		return "", spaces.Credential{}, false, nil
+	}
 	created, cerr := e.PDS.CreatePersonalSpace(ctx, acct, SpaceTypePersonal)
 	if cerr != nil {
-		if create {
-			return "", spaces.Credential{}, false, fmt.Errorf("waffle: create personal space: %w", cerr)
-		}
-		return "", spaces.Credential{}, false, nil
+		return "", spaces.Credential{}, false, fmt.Errorf("waffle: create personal space: %w", cerr)
 	}
 	if created == "" {
 		created = canonical
 	}
 	cred, err = e.PDS.GetSpaceCredential(ctx, acct, created, e.Signer)
 	if err != nil {
-		if create {
-			return "", spaces.Credential{}, false, err
-		}
-		if ignorableSpaceError(err) {
-			return "", spaces.Credential{}, false, nil
-		}
 		return "", spaces.Credential{}, false, err
 	}
 	return created, cred, true, nil
@@ -294,6 +290,7 @@ func (e *SyncEngine) discoverMembers(ctx context.Context, viewer spaces.Account,
 	}
 	if viewer.DID == ownerDID {
 		cursor := ""
+		seenCursors := make(map[string]struct{})
 		for page := 0; page < maxListPages; page++ {
 			listed, next, err := e.PDS.ListMembers(ctx, viewer, space, cursor)
 			if err != nil {
@@ -302,9 +299,13 @@ func (e *SyncEngine) discoverMembers(ctx context.Context, viewer spaces.Account,
 			for _, member := range listed {
 				add(member.DID)
 			}
-			if next == "" || next == cursor {
+			if next == "" {
 				break
 			}
+			if _, repeated := seenCursors[next]; repeated || next == cursor {
+				break
+			}
+			seenCursors[next] = struct{}{}
 			cursor = next
 		}
 	}
@@ -401,15 +402,6 @@ func (e *SyncEngine) Sync(ctx context.Context, viewer spaces.Account) (*SyncResu
 				if rec, valid := decodeSettings(record.Value); valid {
 					settingsEntries = append(settingsEntries, MemberSettings{DID: member, Record: rec})
 				}
-			}
-			// Member keys are validated even though sync only needs them for
-			// later publishing; malformed entries are dropped.
-			memberKeyRecords, err := e.listAll(ctx, cred, member, CollectionMemberKey)
-			if err != nil && !ignorableSpaceError(err) {
-				return nil, fmt.Errorf("waffle: sync memberKey %s %s: %w", bm.rec.Space, member, err)
-			}
-			for _, record := range memberKeyRecords {
-				_, _ = decodeMemberKey(record.Value)
 			}
 			// Videos: decode and validate every record from untrusted repos.
 			videoRecords, err := e.listAll(ctx, cred, member, CollectionVideo)
@@ -569,8 +561,9 @@ func (e *SyncEngine) InviteMember(ctx context.Context, owner spaces.Account, spa
 	if _, _, ok := parseConversationSpace(space); !ok {
 		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
-	if strings.TrimSpace(memberDID) == "" {
-		return errors.New("waffle: invite needs a member DID")
+	memberDID = strings.TrimSpace(memberDID)
+	if !strings.HasPrefix(strings.ToLower(memberDID), "did:") || strings.ContainsAny(memberDID, " \t\r\n") {
+		return fmt.Errorf("waffle: invalid member DID %q", memberDID)
 	}
 	if err := e.PDS.PutMember(ctx, owner, space, memberDID, true, true); err != nil {
 		return fmt.Errorf("waffle: invite member: %w", err)
@@ -578,18 +571,17 @@ func (e *SyncEngine) InviteMember(ctx context.Context, owner spaces.Account, spa
 	return nil
 }
 
-func (e *SyncEngine) findBookmarkRKey(ctx context.Context, actor spaces.Account, space string) (string, error) {
-	personal, cred, ok, err := e.personalCredential(ctx, actor, true)
+func (e *SyncEngine) findBookmarkRKey(ctx context.Context, actor spaces.Account, space string) (string, string, error) {
+	personal, cred, ok, err := e.personalCredential(ctx, actor, false)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !ok {
-		return "", fmt.Errorf("waffle: no bookmark for %s", space)
+		return "", "", fmt.Errorf("waffle: no bookmark for %s", space)
 	}
-	_ = personal
 	records, err := e.listAll(ctx, cred, actor.DID, CollectionBookmark)
 	if err != nil {
-		return "", fmt.Errorf("waffle: list bookmarks: %w", err)
+		return "", "", fmt.Errorf("waffle: list bookmarks: %w", err)
 	}
 	for _, record := range records {
 		rec, valid := decodeBookmark(record.Value)
@@ -597,10 +589,10 @@ func (e *SyncEngine) findBookmarkRKey(ctx context.Context, actor spaces.Account,
 			continue
 		}
 		if rec.Space == space {
-			return record.RKey, nil
+			return personal, record.RKey, nil
 		}
 	}
-	return "", fmt.Errorf("waffle: no bookmark for %s", space)
+	return "", "", fmt.Errorf("waffle: no bookmark for %s", space)
 }
 
 // LeaveConversation removes the viewer's bookmark and readState sidecar for a
@@ -610,19 +602,23 @@ func (e *SyncEngine) LeaveConversation(ctx context.Context, actor spaces.Account
 	if err := e.validate(); err != nil {
 		return err
 	}
+	var personal string
 	if strings.TrimSpace(bookmarkRKey) == "" {
-		rkey, err := e.findBookmarkRKey(ctx, actor, space)
+		var err error
+		personal, bookmarkRKey, err = e.findBookmarkRKey(ctx, actor, space)
 		if err != nil {
 			return err
 		}
-		bookmarkRKey = rkey
-	}
-	personal, _, ok, err := e.personalCredential(ctx, actor, true)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("waffle: personal space unavailable")
+	} else {
+		var ok bool
+		var err error
+		personal, _, ok, err = e.personalCredential(ctx, actor, false)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return nil
+		}
 	}
 	if err := e.PDS.DeleteRecord(ctx, actor, personal, CollectionBookmark, bookmarkRKey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
 		return fmt.Errorf("waffle: delete bookmark: %w", err)
@@ -639,19 +635,23 @@ func (e *SyncEngine) PushReadState(ctx context.Context, actor spaces.Account, sp
 	if err := e.validate(); err != nil {
 		return err
 	}
+	var personal string
 	if strings.TrimSpace(readStateRKey) == "" {
-		rkey, err := e.findBookmarkRKey(ctx, actor, space)
+		var err error
+		personal, readStateRKey, err = e.findBookmarkRKey(ctx, actor, space)
 		if err != nil {
 			return err
 		}
-		readStateRKey = rkey
-	}
-	personal, _, ok, err := e.personalCredential(ctx, actor, true)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return errors.New("waffle: personal space unavailable")
+	} else {
+		var ok bool
+		var err error
+		personal, _, ok, err = e.personalCredential(ctx, actor, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("waffle: personal space unavailable")
+		}
 	}
 	rec := ReadStateRecord{
 		Type:       CollectionReadState,
@@ -740,7 +740,7 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 			if err != nil {
 				continue
 			}
-			if !found || createdAt.After(bestTime) {
+			if !found || createdAt.After(bestTime) || (createdAt.Equal(bestTime) && entry.KeyID > best.KeyID) {
 				best = entry
 				bestTime = createdAt
 				found = true

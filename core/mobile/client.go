@@ -13,9 +13,9 @@ import (
 	"github.com/agbocsardi/waffle-app/core/waffle"
 )
 
-// WaffleClient is the read side of a signed-in session: it answers the apps'
-// screen questions from the local cache. It holds no network code; the cache is
-// fed by ImportSnapshot today (sample data, dev seeding) and by a sync later.
+// WaffleClient answers the apps' screen questions from the local cache and,
+// when opened with NewWaffleClient, syncs with the user's PDS and conversation
+// spaces. OpenWaffleClient opens a cache-only client for offline/dev views.
 //
 // Every view is built from one snapshot read, so a view never mixes two
 // snapshots. Lists in the views are never nil: an empty view holds empty lists.

@@ -744,7 +744,10 @@ func TestPublishEncryptedMediaWrapsUploadsAndUpdatesCache(t *testing.T) {
 	if w.CreatedAtMs == 0 {
 		t.Fatal("published waffle has zero CreatedAtMs")
 	}
-	if cached := client.Waffle(w.ID); cached == nil || cached.ID != w.ID || cached.MediaKind != waffle.MediaKindEncrypted {
+	if !w.Seen {
+		t.Fatal("published waffle should be marked seen locally")
+	}
+	if cached := client.Waffle(w.ID); cached == nil || cached.ID != w.ID || cached.MediaKind != waffle.MediaKindEncrypted || !cached.Seen {
 		t.Fatalf("cache did not store published waffle: %+v", cached)
 	}
 	_, data := listener.snapshot()
@@ -793,6 +796,41 @@ func TestPublishEncryptedMediaWrapsUploadsAndUpdatesCache(t *testing.T) {
 	gotMeta, err := rec.OpenMetadata(cek, uploads[rec.Media.Metadata.Ref.Link])
 	if err != nil || gotMeta.FormatReplySnippet(500) != `0:00 re:"hello there"` {
 		t.Fatalf("metadata = %+v err=%v", gotMeta, err)
+	}
+}
+
+func TestReadStagingMediaRejectsSymlinksAndOversizedFiles(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "init.mp4")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "durations.json"), []byte(`[1000]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "seg-0.m4s"), []byte("seg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := readStagingMedia(dir); err == nil {
+		t.Fatal("readStagingMedia accepted symlinked init.mp4")
+	}
+
+	// Oversized init.mp4 is rejected without reading unbounded memory.
+	bigDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bigDir, "init.mp4"), make([]byte, maxStagedInitBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bigDir, "durations.json"), []byte(`[1000]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bigDir, "seg-0.m4s"), []byte("seg"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := readStagingMedia(bigDir); err == nil {
+		t.Fatal("readStagingMedia accepted oversized init.mp4")
 	}
 }
 

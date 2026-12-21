@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,11 @@ const (
 	syncTimeout = 60 * time.Second
 	opTimeout   = 30 * time.Second
 	refreshSkew = 60 * time.Second
+
+	maxStagedInitBytes      int64 = 200000
+	maxStagedSegmentBytes   int64 = 5000000
+	maxStagedDurationsBytes int64 = 64 * 1024
+	maxStagedSegments             = 1000
 )
 
 // syncHTTPClientBuilder is overridden only by package tests that point the
@@ -53,7 +59,6 @@ type remoteClient struct {
 	listener    Listener
 	httpClient  *http.Client
 	oauth       *oauth.Client
-	oauthConfig oauth.ClientConfig
 	pds         *spaces.Client
 	spaceSigner spaces.RequestSigner
 	account     spaces.Account
@@ -351,10 +356,7 @@ func (c *WaffleClient) Sync() error {
 	if err != nil {
 		return err
 	}
-	if err := c.store.MergeSeen(result.Seen); err != nil {
-		return err
-	}
-	if err := c.store.Replace(result.Snapshot); err != nil {
+	if err := c.store.ReplaceWithSeen(result.Snapshot, result.Seen); err != nil {
 		return err
 	}
 	c.notifyData("all")
@@ -460,27 +462,53 @@ func (c *WaffleClient) Leave(conversationID string) error {
 	})
 }
 
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file: %s", filepath.Base(path))
+	}
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("%s exceeds %d byte limit", filepath.Base(path), maxBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%s exceeds %d byte limit", filepath.Base(path), maxBytes)
+	}
+	return data, nil
+}
+
 func readStagingMedia(stagingDir string) (initData []byte, segments [][]byte, durations []int64, err error) {
 	if strings.TrimSpace(stagingDir) == "" {
 		return nil, nil, nil, errors.New("mobile: PublishEncryptedMedia needs a staging directory")
 	}
-	initData, err = os.ReadFile(filepath.Join(stagingDir, "init.mp4"))
+	initData, err = readBoundedRegularFile(filepath.Join(stagingDir, "init.mp4"), maxStagedInitBytes)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("mobile: read init.mp4: %w", err)
 	}
-	rawDurations, err := os.ReadFile(filepath.Join(stagingDir, "durations.json"))
+	rawDurations, err := readBoundedRegularFile(filepath.Join(stagingDir, "durations.json"), maxStagedDurationsBytes)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("mobile: read durations.json: %w", err)
 	}
 	if err := json.Unmarshal(rawDurations, &durations); err != nil {
 		return nil, nil, nil, fmt.Errorf("mobile: decode durations.json: %w", err)
 	}
-	if len(durations) == 0 {
-		return nil, nil, nil, errors.New("mobile: durations.json has no segments")
+	if len(durations) == 0 || len(durations) > maxStagedSegments {
+		return nil, nil, nil, fmt.Errorf("mobile: durations.json segment count %d out of range [1, %d]", len(durations), maxStagedSegments)
 	}
 	segments = make([][]byte, len(durations))
 	for i := range durations {
-		segments[i], err = os.ReadFile(filepath.Join(stagingDir, fmt.Sprintf("seg-%d.m4s", i)))
+		segments[i], err = readBoundedRegularFile(filepath.Join(stagingDir, fmt.Sprintf("seg-%d.m4s", i)), maxStagedSegmentBytes)
 		if err != nil {
 			return nil, nil, nil, fmt.Errorf("mobile: read segment %d: %w", i, err)
 		}
@@ -552,10 +580,7 @@ func (c *WaffleClient) PublishEncryptedMedia(conversationID, stagingDir string, 
 		if err != nil {
 			return fmt.Errorf("mobile: published record createdAt: %w", err)
 		}
-		videoCID, posterCID := "", ""
-		if rec.Media.Kind == waffle.MediaKindPlain {
-			videoCID = rec.Media.Video.Ref.Link
-		}
+		posterCID := ""
 		if rec.Media.Poster != nil {
 			posterCID = rec.Media.Poster.Ref.Link
 		}
@@ -566,7 +591,6 @@ func (c *WaffleClient) PublishEncryptedMedia(conversationID, stagingDir string, 
 			CreatedAt:      createdAt.UTC(),
 			DurationMs:     rec.DurationMs,
 			MediaKind:      rec.Media.Kind,
-			VideoCID:       videoCID,
 			PosterCID:      posterCID,
 		}
 		if rec.AspectRatio != nil {
@@ -591,30 +615,17 @@ func (c *WaffleClient) PublishEncryptedMedia(conversationID, stagingDir string, 
 }
 
 func (c *WaffleClient) cachePublishedVideo(conversationID string, video snapshot.Video, viewerDID string) error {
-	snap := c.store.Snapshot()
-	known := false
-	for _, conv := range snap.Conversations {
-		if conv.ID == conversationID {
-			known = true
-			break
-		}
+	owner, _, _ := waffle.ParseConversationSpace(conversationID)
+	members := []string{viewerDID}
+	if owner != "" && owner != viewerDID {
+		members = append(members, owner)
 	}
-	if !known {
-		owner, _, _ := waffle.ParseConversationSpace(conversationID)
-		members := []string{viewerDID}
-		if owner != "" && owner != viewerDID {
-			members = append(members, owner)
-		}
-		snap.Conversations = append(snap.Conversations, snapshot.Conversation{
-			ID:         conversationID,
-			Kind:       waffle.KindGroup,
-			OwnerDID:   owner,
-			MemberDIDs: members,
-			Since:      time.Now().UTC(),
-		})
-		if err := c.store.Replace(snap); err != nil {
-			return err
-		}
+	fallback := snapshot.Conversation{
+		ID:         conversationID,
+		Kind:       waffle.KindGroup,
+		OwnerDID:   owner,
+		MemberDIDs: members,
+		Since:      time.Now().UTC(),
 	}
-	return c.store.AddVideo(video)
+	return c.store.AddVideoEnsuringConversation(fallback, video, true)
 }

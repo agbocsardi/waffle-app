@@ -934,3 +934,31 @@ func TestSyncSeesReturnedRecordIDsSorted(t *testing.T) {
 		t.Fatalf("videos = %+v", res.Snapshot.Videos)
 	}
 }
+
+func TestSyncDoesNotMutateMissingPersonalSpace(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const viewer = "did:plc:brandnew"
+	fake.personalURI = "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
+	fake.personalReady = false
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	res, err := engine.Sync(ctx, testAccount(viewer, srv))
+	if err != nil {
+		t.Fatalf("Sync on missing personal space: %v", err)
+	}
+	if len(res.Snapshot.Conversations) != 0 || len(res.Snapshot.Videos) != 0 {
+		t.Fatalf("expected empty snapshot, got %+v", res.Snapshot)
+	}
+	for _, req := range fake.requestsCopy() {
+		if strings.HasSuffix(req.Path, ".createSpace") {
+			t.Fatalf("read-only Sync called %s on missing personal space", req.Path)
+		}
+	}
+	if _, _, ok := ParseConversationSpace("at:space/did:plc:a/" + SpaceType + "/tid/extra"); ok {
+		t.Fatal("ParseConversationSpace accepted trailing segment")
+	}
+	if err := engine.InviteMember(ctx, testAccount(viewer, srv), "at:space/"+viewer+"/"+SpaceType+"/tid1", "not-a-did"); err == nil {
+		t.Fatal("InviteMember accepted non-DID")
+	}
+}
