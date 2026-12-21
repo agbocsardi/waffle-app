@@ -1,4 +1,4 @@
-module github.com/agbocsardi/waffle-app/core
+module tangled.org/agbocsardi.com/sippy/core
 
 go 1.26.0
 

@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
-	"github.com/agbocsardi/waffle-app/core/atproto/identity"
-	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/atproto/transport"
-	"github.com/agbocsardi/waffle-app/core/blob"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 const profileTimeout = 30 * time.Second

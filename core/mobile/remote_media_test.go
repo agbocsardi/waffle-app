@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/media"
-	"github.com/agbocsardi/waffle-app/core/store"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/store"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 func setupSyncConversation(t *testing.T, f *syncTestPDS, viewer, peer string) (personal, conv string) {

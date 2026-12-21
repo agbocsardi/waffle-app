@@ -10,8 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 )
 
 func TestProfileRecordRoundTripAndValidation(t *testing.T) {

@@ -16,7 +16,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/agbocsardi/waffle-app/core/snapshot"
+	"tangled.org/agbocsardi.com/sippy/core/snapshot"
 )
 
 const (

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/agbocsardi/waffle-app/core/store"
+	"tangled.org/agbocsardi.com/sippy/core/store"
 )
 
 func TestReuseSnapshotIndex(t *testing.T) {

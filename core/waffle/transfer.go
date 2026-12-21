@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/blob"
-	"github.com/agbocsardi/waffle-app/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/media"
 )
 
 // Sealer consumes a single encode in order. Only references survive each

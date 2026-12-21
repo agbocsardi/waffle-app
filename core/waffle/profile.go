@@ -7,9 +7,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
 )
 
 const (

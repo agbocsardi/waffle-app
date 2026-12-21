@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/identity"
-	"github.com/agbocsardi/waffle-app/core/atproto/transport"
-	"github.com/agbocsardi/waffle-app/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
 )
 
 func TestSnowglobePrivateVideo(t *testing.T) {

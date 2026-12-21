@@ -11,9 +11,9 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/browser"
-	"github.com/agbocsardi/waffle-app/core/media"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/browser"
+	"tangled.org/agbocsardi.com/sippy/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 type request struct {

@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
 )
 
 func TestSocialClientMobileBindings(t *testing.T) {

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/blob"
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/media"
 )
 
 func TestSettingsRecordAndResolveLatestWins(t *testing.T) {

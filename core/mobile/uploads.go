@@ -13,16 +13,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
-	"github.com/agbocsardi/waffle-app/core/atproto/httpsig"
-	"github.com/agbocsardi/waffle-app/core/atproto/identity"
-	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/atproto/transport"
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/media"
-	"github.com/agbocsardi/waffle-app/core/uploads"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/uploads"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 // uploadHTTPClientBuilder is overridden only by package tests that point the

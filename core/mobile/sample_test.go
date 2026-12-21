@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/store"
+	"tangled.org/agbocsardi.com/sippy/core/store"
 )
 
 const (

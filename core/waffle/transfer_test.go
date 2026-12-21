@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/media"
 )
 
 func TestSegmentTransfer(t *testing.T) {

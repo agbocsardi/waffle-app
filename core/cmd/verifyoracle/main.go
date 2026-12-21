@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 const (

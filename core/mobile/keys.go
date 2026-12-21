@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 // Keyring is a gomobile-bindable handle to a user's unlocked identity-tied

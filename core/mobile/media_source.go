@@ -16,10 +16,10 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/blob"
-	"github.com/agbocsardi/waffle-app/core/media"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 // Errors a player can tell apart.

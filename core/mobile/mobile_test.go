@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbocsardi/waffle-app/core/blob"
-	"github.com/agbocsardi/waffle-app/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/media"
 )
 
 func TestVersion(t *testing.T) {

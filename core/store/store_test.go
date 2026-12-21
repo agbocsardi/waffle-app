@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 func at(y int, m time.Month, d, h int) time.Time {

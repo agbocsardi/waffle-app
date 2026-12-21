@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/httpsig"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
 )
 
 // Default endpoints of the local Snowglobe test network. They are only used by

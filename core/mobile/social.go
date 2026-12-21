@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
-	"github.com/agbocsardi/waffle-app/core/atproto/transport"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 )
 
 const socialTimeout = 15 * time.Second

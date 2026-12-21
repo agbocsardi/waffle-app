@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 )
 
 // Refresh rotates the tokens of an existing session whose DPoP key is a

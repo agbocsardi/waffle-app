@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
 )
 
 func newSocialClient() *social.Client {

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/store"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/store"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 // now is a Wednesday at noon UTC, which is also noon in London in January.

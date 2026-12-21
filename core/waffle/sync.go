@@ -14,13 +14,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/groups"
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
-	"github.com/agbocsardi/waffle-app/core/blob"
-	"github.com/agbocsardi/waffle-app/core/groupkeys"
-	"github.com/agbocsardi/waffle-app/core/media"
-	"github.com/agbocsardi/waffle-app/core/snapshot"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
+	"tangled.org/agbocsardi.com/sippy/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/snapshot"
 )
 
 const (

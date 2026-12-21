@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 )
 
 // The device's nameservers, as the app last reported them. A nil resolver

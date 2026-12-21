@@ -18,7 +18,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 )
 
 const (

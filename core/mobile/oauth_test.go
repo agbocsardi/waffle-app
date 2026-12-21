@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
-	"github.com/agbocsardi/waffle-app/core/atproto/oauth"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 )
 
 const (

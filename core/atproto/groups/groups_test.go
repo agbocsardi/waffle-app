@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 )
 
 const (

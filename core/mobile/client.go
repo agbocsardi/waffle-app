@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/social"
-	"github.com/agbocsardi/waffle-app/core/store"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/store"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 // WaffleClient answers the apps' screen questions from the local cache and,

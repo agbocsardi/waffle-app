@@ -13,8 +13,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/agbocsardi/waffle-app/core/store"
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"tangled.org/agbocsardi.com/sippy/core/store"
+	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
 
 // The demo accounts. The viewer is passed in; everyone else has a made-up DID,

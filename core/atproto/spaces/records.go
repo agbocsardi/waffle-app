@@ -3,7 +3,7 @@ package spaces
 import (
 	"encoding/json"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 )
 
 // Account is an authenticated AT Protocol account. PDS is the HTTPS origin

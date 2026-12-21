@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 )
 
 // Revoke revokes a session's refresh token at the issuer's RFC 7009

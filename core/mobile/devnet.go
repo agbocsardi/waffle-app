@@ -6,8 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/identity"
-	"github.com/agbocsardi/waffle-app/core/atproto/transport"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 )
 
 // devNetwork is a development-only network override: a local AT Protocol test

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/agbocsardi/waffle-app/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 )
 
 // platformSigner stands in for a Secure Enclave or Keystore key: the oauth
