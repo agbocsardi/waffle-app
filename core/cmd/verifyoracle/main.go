@@ -22,7 +22,7 @@ const (
 	baseUnix      = int64(1766000000)
 	keyPoolSize   = 64
 	fullCryptoMax = 20 // run full real ML-KEM-768 + X25519 wrap/unwrap on seeds 0..20
-	spaceURI      = "at:space/did:plc:group0/app.waffle.temp.conversation/3k7x2ab3cd4ef"
+	spaceURI      = "at:space/did:plc:group0/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 )
 
 var userDIDs = [numUsers]string{
@@ -165,7 +165,7 @@ func (s *simState) apply(pool []*groupkeys.KeyPair, op, u, a1, a2, t int) {
 				// Unsupported future algorithm: still valid in the list, ignored by SelectActiveKey.
 				entry = waffle.PublicKeyEntry{
 					KeyID:     fmt.Sprintf("unsupported-key-%016d", kidNum),
-					Algorithm: "app.waffle.temp.defs#futureAlgV99",
+					Algorithm: "app.sippy.temp.defs#futureAlgV99",
 					PublicKey: bytes.Repeat([]byte{0x99}, 64),
 					CreatedAt: ts(t).Format(time.RFC3339),
 				}

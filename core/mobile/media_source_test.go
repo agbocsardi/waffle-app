@@ -271,7 +271,7 @@ func TestOpenEncryptedMediaRejectsUnplayable(t *testing.T) {
 		mutate func(*waffle.VideoRecord)
 	}{
 		{"unknown scheme", func(r *waffle.VideoRecord) {
-			r.Media.Scheme = "app.waffle.temp.defs#schemeNotThisBuild"
+			r.Media.Scheme = "app.sippy.temp.defs#schemeNotThisBuild"
 		}},
 		{"plain media", func(r *waffle.VideoRecord) {
 			r.Media = waffle.Media{Kind: waffle.MediaKindPlain}

@@ -48,11 +48,11 @@ recording is possible later.
 
 ## The record is the playlist
 
-`app.waffle.temp.video` with `media` = `app.waffle.temp.defs#encryptedMedia`:
+`app.sippy.temp.video` with `media` = `app.sippy.temp.defs#encryptedMedia`:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `scheme` | yes | `app.waffle.temp.defs#schemeSegmentedAesGcmV1` |
+| `scheme` | yes | `app.sippy.temp.defs#schemeSegmentedAesGcmV1` |
 | `init` | yes | encrypted init blob |
 | `segments` | yes | ordered list of `{ blob, durationMs }`, 1 to 1000 entries |
 | `poster` | no | encrypted still frame (JPEG) |

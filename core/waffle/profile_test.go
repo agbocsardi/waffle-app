@@ -57,7 +57,7 @@ func TestProfileRecordRoundTripAndValidation(t *testing.T) {
 	}
 	cases := map[string]ProfileRecord{
 		"wrong type": {
-			Type: "app.waffle.temp.declaration", UpdatedAt: "2026-12-21T10:00:00Z",
+			Type: "app.sippy.temp.declaration", UpdatedAt: "2026-12-21T10:00:00Z",
 		},
 		"missing updatedAt": {
 			Type: ProfileCollection,

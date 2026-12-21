@@ -344,7 +344,7 @@ func (c *Client) PutRecord(ctx context.Context, author Account, space, collectio
 }
 
 // PutPublicRecord creates or replaces a record in author's public repository
-// (com.atproto.repo.putRecord), e.g. app.waffle.temp.declaration.
+// (com.atproto.repo.putRecord), e.g. app.sippy.temp.declaration.
 func (c *Client) PutPublicRecord(ctx context.Context, author Account, collection, rkey string, record any) (RecordRef, error) {
 	if collection == "" || rkey == "" {
 		return RecordRef{}, errors.New("spaces: collection and record key are required")

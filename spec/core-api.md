@@ -183,13 +183,13 @@ Calling `Close` is safe on clients opened either way and may be repeated.
 ### Personal-space-backed sync
 
 Remote state lives in the viewer's personal space
-`at:space/<viewerDID>/app.waffle.temp.personal/self`:
+`at:space/<viewerDID>/app.sippy.temp.personal/self`:
 
-- `app.waffle.temp.bookmark` (`rkey: tid`): listed under the viewer's repo;
+- `app.sippy.temp.bookmark` (`rkey: tid`): listed under the viewer's repo;
   archived bookmarks are skipped. Each non-archived bookmark names a
-  conversation space `at:space/<ownerDID>/app.waffle.temp.conversation/<tid>`.
+  conversation space `at:space/<ownerDID>/app.sippy.temp.conversation/<tid>`.
   Invalid bookmark records are dropped.
-- `app.waffle.temp.readState` (`rkey` matching a bookmark): orphaned cursors
+- `app.sippy.temp.readState` (`rkey` matching a bookmark): orphaned cursors
   are ignored. A valid `lastSeenAt` marks every video of that conversation
   created at or before that instant as locally seen during sync.
 
@@ -210,7 +210,7 @@ The resulting snapshot replaces the local cache snapshot after merging the
 remotely seen video IDs (existing seen state is retained), and
 `Listener.DataChanged("all")` fires. Conversation IDs are their space URIs;
 video IDs are stable per space/author/record key. Every person in the snapshot
-is hydrated best-effort from their public `app.waffle.temp.profile` record
+is hydrated best-effort from their public `app.sippy.temp.profile` record
 (`displayName`, `timeZone`, avatar CID); only when that record is missing does
 sync fall back to the public Bluesky profile (`handle`, sanitized display name,
 avatar URL). A profile fetch or validation failure leaves that person's
@@ -220,7 +220,7 @@ by the remote snapshot on sync.
 ### Conversation management
 
 `CreateGroup(title, daysMask)` creates a conversation space
-(`app.waffle.temp.conversation`), writes the initial shared `settings` record
+(`app.sippy.temp.conversation`), writes the initial shared `settings` record
 (`title` via `waffle.CreateTitle`, `days` from the weekday mask, bit 0 Sunday),
 ensures the viewer's personal space exists, and writes its `bookmark` under the
 space key. `Rename` validates through `waffle.RenameTitle` and preserves the
@@ -243,7 +243,7 @@ per-video CEK with `waffle.NewSealer`, wraps the CEK for active `memberKey`
 recipients of the conversation plus the attached viewer keyring (active key),
 and attaches the recipient envelope to the record. It uploads the init, every
 segment, metadata and envelope with receipts verified byte-for-byte against
-the record's blob refs, then creates the `app.waffle.temp.video` record under a
+the record's blob refs, then creates the `app.sippy.temp.video` record under a
 fresh TID. The local cache gains the video (`MediaKind` `encrypted`, stable
 video ID, duration/aspect from the record) and `Listener.DataChanged` fires
 with the conversation URI. Publishing fails if no recipient key is available
@@ -302,7 +302,7 @@ DST transitions use the location's own midnight.
 
 `OpenRemoteMedia(waffleID)` requires a signed-in client with an attached
 `Keyring`. It parses the stable video ID into space/author/rkey, fetches and
-validates the `app.waffle.temp.video` record, requires playable encrypted media
+validates the `app.sippy.temp.video` record, requires playable encrypted media
 with a recipient key envelope, fetches and verifies the envelope blob (using
 the local blob cache first), unwraps the per-video CEK, and returns the same
 `MediaSource` player view. Missing init/segment/metadata blobs are fetched on
@@ -315,7 +315,7 @@ no extra blob requests.
 
 `PushReadState(conversationID)` computes the latest `CreatedAt` among locally
 seen videos of that conversation (if any) and writes the viewer's
-`app.waffle.temp.readState` sidecar in their personal space. `MarkSeenAndSync`
+`app.sippy.temp.readState` sidecar in their personal space. `MarkSeenAndSync`
 marks the given IDs seen locally first, then best-effort pushes readState for
 each affected conversation when signed in: local state always succeeds
 offline, a local write error is returned directly, and a remote push failure is
@@ -387,7 +387,7 @@ public test material for the simulator and emulator, never used for real media.
 
 ## Build order
 
-1. Day rules (pure, `core/waffle`) and the `app.waffle.temp.video` record port.
+1. Day rules (pure, `core/waffle`) and the `app.sippy.temp.video` record port.
 2. Read path on plain media: `Sync`, `Conversations`, `Today`, media reads.
 3. Send. 4. Profile. 5. Conversation management. 6. Encryption behind
    the media reads / `PrepareSend`.

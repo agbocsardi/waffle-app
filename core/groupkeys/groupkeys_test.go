@@ -55,7 +55,7 @@ func TestWrapUnwrapCEKRoundTripAndRotation(t *testing.T) {
 	}
 
 	ctx := WrapContext{
-		SpaceURI:  "at:space/did:plc:group1/app.waffle.temp.conversation/3k7x2ab3cd4ef",
+		SpaceURI:  "at:space/did:plc:group1/app.sippy.temp.conversation/3k7x2ab3cd4ef",
 		AuthorDID: "did:plc:alice",
 		RKey:      "3k7x2ab3cd4ff",
 	}
@@ -124,7 +124,7 @@ func TestUnwrapRejectsContextSwapAndTampering(t *testing.T) {
 		t.Fatalf("bob key: %v", err)
 	}
 	ctx := WrapContext{
-		SpaceURI:  "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef",
+		SpaceURI:  "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef",
 		AuthorDID: "did:plc:alice",
 		RKey:      "3k7x2ab3cd4ff",
 	}
@@ -138,7 +138,7 @@ func TestUnwrapRejectsContextSwapAndTampering(t *testing.T) {
 
 	// Transplanting to another space, author, or rkey must fail authentication.
 	for name, badCtx := range map[string]WrapContext{
-		"wrong space":  {SpaceURI: "at:space/did:plc:evil/app.waffle.temp.conversation/3k7x2ab3cd4ef", AuthorDID: ctx.AuthorDID, RKey: ctx.RKey},
+		"wrong space":  {SpaceURI: "at:space/did:plc:evil/app.sippy.temp.conversation/3k7x2ab3cd4ef", AuthorDID: ctx.AuthorDID, RKey: ctx.RKey},
 		"wrong author": {SpaceURI: ctx.SpaceURI, AuthorDID: "did:plc:evil", RKey: ctx.RKey},
 		"wrong rkey":   {SpaceURI: ctx.SpaceURI, AuthorDID: ctx.AuthorDID, RKey: "3k7x2ab3cd400"},
 	} {
@@ -210,7 +210,7 @@ func TestKeyBackupRecoveryAndPassphraseRoundTrip(t *testing.T) {
 	}
 
 	// Prove the restored keypair actually unwraps a CEK wrapped to k1!
-	ctx := WrapContext{SpaceURI: "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef", AuthorDID: userDID, RKey: "3k7x2ab3cd4ff"}
+	ctx := WrapContext{SpaceURI: "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef", AuthorDID: userDID, RKey: "3k7x2ab3cd4ff"}
 	cek := bytes.Repeat([]byte{0x77}, 32)
 	env, err := WrapCEK(ctx, cek, []Recipient{{DID: userDID, KeyID: k1.KeyID, Algorithm: k1.Algorithm, PublicKey: k1.PublicKey()}})
 	if err != nil {

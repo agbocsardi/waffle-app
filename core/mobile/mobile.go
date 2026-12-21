@@ -46,7 +46,7 @@ func CIDForRaw(data []byte) (string, error) {
 	return blob.CIDForRaw(bytes.NewReader(data))
 }
 
-// ParseVideoRecord decodes an app.waffle.temp.video record from untrusted
+// ParseVideoRecord decodes an app.sippy.temp.video record from untrusted
 // repository data and flattens it for the apps. Media the core cannot play is
 // returned with MediaKind set and Playable false, not as an error.
 func ParseVideoRecord(raw []byte) (*VideoInfo, error) {

@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.video",
+  "id": "app.sippy.temp.video",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {
@@ -15,8 +15,8 @@
             "type": "union",
             "description": "The video media. Open so new encrypted formats can be added without breaking the record. plainMedia is for development/tests only and will be dropped before stable.",
             "refs": [
-              "app.waffle.temp.defs#encryptedMedia",
-              "app.waffle.temp.defs#plainMedia"
+              "app.sippy.temp.defs#encryptedMedia",
+              "app.sippy.temp.defs#plainMedia"
             ]
           },
           "durationMs": {
@@ -27,7 +27,7 @@
           },
           "aspectRatio": {
             "type": "ref",
-            "ref": "app.waffle.temp.defs#aspectRatio"
+            "ref": "app.sippy.temp.defs#aspectRatio"
           },
           "createdAt": {
             "type": "string",

@@ -15,23 +15,23 @@ import (
 
 const (
 	// SpaceTypePersonal is the owner-only personal sync space type.
-	SpaceTypePersonal = "app.waffle.temp.personal"
+	SpaceTypePersonal = "app.sippy.temp.personal"
 
 	// CollectionSettings holds shared conversation settings inside a conversation space.
-	CollectionSettings = "app.waffle.temp.settings"
+	CollectionSettings = "app.sippy.temp.settings"
 	// CollectionMemberKey holds per-space public PQ keys inside a conversation space.
-	CollectionMemberKey = "app.waffle.temp.memberKey"
+	CollectionMemberKey = "app.sippy.temp.memberKey"
 	// CollectionBookmark holds cold per-conversation membership entries in a personal space.
-	CollectionBookmark = "app.waffle.temp.bookmark"
+	CollectionBookmark = "app.sippy.temp.bookmark"
 	// CollectionReadState holds hot per-conversation lastSeenAt sidecar cursors in a personal space.
-	CollectionReadState = "app.waffle.temp.readState"
+	CollectionReadState = "app.sippy.temp.readState"
 	// CollectionKeyBackup holds the encrypted PQ keyring in a personal space.
-	CollectionKeyBackup = "app.waffle.temp.keyBackup"
+	CollectionKeyBackup = "app.sippy.temp.keyBackup"
 	// CollectionDeclaration holds optional public-repo Sippy membership & PQ keys.
-	CollectionDeclaration = "app.waffle.temp.declaration"
+	CollectionDeclaration = "app.sippy.temp.declaration"
 
 	// TypeRecipientEnvelopeKey is the $type of per-video PQ key envelopes in encryptedMedia.key.
-	TypeRecipientEnvelopeKey = "app.waffle.temp.defs#recipientEnvelopeKey"
+	TypeRecipientEnvelopeKey = "app.sippy.temp.defs#recipientEnvelopeKey"
 
 	// MediaKeyKindRecipientEnvelope identifies a #recipientEnvelopeKey union member.
 	MediaKeyKindRecipientEnvelope = "recipientEnvelope"
@@ -124,7 +124,7 @@ func (k MediaKey) validate() error {
 	return nil
 }
 
-// SettingsRecord is app.waffle.temp.settings (rkey: "self") inside a
+// SettingsRecord is app.sippy.temp.settings (rkey: "self") inside a
 // conversation space. Any member may write their own record; newest updatedAt
 // wins (see ResolveSettings).
 type SettingsRecord struct {
@@ -187,7 +187,7 @@ func ResolveSettings(entries []MemberSettings) (SettingsRecord, bool) {
 	return best.Record, found
 }
 
-// BookmarkRecord is app.waffle.temp.bookmark (rkey: tid) inside the user's
+// BookmarkRecord is app.sippy.temp.bookmark (rkey: tid) inside the user's
 // personal space.
 type BookmarkRecord struct {
 	Type     string `json:"$type"`
@@ -211,7 +211,7 @@ func (b BookmarkRecord) Validate() error {
 	return nil
 }
 
-// ReadStateRecord is app.waffle.temp.readState (rkey: matching bookmark tid)
+// ReadStateRecord is app.sippy.temp.readState (rkey: matching bookmark tid)
 // inside the user's personal space.
 type ReadStateRecord struct {
 	Type       string `json:"$type"`
@@ -296,7 +296,7 @@ func (p BackupProtection) MarshalJSON() ([]byte, error) {
 	}
 }
 
-// KeyBackupRecord is app.waffle.temp.keyBackup (rkey: "self") inside the user's
+// KeyBackupRecord is app.sippy.temp.keyBackup (rkey: "self") inside the user's
 // personal space.
 type KeyBackupRecord struct {
 	Type       string           `json:"$type"`
@@ -433,7 +433,7 @@ func (k KeyBackupRecord) ToSealed() groupkeys.SealedBackup {
 	}
 }
 
-// PublicKeyEntry is app.waffle.temp.defs#publicKey.
+// PublicKeyEntry is app.sippy.temp.defs#publicKey.
 type PublicKeyEntry struct {
 	KeyID     string
 	Algorithm string
@@ -505,7 +505,7 @@ func (p PublicKeyEntry) validate() error {
 	return nil
 }
 
-// DeclarationRecord is app.waffle.temp.declaration (rkey: "self") in the user's
+// DeclarationRecord is app.sippy.temp.declaration (rkey: "self") in the user's
 // public repository.
 type DeclarationRecord struct {
 	Type string           `json:"$type"`
@@ -520,7 +520,7 @@ func (d DeclarationRecord) Validate() error {
 	return validatePublicKeyList("declaration", d.Keys)
 }
 
-// MemberKeyRecord is app.waffle.temp.memberKey (rkey: "self") inside a private
+// MemberKeyRecord is app.sippy.temp.memberKey (rkey: "self") inside a private
 // conversation space.
 type MemberKeyRecord struct {
 	Type string           `json:"$type"`

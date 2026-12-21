@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.defs",
+  "id": "app.sippy.temp.defs",
   "description": "Shared definitions for Sippy (Waffle). Development namespace: not stable, may change or be deleted without migration.",
   "defs": {
     "plainMedia": {
@@ -42,7 +42,7 @@
           "type": "string",
           "description": "Media encryption scheme and version, which decides how the blobs are sealed.",
           "knownValues": [
-            "app.waffle.temp.defs#schemeSegmentedAesGcmV1"
+            "app.sippy.temp.defs#schemeSegmentedAesGcmV1"
           ],
           "maxLength": 256
         },
@@ -125,7 +125,7 @@
           "type": "string",
           "description": "Key-wrapping algorithm and version used inside the envelope.",
           "knownValues": [
-            "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1"
+            "app.sippy.temp.defs#keySchemeHybridMlKem768X25519V1"
           ],
           "maxLength": 256
         },
@@ -159,7 +159,7 @@
           "type": "string",
           "description": "Key algorithm token identifying the wire encoding of publicKey.",
           "knownValues": [
-            "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1"
+            "app.sippy.temp.defs#keySchemeHybridMlKem768X25519V1"
           ],
           "maxLength": 256
         },

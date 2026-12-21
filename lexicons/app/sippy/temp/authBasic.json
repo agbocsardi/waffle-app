@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.authBasic",
+  "id": "app.sippy.temp.authBasic",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {
@@ -11,12 +11,12 @@
         {
           "type": "permission",
           "resource": "space",
-          "spaceType": "app.waffle.temp.conversation",
+          "spaceType": "app.sippy.temp.conversation",
           "authority": "*",
           "collection": [
-            "app.waffle.temp.video",
-            "app.waffle.temp.settings",
-            "app.waffle.temp.memberKey"
+            "app.sippy.temp.video",
+            "app.sippy.temp.settings",
+            "app.sippy.temp.memberKey"
           ],
           "action": [
             "read",
@@ -33,12 +33,12 @@
         {
           "type": "permission",
           "resource": "space",
-          "spaceType": "app.waffle.temp.personal",
+          "spaceType": "app.sippy.temp.personal",
           "authority": "self",
           "collection": [
-            "app.waffle.temp.bookmark",
-            "app.waffle.temp.readState",
-            "app.waffle.temp.keyBackup"
+            "app.sippy.temp.bookmark",
+            "app.sippy.temp.readState",
+            "app.sippy.temp.keyBackup"
           ],
           "action": [
             "read",
@@ -56,8 +56,8 @@
           "type": "permission",
           "resource": "repo",
           "collection": [
-            "app.waffle.temp.declaration",
-            "app.waffle.temp.profile"
+            "app.sippy.temp.declaration",
+            "app.sippy.temp.profile"
           ],
           "action": [
             "create",

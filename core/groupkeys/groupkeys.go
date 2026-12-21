@@ -25,11 +25,11 @@ import (
 
 const (
 	// SchemeHybridMlKem768X25519V1 is the lexicon token for hybrid ML-KEM-768 + X25519 wrapping.
-	SchemeHybridMlKem768X25519V1 = "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1"
+	SchemeHybridMlKem768X25519V1 = "app.sippy.temp.defs#keySchemeHybridMlKem768X25519V1"
 	// ProtectionRecoveryKeyV1 is the lexicon $type for recovery-key backup protection.
-	ProtectionRecoveryKeyV1 = "app.waffle.temp.defs#recoveryKeyV1"
+	ProtectionRecoveryKeyV1 = "app.sippy.temp.defs#recoveryKeyV1"
 	// ProtectionPassphraseArgon2idV1 is the lexicon $type for Argon2id passphrase backup protection.
-	ProtectionPassphraseArgon2idV1 = "app.waffle.temp.defs#passphraseArgon2idV1"
+	ProtectionPassphraseArgon2idV1 = "app.sippy.temp.defs#passphraseArgon2idV1"
 
 	// Key and wire sizes.
 	X25519PubSize          = 32
@@ -431,7 +431,7 @@ type BackupProtection struct {
 	Threads   uint8
 }
 
-// SealedBackup is the encrypted payload stored in app.waffle.temp.keyBackup.
+// SealedBackup is the encrypted payload stored in app.sippy.temp.keyBackup.
 type SealedBackup struct {
 	Protection BackupProtection
 	Nonce      []byte

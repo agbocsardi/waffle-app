@@ -172,7 +172,7 @@ func TestNewWithScopeMetadata(t *testing.T) {
 	if parsed.Scope != oauth.ScopePermissionSetTemp {
 		t.Fatalf("metadata scope = %q, want %q", parsed.Scope, oauth.ScopePermissionSetTemp)
 	}
-	if _, err := NewWithScope("https://free.example", "include:app.waffle.temp.authBasic"); !errors.Is(err, oauth.ErrInvalidInput) {
+	if _, err := NewWithScope("https://free.example", "include:app.sippy.temp.authBasic"); !errors.Is(err, oauth.ErrInvalidInput) {
 		t.Fatalf("NewWithScope without atproto = %v, want ErrInvalidInput", err)
 	}
 }

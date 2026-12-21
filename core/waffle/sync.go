@@ -573,7 +573,7 @@ func (e *SyncEngine) hydrateProfiles(ctx context.Context, snap *snapshot.Snapsho
 	}
 }
 
-// FetchVideoRecord reads and validates one app.waffle.temp.video record from
+// FetchVideoRecord reads and validates one app.sippy.temp.video record from
 // an untrusted space repository.
 func (e *SyncEngine) FetchVideoRecord(ctx context.Context, viewer spaces.Account, space, authorDID, rkey string) (VideoRecord, error) {
 	if err := e.validate(); err != nil {
@@ -668,7 +668,7 @@ func cloneInts(in []int) []int {
 	return append([]int(nil), in...)
 }
 
-// CreateConversationSpace creates one app.waffle.temp.conversation space,
+// CreateConversationSpace creates one app.sippy.temp.conversation space,
 // writes its initial shared settings, and bookmarks it in the owner's personal
 // space (creating that personal space when it does not exist yet).
 func (e *SyncEngine) CreateConversationSpace(ctx context.Context, owner spaces.Account, title string, days []int) (string, error) {

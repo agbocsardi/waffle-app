@@ -6,7 +6,7 @@
 #   scripts/make-encrypted-demo
 #
 # The result is fixture material for the simulator and emulator: a
-# app.waffle.temp.video record with encryptedMedia, its blobs under
+# app.sippy.temp.video record with encryptedMedia, its blobs under
 # blobs/<cid>, and a poster. It is never real data and its key is committed.
 #
 # Needs ffmpeg with libx265 (FFMPEG, FFPROBE override the defaults). Re-running

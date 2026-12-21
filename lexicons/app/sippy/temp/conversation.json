@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.conversation",
+  "id": "app.sippy.temp.conversation",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {
@@ -9,9 +9,9 @@
       "title": "Sippy conversation",
       "description": "A group, 1:1, or solo space where members share encrypted video check-ins. The space authority is the owner's account (1:1/solo) or an atgrp group (group).",
       "collections": [
-        "app.waffle.temp.video",
-        "app.waffle.temp.settings",
-        "app.waffle.temp.memberKey"
+        "app.sippy.temp.video",
+        "app.sippy.temp.settings",
+        "app.sippy.temp.memberKey"
       ]
     }
   }

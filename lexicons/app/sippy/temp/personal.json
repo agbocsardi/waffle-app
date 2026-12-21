@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.personal",
+  "id": "app.sippy.temp.personal",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {
@@ -9,9 +9,9 @@
       "title": "Sippy personal state",
       "description": "Owner-only personal space (com.atproto.personalspace.policy) syncing conversation bookmarks, read cursors, and encrypted key backups across devices and alt clients.",
       "collections": [
-        "app.waffle.temp.bookmark",
-        "app.waffle.temp.readState",
-        "app.waffle.temp.keyBackup"
+        "app.sippy.temp.bookmark",
+        "app.sippy.temp.readState",
+        "app.sippy.temp.keyBackup"
       ]
     }
   }

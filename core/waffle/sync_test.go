@@ -483,7 +483,7 @@ func TestSyncPersonalSpaceConversationAndMalformedRecords(t *testing.T) {
 			KeyID: kp.KeyID, Algorithm: kp.Algorithm, PublicKey: kp.PublicKey(), CreatedAt: "2026-12-17T09:00:00Z",
 		}},
 	})
-	fake.addRecord(conv, carol, CollectionMemberKey, "self", json.RawMessage(`{"$type":"app.waffle.temp.memberKey","keys":[]}`))
+	fake.addRecord(conv, carol, CollectionMemberKey, "self", json.RawMessage(`{"$type":"app.sippy.temp.memberKey","keys":[]}`))
 
 	// Videos: two before lastSeen (bob + viewer), one after (bob encrypted), one carol plain, plus malformed.
 	before := testPlainVideo(t, "2026-12-17T11:00:00Z")
@@ -494,8 +494,8 @@ func TestSyncPersonalSpaceConversationAndMalformedRecords(t *testing.T) {
 	fake.addRecord(conv, bob, CollectionVideo, "vid-b-after", after)
 	carolVideo := testPlainVideo(t, "2026-12-17T14:00:00Z")
 	fake.addRecord(conv, carol, CollectionVideo, "vid-c-after", carolVideo)
-	fake.addRecord(conv, carol, CollectionVideo, "vid-c-bad", json.RawMessage(`{"$type":"app.waffle.temp.video","createdAt":"2026-12-17T14:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"not-a-cid"},"mimeType":"video/mp4","size":10}}}`))
-	fake.addRecord(conv, carol, CollectionVideo, "vid-c-bad-time", json.RawMessage(`{"$type":"app.waffle.temp.video","createdAt":"not-a-time","media":{"$type":"app.waffle.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"`+carolVideo.Media.Video.Ref.Link+`"},"mimeType":"video/mp4","size":1}}}`))
+	fake.addRecord(conv, carol, CollectionVideo, "vid-c-bad", json.RawMessage(`{"$type":"app.sippy.temp.video","createdAt":"2026-12-17T14:00:00Z","media":{"$type":"app.sippy.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"not-a-cid"},"mimeType":"video/mp4","size":10}}}`))
+	fake.addRecord(conv, carol, CollectionVideo, "vid-c-bad-time", json.RawMessage(`{"$type":"app.sippy.temp.video","createdAt":"not-a-time","media":{"$type":"app.sippy.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"`+carolVideo.Media.Video.Ref.Link+`"},"mimeType":"video/mp4","size":1}}}`))
 
 	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
 	engine.Now = func() time.Time { return time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC) }
@@ -1124,7 +1124,7 @@ func TestFetchVideoRecordAndDownloadVerifiedBlob(t *testing.T) {
 	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
 	rec := testPlainVideo(t, "2026-12-17T11:00:00Z")
 	fake.addRecord(conv, bob, CollectionVideo, "vid1", rec)
-	fake.addRecord(conv, bob, CollectionVideo, "bad", json.RawMessage(`{"$type":"app.waffle.temp.video","createdAt":"2026-12-17T11:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"bad-cid"},"mimeType":"video/mp4","size":10}}}`))
+	fake.addRecord(conv, bob, CollectionVideo, "bad", json.RawMessage(`{"$type":"app.sippy.temp.video","createdAt":"2026-12-17T11:00:00Z","media":{"$type":"app.sippy.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"bad-cid"},"mimeType":"video/mp4","size":10}}}`))
 
 	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
 	acct := testAccount(viewer, srv)

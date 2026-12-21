@@ -27,7 +27,7 @@ func blobJSON(cid, mime string, size int64) string {
 		`","size":` + strconv.FormatInt(size, 10) + `}`
 }
 
-// plainRecord builds a plausible app.waffle.temp.video record. extras are
+// plainRecord builds a plausible app.sippy.temp.video record. extras are
 // appended as further members of the record object.
 func plainRecord(t *testing.T, videoMIME string, poster *string, extras string) []byte {
 	t.Helper()
@@ -187,7 +187,7 @@ func encryptedSegmentsJSON(t *testing.T, count int) string {
 	return "[" + strings.Join(items, ",") + "]"
 }
 
-// encryptedMediaJSON builds an app.waffle.temp.defs#encryptedMedia value.
+// encryptedMediaJSON builds an app.sippy.temp.defs#encryptedMedia value.
 func encryptedMediaJSON(t *testing.T, scheme, initJSON, segmentsJSON, extras string) string {
 	t.Helper()
 	mediaJSON := `{"$type":"` + TypeEncryptedMedia + `","scheme":"` + scheme + `",` +
@@ -415,7 +415,7 @@ func TestVideoRecordDropsInvalidMetadataAndAcceptsUnknownKey(t *testing.T) {
 
 	// Open key union: unrecognized future key type decodes cleanly.
 	unkKey := decodeRecord(t, encryptedRecord(t, encryptedMediaJSON(t, media.Scheme, encryptedInit(t),
-		encryptedSegmentsJSON(t, 1), `,"key":{"$type":"app.waffle.temp.defs#futureMlsKey"}`)))
+		encryptedSegmentsJSON(t, 1), `,"key":{"$type":"app.sippy.temp.defs#futureMlsKey"}`)))
 	if unkKey.Media.Key == nil || unkKey.Media.Key.Kind != MediaKeyKindUnknown {
 		t.Fatalf("Key = %+v, want unknown", unkKey.Media.Key)
 	}
@@ -537,9 +537,9 @@ func TestVideoRecordRejectsMissingMedia(t *testing.T) {
 
 func TestVideoRecordRejectsOtherTypes(t *testing.T) {
 	for name, raw := range map[string]string{
-		"other collection": `{"$type":"app.bsky.feed.post","createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia"}}`,
-		"missing type":     `{"createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia"}}`,
-		"old type":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.waffle.temp.defs#plainMedia"}}`,
+		"other collection": `{"$type":"app.bsky.feed.post","createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.sippy.temp.defs#plainMedia"}}`,
+		"missing type":     `{"createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.sippy.temp.defs#plainMedia"}}`,
+		"old type":         `{"$type":"app.waffle.video","createdAt":"2026-01-01T00:00:00Z","media":{"$type":"app.sippy.temp.defs#plainMedia"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := decodeRecord(t, []byte(raw)).Validate(); err == nil {

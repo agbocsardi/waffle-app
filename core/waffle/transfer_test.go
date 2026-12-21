@@ -124,7 +124,7 @@ func TestSealerMetadataAndPQKeyEnvelope(t *testing.T) {
 	}
 	envBytes, err := groupkeys.WrapCEK(
 		groupkeys.WrapContext{
-			SpaceURI:  "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef",
+			SpaceURI:  "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef",
 			AuthorDID: "did:plc:alice",
 			RKey:      "3k7x2ab3cd4ff",
 		},

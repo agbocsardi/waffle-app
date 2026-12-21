@@ -14,7 +14,7 @@ import (
 
 const (
 	// ProfileCollection holds the optional public Sippy profile record.
-	ProfileCollection = "app.waffle.temp.profile"
+	ProfileCollection = "app.sippy.temp.profile"
 	// ProfileRKey is the literal record key of the profile record in the user's public repo.
 	ProfileRKey = "self"
 
@@ -25,7 +25,7 @@ const (
 	MaxProfileAvatarBytes = 1000000
 )
 
-// ProfileRecord is app.waffle.temp.profile (rkey: "self") in the user's public
+// ProfileRecord is app.sippy.temp.profile (rkey: "self") in the user's public
 // repository.
 type ProfileRecord struct {
 	Type        string          `json:"$type"`

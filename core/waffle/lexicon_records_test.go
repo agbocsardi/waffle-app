@@ -64,7 +64,7 @@ func TestSettingsRecordAndResolveLatestWins(t *testing.T) {
 func TestBookmarkAndReadStateRecords(t *testing.T) {
 	bm := BookmarkRecord{
 		Type:     CollectionBookmark,
-		Space:    "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef",
+		Space:    "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef",
 		JoinedAt: "2026-12-17T18:00:00Z",
 		Muted:    true,
 	}
@@ -142,7 +142,7 @@ func TestKeyBackupRecordRoundTripWithGroupKeys(t *testing.T) {
 	}
 
 	// Open union: unknown protection type decodes cleanly without failing Unmarshal.
-	unknownJSON := `{"$type":"app.waffle.temp.keyBackup","protection":{"$type":"app.waffle.temp.defs#futureHsmV2"},"nonce":{"$bytes":"AAAAAAAAAAAAAAAA"},"ciphertext":{"$bytes":"BBBBBBBBBBBBBBBBBBBBBB"},"updatedAt":"2026-12-17T18:00:00Z"}`
+	unknownJSON := `{"$type":"app.sippy.temp.keyBackup","protection":{"$type":"app.sippy.temp.defs#futureHsmV2"},"nonce":{"$bytes":"AAAAAAAAAAAAAAAA"},"ciphertext":{"$bytes":"BBBBBBBBBBBBBBBBBBBBBB"},"updatedAt":"2026-12-17T18:00:00Z"}`
 	var unk KeyBackupRecord
 	if err := json.Unmarshal([]byte(unknownJSON), &unk); err != nil {
 		t.Fatalf("unmarshal unknown protection: %v", err)
@@ -241,7 +241,7 @@ func TestVideoRecordEncryptedMetadataAndRecipientEnvelopeKey(t *testing.T) {
 		CreatedAt: "2026-12-17T18:00:00Z",
 		Media: Media{
 			Kind:     MediaKindEncrypted,
-			Scheme:   "app.waffle.temp.defs#schemeSegmentedAesGcmV1",
+			Scheme:   "app.sippy.temp.defs#schemeSegmentedAesGcmV1",
 			Init:     initBlob,
 			Segments: []Segment{{Blob: segBlob, DurationMs: 6000}},
 			Metadata: &metaBlob,
@@ -311,7 +311,7 @@ func TestEmittedRecordsPassGoatLexValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spaceURI := "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.waffle.temp.conversation/3k7x2ab3cd4ef"
+	spaceURI := "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 	envBytes, err := groupkeys.WrapCEK(
 		groupkeys.WrapContext{SpaceURI: spaceURI, AuthorDID: "did:plc:alice", RKey: "3k7x2ab3cd4ff"},
 		cek,

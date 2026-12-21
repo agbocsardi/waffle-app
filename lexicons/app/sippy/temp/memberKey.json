@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.memberKey",
+  "id": "app.sippy.temp.memberKey",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {
@@ -16,7 +16,7 @@
             "description": "Active and historical public encryption keys for this member.",
             "items": {
               "type": "ref",
-              "ref": "app.waffle.temp.defs#publicKey"
+              "ref": "app.sippy.temp.defs#publicKey"
             },
             "minLength": 1,
             "maxLength": 16

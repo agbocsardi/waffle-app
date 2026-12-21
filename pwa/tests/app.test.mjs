@@ -165,7 +165,7 @@ function mockPDS(page, origin) {
     else assert.ok(req.headers().dpop)
     switch (ns) {
       case 'createSpace':
-        return json({ uri: 'at:space/' + did + '/app.waffle.temp.conversation/one' })
+        return json({ uri: 'at:space/' + did + '/app.sippy.temp.conversation/one' })
       case 'uploadBlob': {
         const body = req.postDataBuffer()
         if (!tries++) return json({ error: 'Unavailable' }, 503)
@@ -197,7 +197,7 @@ function mockPDS(page, origin) {
         assert.equal(blobs.size, record.media.segments.length + 1)
         assert.equal(record.media.wrappedKey, undefined)
         return json({
-          uri: 'at://' + did + '/app.waffle.temp.video/' + body.rkey,
+          uri: 'at://' + did + '/app.sippy.temp.video/' + body.rkey,
           cid: 'recordcid',
         })
       }

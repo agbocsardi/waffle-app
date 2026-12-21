@@ -5,7 +5,7 @@
 // HLS (init.mp4, seg<N>.m4s, index.m3u8) plus a poster.jpg. This command reads
 // that playlist, seals the init, every segment and the poster with core/media
 // under the public demo key, writes each sealed blob to <out>/blobs/<cid> under
-// its raw CID, and writes <out>/record.json: an app.waffle.temp.video record
+// its raw CID, and writes <out>/record.json: an app.sippy.temp.video record
 // with encryptedMedia, validated before it is written.
 //
 // Usage: encdemo -in <hls dir> -out <fixture dir> -width <w> -height <h>

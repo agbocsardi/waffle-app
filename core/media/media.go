@@ -37,7 +37,7 @@ import (
 )
 
 // Scheme is the record's media scheme these blobs belong to.
-const Scheme = "app.waffle.temp.defs#schemeSegmentedAesGcmV1"
+const Scheme = "app.sippy.temp.defs#schemeSegmentedAesGcmV1"
 
 // Kind names the blob a sealed value holds.
 type Kind byte

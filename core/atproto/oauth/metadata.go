@@ -28,9 +28,9 @@ const (
 	ScopeDefault = "atproto transition:generic"
 
 	// ScopePermissionSetTemp is the scoped OAuth permission string targeting
-	// Sippy's draft permission-set lexicon (app.waffle.temp.authBasic) plus
+	// Sippy's draft permission-set lexicon (app.sippy.temp.authBasic) plus
 	// opaque encrypted blob uploads.
-	ScopePermissionSetTemp = "atproto include:app.waffle.temp.authBasic blob:application/octet-stream"
+	ScopePermissionSetTemp = "atproto include:app.sippy.temp.authBasic blob:application/octet-stream"
 
 	// clientMetadataPath is where the client metadata document is served.
 	clientMetadataPath = "/oauth/client-metadata.json"

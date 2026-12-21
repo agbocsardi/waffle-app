@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.keyBackup",
+  "id": "app.sippy.temp.keyBackup",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {
@@ -15,8 +15,8 @@
             "type": "union",
             "description": "How the backup key is derived (auto-generated recovery key or user passphrase). Open so future protection modes can be added.",
             "refs": [
-              "app.waffle.temp.defs#recoveryKeyV1",
-              "app.waffle.temp.defs#passphraseArgon2idV1"
+              "app.sippy.temp.defs#recoveryKeyV1",
+              "app.sippy.temp.defs#passphraseArgon2idV1"
             ]
           },
           "nonce": {

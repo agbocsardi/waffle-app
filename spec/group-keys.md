@@ -54,10 +54,10 @@ mismatches.
 Two locations are supported; both carry the same `#publicKey` structure
 (`keyId`, `algorithm`, `publicKey`, `createdAt`, optional `revokedAt`):
 
-1. **Public repo (default, Germ style):** `app.waffle.temp.declaration`
+1. **Public repo (default, Germ style):** `app.sippy.temp.declaration`
    (`rkey: "literal:self"`), holding `keys: [#publicKey]` (1–16 entries).
    Lets friends invite a user by handle before sharing a space.
-2. **In-space override / tinfoil-hat mode:** `app.waffle.temp.memberKey`
+2. **In-space override / tinfoil-hat mode:** `app.sippy.temp.memberKey`
    (`rkey: "literal:self"`) inside a `conversation` space, holding
    `keys: [#publicKey]` (1–16 entries). Lets users who omit `declaration`
    participate via out-of-band invite links without revealing Sippy usage in
@@ -130,9 +130,9 @@ info = "sippy-wrap-v1\x00"
 ## 4. Envelope blob in `encryptedMedia.key`
 
 `encryptedMedia.key` is an **open union**. For this scheme, the member is
-`app.waffle.temp.defs#recipientEnvelopeKey`:
+`app.sippy.temp.defs#recipientEnvelopeKey`:
 
-- `scheme`: `app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1`
+- `scheme`: `app.sippy.temp.defs#keySchemeHybridMlKem768X25519V1`
 - `envelope`: `blob` (`application/octet-stream`, `maxSize: 512000` — ~512 KB,
   supporting ~300 recipients while keeping the `video` record JSON tiny)
 
@@ -142,7 +142,7 @@ matching Go atproto tooling):
 ```json
 {
   "v": 1,
-  "scheme": "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1",
+  "scheme": "app.sippy.temp.defs#keySchemeHybridMlKem768X25519V1",
   "recipients": [
     {
       "did": "did:plc:...",
@@ -163,7 +163,7 @@ changing `video` or `encryptedMedia`.
 ## 5. Encrypted key backup in Personal Space (`keyBackup`)
 
 To keep iOS, Android, web and alt clients seamlessly synced without exposing
-private keys to the user's PDS, the user stores `app.waffle.temp.keyBackup`
+private keys to the user's PDS, the user stores `app.sippy.temp.keyBackup`
 (`rkey: "literal:self"`) inside their `personal` space
 (`com.atproto.personalspace.policy`).
 
@@ -177,7 +177,7 @@ UTF-8 JSON containing every active and rotated private key for this DID:
   "keys": [
     {
       "keyId": "0123456789abcdef0123456789abcdef",
-      "algorithm": "app.waffle.temp.defs#keySchemeHybridMlKem768X25519V1",
+      "algorithm": "app.sippy.temp.defs#keySchemeHybridMlKem768X25519V1",
       "x25519Priv": "<unpadded base64, 32 B>",
       "mlkem768Seed": "<unpadded base64, 64 B>",
       "createdAt": "2026-12-17T18:00:00Z"

@@ -63,7 +63,7 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 	charlie := SnowglobeSession(t, ctx, httpClient, SnowglobePDS_B, charlieID, charliePW)
 
 	// 1. Alice creates a private Space and adds Bob.
-	spaceURI, err := client.CreateSpace(ctx, alice, "app.waffle.temp.conversation")
+	spaceURI, err := client.CreateSpace(ctx, alice, "app.sippy.temp.conversation")
 	if err != nil {
 		t.Fatalf("CreateSpace: %v", err)
 	}
@@ -106,10 +106,10 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 		CreatedAt string     `json:"createdAt"`
 		Media     plainMedia `json:"media"`
 	}
-	recRef, err := client.CreateRecord(ctx, alice, spaceURI, "app.waffle.temp.video", "", videoRecord{
-		Type:      "app.waffle.temp.video",
+	recRef, err := client.CreateRecord(ctx, alice, spaceURI, "app.sippy.temp.video", "", videoRecord{
+		Type:      "app.sippy.temp.video",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		Media:     plainMedia{Type: "app.waffle.temp.defs#plainMedia", Video: blobRef},
+		Media:     plainMedia{Type: "app.sippy.temp.defs#plainMedia", Video: blobRef},
 	})
 	if err != nil {
 		t.Fatalf("CreateRecord: %v", err)
@@ -125,7 +125,7 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 	}
 
 	var gotRec videoRecord
-	if _, err := client.GetRecord(ctx, bobCred, alice.DID, "app.waffle.temp.video", rkey, &gotRec); err != nil {
+	if _, err := client.GetRecord(ctx, bobCred, alice.DID, "app.sippy.temp.video", rkey, &gotRec); err != nil {
 		t.Fatalf("Bob GetRecord: %v", err)
 	}
 	if gotRec.Media.Video.Ref.Link != expectedCID {

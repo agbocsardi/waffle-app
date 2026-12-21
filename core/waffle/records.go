@@ -16,18 +16,18 @@ import (
 
 const (
 	// CollectionVideo is the space record collection holding video posts.
-	CollectionVideo = "app.waffle.temp.video"
+	CollectionVideo = "app.sippy.temp.video"
 	// SpaceType is the space type used for one Waffle conversation.
-	SpaceType = "app.waffle.temp.conversation"
+	SpaceType = "app.sippy.temp.conversation"
 	// VideoMimeType is the only streamable video type Waffle publishes.
 	VideoMimeType = "video/mp4"
 
 	// TypePlainMedia is the $type of unencrypted media.
-	TypePlainMedia = "app.waffle.temp.defs#plainMedia"
+	TypePlainMedia = "app.sippy.temp.defs#plainMedia"
 	// TypeEncryptedMedia is the $type of end-to-end encrypted media: an init
 	// blob, an ordered list of segments and an optional poster, each sealed
 	// under one content key (spec/media.md).
-	TypeEncryptedMedia = "app.waffle.temp.defs#encryptedMedia"
+	TypeEncryptedMedia = "app.sippy.temp.defs#encryptedMedia"
 
 	// MediaKindPlain is unencrypted media the core can read.
 	MediaKindPlain = "plain"
@@ -137,7 +137,7 @@ func CleanAspect(width, height int64) (int64, int64) {
 	return width, height
 }
 
-// VideoRecord is the app.waffle.temp.video record stored in a space.
+// VideoRecord is the app.sippy.temp.video record stored in a space.
 type VideoRecord struct {
 	Type      string `json:"$type"`
 	CreatedAt string `json:"createdAt"`

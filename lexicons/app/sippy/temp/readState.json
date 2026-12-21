@@ -1,6 +1,6 @@
 {
   "lexicon": 1,
-  "id": "app.waffle.temp.readState",
+  "id": "app.sippy.temp.readState",
   "description": "Development namespace: not stable.",
   "defs": {
     "main": {

@@ -1,26 +1,26 @@
 {
-  "$type": "app.waffle.temp.video",
+  "$type": "app.sippy.temp.video",
   "createdAt": "2026-12-10T20:00:00.000Z",
   "media": {
-    "$type": "app.waffle.temp.defs#encryptedMedia",
-    "scheme": "app.waffle.temp.defs#schemeSegmentedAesGcmV1",
+    "$type": "app.sippy.temp.defs#encryptedMedia",
+    "scheme": "app.sippy.temp.defs#schemeSegmentedAesGcmV1",
     "init": {
       "$type": "blob",
       "ref": {
-        "$link": "bafkreibnzngiqrus2no63dkcz27zmi5y4mv2nipkmqzxrcshsfmvoiecge"
+        "$link": "bafkreig5tsiygqyxgxzxynl6hswiuuoph7ijpw6pxfv63tlpy4y52regry"
       },
       "mimeType": "application/octet-stream",
-      "size": 3879
+      "size": 3905
     },
     "segments": [
       {
         "blob": {
           "$type": "blob",
           "ref": {
-            "$link": "bafkreihbdqqembcmuwzkd4baaizl5h7h2x4ly6ra7uhms42phg7tvcryhi"
+            "$link": "bafkreifsaah7vjqyykdkwjvjxfs5bxfgnjlzwc3ronpk2qq2vygoyenmbm"
           },
           "mimeType": "application/octet-stream",
-          "size": 576452
+          "size": 577947
         },
         "durationMs": 6000
       },
@@ -28,10 +28,10 @@
         "blob": {
           "$type": "blob",
           "ref": {
-            "$link": "bafkreiehnabbeyrjfwryukogv4zcnu5m3dg2vxayaffwe4y7xpnlr56jcq"
+            "$link": "bafkreidzinfkxz247tvc4c2out4fcahjblhk6oucx4tai3evct5dbtjsqy"
           },
           "mimeType": "application/octet-stream",
-          "size": 598671
+          "size": 599346
         },
         "durationMs": 6000
       },
@@ -39,10 +39,10 @@
         "blob": {
           "$type": "blob",
           "ref": {
-            "$link": "bafkreiepgeoml5e5ntcsj7eiwlcfwoej2vr4dwnyflb5pvkjbd6vj6c3ja"
+            "$link": "bafkreifgifdkynmgmf2skwom7xnpulwbujalk6w6lpbbkyli4k5z6cjs5a"
           },
           "mimeType": "application/octet-stream",
-          "size": 489759
+          "size": 488967
         },
         "durationMs": 6000
       },
@@ -50,10 +50,10 @@
         "blob": {
           "$type": "blob",
           "ref": {
-            "$link": "bafkreihgsc4wncslqa7fgf766237iq5do2j4ej5abk2wn7l2ytx7r3rac4"
+            "$link": "bafkreidnoszceurhktqpdktoelzfgdszl42xqoapidgqt4v6ttwtqsyadi"
           },
           "mimeType": "application/octet-stream",
-          "size": 671392
+          "size": 668402
         },
         "durationMs": 6000
       },
@@ -61,10 +61,10 @@
         "blob": {
           "$type": "blob",
           "ref": {
-            "$link": "bafkreiex6a472da23slxwjqxepcpd3gt6tzzj6clhr4hmvbp54egd3z6xy"
+            "$link": "bafkreiek7f2u64ycys6bdr3qrhh2duo6yjuln3faub373fhtijmc6tbfx4"
           },
           "mimeType": "application/octet-stream",
-          "size": 563423
+          "size": 555356
         },
         "durationMs": 6000
       },
@@ -72,10 +72,10 @@
         "blob": {
           "$type": "blob",
           "ref": {
-            "$link": "bafkreigkexj7khje3w4dwvcqadzweskhgbm4wstmgtaem52d6npnfgyd2e"
+            "$link": "bafkreib4td4tgvz343rwum5wpdm3jvsmhvofhfwk6sjzekukzq5pcz4hqu"
           },
           "mimeType": "application/octet-stream",
-          "size": 433163
+          "size": 426595
         },
         "durationMs": 5042
       }
@@ -83,12 +83,11 @@
     "poster": {
       "$type": "blob",
       "ref": {
-        "$link": "bafkreifkcu5ogbc7yirvaexz7zyiqxfudueavqvq4pk55q5dlahpnekdtu"
+        "$link": "bafkreidgv4k5nkmti3h5cym7j7kupdacxxk4qxowkt6qs7keu3r62sykbe"
       },
       "mimeType": "application/octet-stream",
-      "size": 2143
-    },
-    "keyRef": "demo"
+      "size": 2126
+    }
   },
   "durationMs": 35042,
   "aspectRatio": {

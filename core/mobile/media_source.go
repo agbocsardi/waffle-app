@@ -55,7 +55,7 @@ type MediaSource struct {
 	fetcher func(ref spaces.BlobRef) ([]byte, error)
 }
 
-// OpenEncryptedMedia validates an app.waffle.temp.video record and opens the
+// OpenEncryptedMedia validates an app.sippy.temp.video record and opens the
 // encrypted media it names from blobDir, where each blob is a file named by its
 // raw CID. key is the 32-byte content key; this build cannot read the record's
 // placeholder key fields, so the caller supplies it.
@@ -115,7 +115,7 @@ func newMediaSource(record waffle.VideoRecord, blobDir string, key []byte, fetch
 	}, nil
 }
 
-// OpenEncryptedMediaWithKeyring validates an app.waffle.temp.video record,
+// OpenEncryptedMediaWithKeyring validates an app.sippy.temp.video record,
 // reads and verifies its post-quantum key envelope blob from blobDir, unwraps
 // the per-video CEK using keyring, and opens the MediaSource for playback and
 // encrypted transcript access.

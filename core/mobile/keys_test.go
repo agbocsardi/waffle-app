@@ -111,7 +111,7 @@ func TestKeyringBackupRotationAndEndToEndPlaybackWithTranscript(t *testing.T) {
 	segRef := writeBlob(segPlain, media.KindSegment, 0)
 	metaRef := writeBlob(metaPlain, media.KindMetadata, 0)
 
-	spaceURI := "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef"
+	spaceURI := "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 	rkey := "3k7x2ab3cd4ff"
 	recipientsJSON := []byte(`[{"did":"did:plc:alice","key":` + string(aliceActiveJSON) + `},{"did":"did:plc:bob","key":` + string(bobActiveJSON) + `}]`)
 	envBytes, err := WrapVideoKey(spaceURI, "did:plc:alice", rkey, cek, recipientsJSON)
@@ -193,8 +193,8 @@ func TestKeyringBackupRotationAndEndToEndPlaybackWithTranscript(t *testing.T) {
 
 func TestResolveSettingsJSON(t *testing.T) {
 	in := []byte(`[
-		{"did":"did:plc:alice","record":{"$type":"app.waffle.temp.settings","title":"Old","days":[3],"updatedAt":"2026-12-17T10:00:00Z"}},
-		{"did":"did:plc:bob","record":{"$type":"app.waffle.temp.settings","title":"New","days":[0,3],"updatedAt":"2026-12-17T12:00:00Z"}}
+		{"did":"did:plc:alice","record":{"$type":"app.sippy.temp.settings","title":"Old","days":[3],"updatedAt":"2026-12-17T10:00:00Z"}},
+		{"did":"did:plc:bob","record":{"$type":"app.sippy.temp.settings","title":"New","days":[0,3],"updatedAt":"2026-12-17T12:00:00Z"}}
 	]`)
 	out, err := ResolveSettingsJSON(in)
 	if err != nil {

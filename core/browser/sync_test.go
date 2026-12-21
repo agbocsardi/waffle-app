@@ -26,11 +26,11 @@ func TestBrowserPersonalSpaceSettingsDeclarationAndPQBlobs(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/xrpc/com.atproto.space.createSpace":
-			_, _ = io.WriteString(w, `{"space":"at:space/did:plc:alice/app.waffle.temp.personal/self"}`)
+			_, _ = io.WriteString(w, `{"space":"at:space/did:plc:alice/app.sippy.temp.personal/self"}`)
 		case "/xrpc/com.atproto.space.putRecord":
-			_, _ = io.WriteString(w, `{"uri":"at:space/did:plc:alice/app.waffle.temp.personal/self/did:plc:alice/col/rkey","cid":"bafyreiok"}`)
+			_, _ = io.WriteString(w, `{"uri":"at:space/did:plc:alice/app.sippy.temp.personal/self/did:plc:alice/col/rkey","cid":"bafyreiok"}`)
 		case "/xrpc/com.atproto.repo.putRecord":
-			_, _ = io.WriteString(w, `{"uri":"at://did:plc:alice/app.waffle.temp.declaration/self","cid":"bafyreidecl"}`)
+			_, _ = io.WriteString(w, `{"uri":"at://did:plc:alice/app.sippy.temp.declaration/self","cid":"bafyreidecl"}`)
 		case "/xrpc/com.atproto.repo.getRecord":
 			kp, _ := groupkeys.GenerateKeyPair(time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC))
 			decl := waffle.DeclarationRecord{
@@ -43,7 +43,7 @@ func TestBrowserPersonalSpaceSettingsDeclarationAndPQBlobs(t *testing.T) {
 				}},
 			}
 			raw, _ := json.Marshal(decl)
-			_, _ = io.WriteString(w, `{"uri":"at://did:plc:bob/app.waffle.temp.declaration/self","cid":"bafyreibob","value":`+string(raw)+`}`)
+			_, _ = io.WriteString(w, `{"uri":"at://did:plc:bob/app.sippy.temp.declaration/self","cid":"bafyreibob","value":`+string(raw)+`}`)
 		case "/xrpc/com.atproto.repo.uploadBlob":
 			body, _ := io.ReadAll(r.Body)
 			lastUploaded = body
@@ -71,12 +71,12 @@ func TestBrowserPersonalSpaceSettingsDeclarationAndPQBlobs(t *testing.T) {
 	ctx := context.Background()
 
 	personal, err := c.CreatePersonalSpace(ctx)
-	if err != nil || personal != "at:space/did:plc:alice/app.waffle.temp.personal/self" {
+	if err != nil || personal != "at:space/did:plc:alice/app.sippy.temp.personal/self" {
 		t.Fatalf("CreatePersonalSpace = %q, %v", personal, err)
 	}
 	if err := c.PutBookmark(ctx, personal, "3k7x2ab3cd4ef", waffle.BookmarkRecord{
 		Type:     waffle.CollectionBookmark,
-		Space:    "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef",
+		Space:    "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef",
 		JoinedAt: "2026-12-17T18:00:00Z",
 	}); err != nil {
 		t.Fatalf("PutBookmark: %v", err)
@@ -87,7 +87,7 @@ func TestBrowserPersonalSpaceSettingsDeclarationAndPQBlobs(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("PutReadState: %v", err)
 	}
-	if err := c.PutSettings(ctx, "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x2ab3cd4ef", waffle.SettingsRecord{
+	if err := c.PutSettings(ctx, "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef", waffle.SettingsRecord{
 		Type:      waffle.CollectionSettings,
 		Title:     "Weekly",
 		Days:      []int{3},
@@ -132,7 +132,7 @@ func TestBrowserPersonalSpaceSettingsDeclarationAndPQBlobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	envBytes, err := groupkeys.WrapCEK(
-		groupkeys.WrapContext{SpaceURI: "at:space/did:plc:alice/app.waffle.temp.conversation/3k7x", AuthorDID: "did:plc:alice", RKey: "3k7x"},
+		groupkeys.WrapContext{SpaceURI: "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x", AuthorDID: "did:plc:alice", RKey: "3k7x"},
 		key,
 		[]groupkeys.Recipient{{DID: "did:plc:alice", KeyID: kp.KeyID, Algorithm: kp.Algorithm, PublicKey: kp.PublicKey()}},
 	)

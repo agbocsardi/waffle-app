@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Video is one published app.waffle.temp.video record as the feed and unread
+// Video is one published app.sippy.temp.video record as the feed and unread
 // rules see it.
 type Video struct {
 	// ID identifies the video in the feed.

@@ -97,7 +97,7 @@ func (k *Keyring) snapshot() []*groupkeys.KeyPair {
 	return append([]*groupkeys.KeyPair(nil), k.keys...)
 }
 
-// DeclarationJSON encodes an app.waffle.temp.declaration record for the user's
+// DeclarationJSON encodes an app.sippy.temp.declaration record for the user's
 // public repo.
 func (k *Keyring) DeclarationJSON() ([]byte, error) {
 	if k == nil {
@@ -113,7 +113,7 @@ func (k *Keyring) DeclarationJSON() ([]byte, error) {
 	return json.Marshal(rec)
 }
 
-// MemberKeyJSON encodes an app.waffle.temp.memberKey record for an in-space
+// MemberKeyJSON encodes an app.sippy.temp.memberKey record for an in-space
 // key override (or privacy-maximalist accounts without a public declaration).
 func (k *Keyring) MemberKeyJSON() ([]byte, error) {
 	if k == nil {

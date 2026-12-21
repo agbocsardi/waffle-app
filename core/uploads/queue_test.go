@@ -83,7 +83,7 @@ func TestPrepareEncryptedAndFullLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	conv := "at:space/did:plc:owner/app.waffle.temp.conversation/3k7x2ab3cd4ef"
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 	author := "did:plc:alice"
 	recipient, kp := testRecipient(t, author)
 	initPlain := []byte("ftyp+moov-init-data")
@@ -247,7 +247,7 @@ func TestQueuePersistenceResumesMidUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.waffle.temp.conversation/resume"
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/resume"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -338,7 +338,7 @@ func TestPrepareEncryptedRejectsUnsafeStagingAndInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	recipient, _ := testRecipient(t, "did:plc:alice")
-	conv := "at:space/did:plc:owner/app.waffle.temp.conversation/unsafe"
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/unsafe"
 	author := "did:plc:alice"
 
 	valid := func(t *testing.T) string {
@@ -473,7 +473,7 @@ func TestCompleteStepReceiptMismatchDoesNotAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.waffle.temp.conversation/receipt"
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/receipt"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -542,7 +542,7 @@ func TestCompleteStepNonceTransientAndPermanentErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.waffle.temp.conversation/retry"
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/retry"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -642,7 +642,7 @@ func TestCancelRemovesJobAndStagedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.waffle.temp.conversation/cancel"
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/cancel"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})

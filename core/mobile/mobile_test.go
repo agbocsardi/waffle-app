@@ -45,15 +45,15 @@ func blobJSON(cid, mime string, size int64) string {
 		`","size":` + strconv.FormatInt(size, 10) + `}`
 }
 
-// plainVideoJSON builds an app.waffle.temp.video record with plain media.
+// plainVideoJSON builds an app.sippy.temp.video record with plain media.
 // extras are appended as members of the top-level record object.
 func plainVideoJSON(videoCID, mime string, poster *string, extras string) []byte {
-	media := `{"$type":"app.waffle.temp.defs#plainMedia","video":` + blobJSON(videoCID, mime, 1234)
+	media := `{"$type":"app.sippy.temp.defs#plainMedia","video":` + blobJSON(videoCID, mime, 1234)
 	if poster != nil {
 		media += `,"poster":` + *poster
 	}
 	media += `}`
-	return []byte(`{"$type":"app.waffle.temp.video","createdAt":"2026-01-01T00:00:00Z","media":` + media + extras + `}`)
+	return []byte(`{"$type":"app.sippy.temp.video","createdAt":"2026-01-01T00:00:00Z","media":` + media + extras + `}`)
 }
 
 func TestParseVideoRecord(t *testing.T) {
@@ -126,7 +126,7 @@ func TestParseVideoRecordDropsInvalidPoster(t *testing.T) {
 	}
 }
 
-// encryptedVideoJSON builds an app.waffle.temp.video record with encrypted
+// encryptedVideoJSON builds an app.sippy.temp.video record with encrypted
 // media: an init blob and one segment per duration.
 func encryptedVideoJSON(t *testing.T, scheme string, durationsMs ...int64) []byte {
 	t.Helper()
@@ -135,8 +135,8 @@ func encryptedVideoJSON(t *testing.T, scheme string, durationsMs ...int64) []byt
 		segments[i] = `{"blob":` + blobJSON(cidOf(t, "segment-"+strconv.Itoa(i)), "application/octet-stream", 2048) +
 			`,"durationMs":` + strconv.FormatInt(duration, 10) + `}`
 	}
-	return []byte(`{"$type":"app.waffle.temp.video","createdAt":"2026-01-01T00:00:00Z","media":` +
-		`{"$type":"app.waffle.temp.defs#encryptedMedia","scheme":"` + scheme + `",` +
+	return []byte(`{"$type":"app.sippy.temp.video","createdAt":"2026-01-01T00:00:00Z","media":` +
+		`{"$type":"app.sippy.temp.defs#encryptedMedia","scheme":"` + scheme + `",` +
 		`"init":` + blobJSON(cidOf(t, "init"), "application/octet-stream", 1024) +
 		`,"segments":[` + strings.Join(segments, ",") + `]}}`)
 }
@@ -184,7 +184,7 @@ func TestParseVideoRecordRejectsInvalidEncryptedMedia(t *testing.T) {
 }
 
 func TestParseVideoRecordUnknownMedia(t *testing.T) {
-	raw := []byte(`{"$type":"app.waffle.temp.video","createdAt":"2026-01-01T00:00:00Z",` +
+	raw := []byte(`{"$type":"app.sippy.temp.video","createdAt":"2026-01-01T00:00:00Z",` +
 		`"media":{"$type":"app.example.other#media"},"durationMs":42000}`)
 	info, err := ParseVideoRecord(raw)
 	if err != nil {
@@ -210,9 +210,9 @@ func TestParseVideoRecordForgivesCosmeticFields(t *testing.T) {
 
 func TestParseVideoRecordRejectsOtherTypes(t *testing.T) {
 	cases := map[string]string{
-		"other collection": `{"$type":"app.bsky.feed.post","media":{"$type":"app.waffle.temp.defs#plainMedia"}}`,
-		"old collection":   `{"$type":"app.waffle.video","media":{"$type":"app.waffle.temp.defs#plainMedia"}}`,
-		"missing type":     `{"media":{"$type":"app.waffle.temp.defs#plainMedia"}}`,
+		"other collection": `{"$type":"app.bsky.feed.post","media":{"$type":"app.sippy.temp.defs#plainMedia"}}`,
+		"old collection":   `{"$type":"app.waffle.video","media":{"$type":"app.sippy.temp.defs#plainMedia"}}`,
+		"missing type":     `{"media":{"$type":"app.sippy.temp.defs#plainMedia"}}`,
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -226,7 +226,7 @@ func TestParseVideoRecordRejectsOtherTypes(t *testing.T) {
 func TestParseVideoRecordRejectsBadJSON(t *testing.T) {
 	for name, raw := range map[string]string{
 		"truncated":     `{"$type":`,
-		"media not obj": `{"$type":"app.waffle.temp.video","media":"plain"}`,
+		"media not obj": `{"$type":"app.sippy.temp.video","media":"plain"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := ParseVideoRecord([]byte(raw)); err == nil {

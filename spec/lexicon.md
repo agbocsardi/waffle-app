@@ -5,14 +5,14 @@ Status: **draft, development namespace**. The draft JSON schemas live in
 `goat lex lint` (updated 2026-12-21). Nothing is published. `core/waffle` still
 reads the earlier `.temp.` video shape until ported (see [records.md](records.md)
 and §6). On 2026-12-07 a plain video, an encrypted-placeholder video and a
-reaction were written into a real `app.waffle.temp.conversation` space on
+reaction were written into a real `app.sippy.temp.conversation` space on
 Snowglobe and read back unchanged (throwaway probe, not committed).
 
 ## 1. Decisions so far
 
 | Decision | Choice | Why |
 | --- | --- | --- |
-| Namespace | `app.waffle.temp.*` until the production Sippy domain is bought | Third-party use effectively freezes a lexicon. `.temp.` signals "not stable" and keeps us free to rename once (e.g. `app.sippy.*`). |
+| Namespace | `app.sippy.temp.*` until the production Sippy domain is bought | Third-party use effectively freezes a lexicon. `.temp.` signals "not stable" and keeps us free to rename once (e.g. `app.sippy.*`). |
 | A video check-in | A single encrypted video. Nothing else is required | Product: a check-in is just a video. |
 | Space layout (2026-12-17) | **One** unified `conversation` space (`key: "tid"`) for 1:1s, `atgrp` groups, and solo staging — plus **one** `personal` space (`key: "literal:self"`) per user | Groups aren't artificially capped at one conversation; `atgrp`'s `getGroup` lists spaces anyway. `personal` syncs each user's convo list and unread state across iOS/Android/web and alt clients. Note: `core/atproto/groups/groups.go` currently uses `skey: "self"` and must switch to `tid`. |
 | Personal space split (2026-12-17) | Two sidecar collections sharing the same `rkey` (`tid`): `bookmark` (cold: `space`, `joinedAt`, future `muted`/`archived`) and `readState` (hot: `lastSeenAt`) | Prevents frequent `lastSeenAt` writes from clobbering cold prefs or alt-client fields across devices, with negligible overhead (parallel `listRecords` to the user's own PDS). |
@@ -58,16 +58,16 @@ These are the constraints that make lexicon mistakes expensive. Sources at the e
 
 ## 3. Target schema map (as of 2026-12-17)
 
-Names shown under `app.waffle.temp.*` until the production domain is bought.
+Names shown under `app.sippy.temp.*` until the production domain is bought.
 
-### Conversation Space: `app.waffle.temp.conversation` (`type: "space"`)
+### Conversation Space: `app.sippy.temp.conversation` (`type: "space"`)
 
 - `key: "tid"`: fresh TID per conversation — used uniformly for 1:1s (user DID
   authority, `simplespace`), `atgrp` groups (group DID authority, `org.atgrp.policy`),
   and solo staging spaces.
 - `collections`: `video`, `settings`, `memberKey`.
 
-#### `app.waffle.temp.video` (`type: "record"`, `key: "tid"`)
+#### `app.sippy.temp.video` (`type: "record"`, `key: "tid"`)
 
 - `media` (required): open union. In the stable schema, only `#encryptedMedia`
   (open so new encrypted formats can be added without `videoV2`). During
@@ -77,7 +77,7 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - Optional and cosmetic: `durationMs`, `aspectRatio` (same shape as
   `app.bsky.embed.defs#aspectRatio`). No plaintext `alt`.
 
-#### `app.waffle.temp.settings` (`type: "record"`, `key: "literal:self"`)
+#### `app.sippy.temp.settings` (`type: "record"`, `key: "literal:self"`)
 
 - Shared conversation settings written inside the `conversation` space:
   optional `title` (for groups with multiple Sippy spaces, or custom titles),
@@ -86,29 +86,29 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
   pick the record with the newest `updatedAt` (tie-breaking deterministically
   by DID).
 
-#### `app.waffle.temp.memberKey` (`type: "record"`, `key: "literal:self"`)
+#### `app.sippy.temp.memberKey` (`type: "record"`, `key: "literal:self"`)
 
 - Per-space public PQ key list (`keys: [#publicKey]`) written inside a
   `conversation` space for privacy-maximalist users who omit a public
   `declaration`, or to override keys per space (see [group-keys.md](group-keys.md)).
 
-### Personal Space: `app.waffle.temp.personal` (`type: "space"`)
+### Personal Space: `app.sippy.temp.personal` (`type: "space"`)
 
 - `key: "literal:self"`: one per user, created under
   `com.atproto.personalspace.policy` (readable only by the account owner).
 - Collections syncing across iOS, Android, web, and alt clients:
-  - `app.waffle.temp.bookmark` (`key: "tid"`): cold membership record — `space`
+  - `app.sippy.temp.bookmark` (`key: "tid"`): cold membership record — `space`
     (required `at:space/...` URI), `joinedAt` (required datetime), and optional
     prefs (`muted`, `archived`, default `false`).
-  - `app.waffle.temp.readState` (`key: "tid"`): hot unread cursor sharing the
+  - `app.sippy.temp.readState` (`key: "tid"`): hot unread cursor sharing the
     same `rkey` as its `bookmark` — `lastSeenAt` (required datetime). Orphaned
     `readState` records without a matching `bookmark` are ignored by readers.
-  - `app.waffle.temp.keyBackup` (`key: "literal:self"`): passphrase /
+  - `app.sippy.temp.keyBackup` (`key: "literal:self"`): passphrase /
     recovery-key encrypted copy of the user's PQ account private key(s) so any
     device or alt client unlocks full history while keeping the PDS blind
     (see [group-keys.md](group-keys.md)).
 
-### Public Repo: `app.waffle.temp.declaration` (`type: "record"`) *(optional)*
+### Public Repo: `app.sippy.temp.declaration` (`type: "record"`) *(optional)*
 
 - `key: "literal:self"` in the user's public repo (Germ pattern).
 - Signals *"this account uses Sippy"* and publishes a list (`keys: [...]`) of
@@ -118,7 +118,7 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - Optional: users who want to hide even Sippy membership omit this record and
   join via out-of-band invite links + in-space public key records.
 
-### Public Repo: `app.waffle.temp.profile` (`type: "record"`) *(optional)*
+### Public Repo: `app.sippy.temp.profile` (`type: "record"`) *(optional)*
 
 - `key: "literal:self"` in the user's public repo.
 - `displayName` (optional, ≤ 64 graphemes / 640 bytes), `avatar` blob
@@ -133,7 +133,7 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
   downloaded from Bluesky and re-uploaded to the user's PDS, with receipt
   CID/size/MIME verified before the profile record is written.
 
-### Shared definitions: `app.waffle.temp.defs`
+### Shared definitions: `app.sippy.temp.defs`
 
 - `encryptedMedia`: HLS-style encrypted video ([media.md](media.md)):
   - `scheme` (`knownValues`: `#schemeSegmentedAesGcmV1`)
@@ -154,12 +154,12 @@ Names shown under `app.waffle.temp.*` until the production domain is bought.
 - `aspectRatio`: `{width, height}`, positive integers.
 - `plainMedia`: currently present in `.temp.` for tests; dropped before stable.
 
-### Permission set: `app.waffle.temp.authBasic` (`type: "permission-set"`)
+### Permission set: `app.sippy.temp.authBasic` (`type: "permission-set"`)
 
 - Bundles OAuth permissions for `conversation` spaces (`video`, `settings`,
   manage spaces), the user's `personal` space, and the public `declaration`
   and `profile` records.
-- Requested as `include:app.waffle.temp.authBasic` plus a separate `blob:` scope
+- Requested as `include:app.sippy.temp.authBasic` plus a separate `blob:` scope
   for uploads. Not wired into the apps yet (they still request
   `atproto transition:generic`).
 
@@ -194,7 +194,7 @@ removed from v1 scope):
    port `core/waffle` + apps to `settings`, `personal` (`bookmark`, `readState`,
    `keyBackup`), `declaration`/`memberKey`, and `encryptedMedia.key`.
 3. Confirm Q1 size limits on real devices.
-4. Buy the production Sippy domain; rename `app.waffle.temp.*` once to the
+4. Buy the production Sippy domain; rename `app.sippy.temp.*` once to the
    final NSID authority, drop `plainMedia`, and make `encryptedMedia.key`
    required.
 5. Switch the apps' OAuth scope to `include:<ns>.authBasic` + `blob:`.

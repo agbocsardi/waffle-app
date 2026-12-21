@@ -57,7 +57,7 @@ func NewProfileClient() (*ProfileClient, error) {
 	}, nil
 }
 
-// FetchProfile reads did's public app.waffle.temp.profile record. When no Sippy
+// FetchProfile reads did's public app.sippy.temp.profile record. When no Sippy
 // profile exists yet, it falls back to the actor's public Bluesky profile.
 func (c *ProfileClient) FetchProfile(did string) (*Profile, error) {
 	if c == nil || c.spaces == nil {
@@ -120,7 +120,7 @@ func (c *ProfileClient) PreviewBlueskyImport(actor string) (*Profile, error) {
 	return profileFromBluesky(bluesky), nil
 }
 
-// SaveProfile validates and writes the user's public app.waffle.temp.profile
+// SaveProfile validates and writes the user's public app.sippy.temp.profile
 // record, optionally uploading an avatar blob first. Passing an empty
 // avatarBytes omits (clears) the avatar on the replaced self record. The
 // session's access token is DPoP-bound to signer.

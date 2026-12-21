@@ -61,10 +61,10 @@ func TestProfileClientFetchProfileNative(t *testing.T) {
 			t.Errorf("getRecord query = %v", q)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"uri": "at://did:plc:alice/app.waffle.temp.profile/self",
+			"uri": "at://did:plc:alice/app.sippy.temp.profile/self",
 			"cid": recordCID,
 			"value": map[string]any{
-				"$type":       "app.waffle.temp.profile",
+				"$type":       "app.sippy.temp.profile",
 				"displayName": "Alice",
 				"timeZone":    "Europe/Budapest",
 				"updatedAt":   "2026-12-21T10:00:00Z",
@@ -165,11 +165,11 @@ func TestProfileClientFetchProfileBlueskyFallback(t *testing.T) {
 
 func TestProfileClientFetchProfileRejectsMalformedRecord(t *testing.T) {
 	cases := map[string]string{
-		"wrong type": `{"cid":"x","value":{"$type":"app.waffle.temp.declaration","updatedAt":"2026-12-21T10:00:00Z"}}`,
-		"invalid timeZone": `{"cid":"x","value":{"$type":"app.waffle.temp.profile",` +
+		"wrong type": `{"cid":"x","value":{"$type":"app.sippy.temp.declaration","updatedAt":"2026-12-21T10:00:00Z"}}`,
+		"invalid timeZone": `{"cid":"x","value":{"$type":"app.sippy.temp.profile",` +
 			`"timeZone":"Mars/Olympus","updatedAt":"2026-12-21T10:00:00Z"}}`,
-		"missing updatedAt": `{"cid":"x","value":{"$type":"app.waffle.temp.profile","displayName":"Alice"}}`,
-		"invalid avatar": `{"cid":"x","value":{"$type":"app.waffle.temp.profile",` +
+		"missing updatedAt": `{"cid":"x","value":{"$type":"app.sippy.temp.profile","displayName":"Alice"}}`,
+		"invalid avatar": `{"cid":"x","value":{"$type":"app.sippy.temp.profile",` +
 			`"updatedAt":"2026-12-21T10:00:00Z","avatar":{"$type":"blob","ref":{"$link":"bad-cid"},` +
 			`"mimeType":"image/jpeg","size":10}}}`,
 		"value not object":   `{"cid":"x","value":"not-a-record"}`,
@@ -331,7 +331,7 @@ func TestProfileClientSaveProfileWithAvatar(t *testing.T) {
 				t.Errorf("decode putRecord body: %v", err)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
-				"uri": "at://did:plc:alice/app.waffle.temp.profile/self",
+				"uri": "at://did:plc:alice/app.sippy.temp.profile/self",
 				"cid": recordCID,
 			})
 		default:
@@ -419,7 +419,7 @@ func TestProfileClientSaveProfileWithoutAvatar(t *testing.T) {
 				t.Errorf("decode putRecord body: %v", err)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
-				"uri": "at://did:plc:alice/app.waffle.temp.profile/self",
+				"uri": "at://did:plc:alice/app.sippy.temp.profile/self",
 				"cid": cidOf(t, "no-avatar-record"),
 			})
 		default:
