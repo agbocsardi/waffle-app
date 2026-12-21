@@ -43,7 +43,7 @@
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
-- [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
+- [x] Core API wave 2b: network `Sync` (personal-space bookmarks/readState, settings/memberKey/video sync), conversation management, `PublishEncryptedMedia`; `OpenMedia` network fetch still pending
 - [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
 - [x] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
@@ -555,3 +555,10 @@ Kept the original browser data and protocol identifiers.
 - [x] Permission-set OAuth scope readiness (`oauth.ScopePermissionSetTemp`, `oauth.ScopeForPermissionSet`, `mobile.NewOAuthClientWithScope`, `browser.NewWithScope`, `core/cmd/webmetadata`, `spec/oauth.md`); default stays `transition:generic` until `_lexicon` DNS records are published on the production domain.
 - [x] Handle typeahead + opt-in Bluesky profile & follow-graph discovery via public AppView (`core/atproto/social`, `core/mobile.SocialClient`, `core/browser/social.go`, WASM `searchHandles`/`getProfile`/`getFollows`).
 - [x] PWA polish (`pwa/`): Open Graph / Twitter Card metadata, handle-first sign-in with `<datalist>` typeahead, and accessible live encrypted captions synced to playback with a toggle; verified in Playwright Chromium tests.
+
+### 2026-12-21 · Core API wave 2b (network sync, conversations, encrypted publish)
+
+- [x] Added a shared `core/snapshot` package (aliased by `core/store`) so `core/waffle` can assemble `store.Snapshot` values without an import cycle; added `Store.SeenIDs` / `Store.MergeSeen`.
+- [x] Implemented `core/waffle/sync.go`: personal-space bookmark/readState sync, owner `ListMembers` + non-owner member fallback from known DIDs, latest-wins settings, memberKey validation, malformed-record resilience, remote seen IDs, create/update settings, invite, leave, push readState, and encrypted `SealAndPublishVideo` with verified blob receipts.
+- [x] Implemented `core/mobile/sync.go`: `NewWaffleClient`, `Listener`, serialized OAuth refresh (60 s skew, `ErrReauthRequired`), `AttachKeyring`, `Close`, `Sync`, `CreateGroup`/`Rename`/`SetDays`/`Invite`/`Leave`, and `PublishEncryptedMedia` from staged init/segments/durations with PQ envelope wrapping.
+- [x] Documented wave 2b in `spec/core-api.md`. Tests: `./scripts/test-core`, `go vet`, WASM build.

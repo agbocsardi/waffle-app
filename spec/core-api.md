@@ -17,13 +17,14 @@ talks to PDSes and the group host directly. Status: **draft**; built in waves.
 ## Calls
 
 ```go
-// lifecycle (wave 2a: cache only; session, sync and listener arrive in 2b)
-OpenWaffleClient(cacheDir string) (*WaffleClient, error)
+// lifecycle
+OpenWaffleClient(cacheDir string) (*WaffleClient, error) // wave 2a: cache only
 ImportSnapshot(snapshotJSON []byte) error
 LoadSample(viewerDID, viewerHandle string, nowMs int64, tz string) error // wave 3a: demo data, temporary
 NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, l Listener) (*WaffleClient, error) // wave 2b
 type Listener interface { SessionChanged(s *Session); DataChanged(scope string) } // wave 2b
-(c) Sync() error // wave 2b
+(c) Sync() error // wave 2b: personal space + bookmarked conversations
+(c) AttachKeyring(kr *Keyring) // wave 2b: viewer PQ keys for publish
 (c) Close()
 
 // Today
@@ -67,10 +68,11 @@ DemoMediaKey() []byte                 // TEMPORARY: the committed demo fixture's
 (c) ResolveHandle(handle string) (*Person, error)
 (c) MyProfile() / SaveProfile(name, tz, photoPath) / BlueskyProfile()
 
-// Conversation management (rules in core/waffle)
-(c) StartDirect(handle) / CreateGroup(title, days) / Rename / SetDays
+// Conversation management (rules in core/waffle; wave 2b implements the listed subset)
+(c) StartDirect(handle) / CreateGroup(title, daysMask) / Rename / SetDays
 (c) Invite / Withdraw / Remove / Leave
 (c) Invitations() / Accept(id) / Decline(id)
+(c) PublishEncryptedMedia(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (*Waffle, error) // wave 2b
 ```
 
 ## Wave 2a: cache and views
@@ -151,6 +153,94 @@ to flat gomobile structs and add nothing.
   that reads one treats an unparseable zone as UTC.
 - Lists are `Len()`/`Get(i)` wrappers and are never nil. `StringList` (with
   `NewStringList`/`Add`) is input only.
+
+## Wave 2b: network sync and conversation management
+
+Shipped: `NewWaffleClient`, `Listener`, `Sync`, the conversation-management
+subset above, `AttachKeyring`, `Close` and `PublishEncryptedMedia` over the
+AT Proto spaces endpoints (`core/waffle/sync.go`, `core/mobile/sync.go`).
+`OpenWaffleClient`, `ImportSnapshot`, `LoadSample` and `AddLocalWaffle` keep
+working unchanged.
+
+### Session and listener
+
+`NewWaffleClient` validates the session and DPoP signer, opens the cache, and
+wires the SSRF-guarded transport, identity resolver, OAuth client, spaces
+client and a per-session space request signer. Callbacks on `Listener` report
+session token rotation (`SessionChanged` with the new `*Session`) and cache
+updates (`DataChanged`, `"all"` after sync, the conversation space URI after
+publish).
+
+`Sync` (and the other network calls) refresh the OAuth token when it is
+expired or within 60 seconds of expiry, serialized behind one mutex. A
+definitively rejected refresh surfaces `oauth.ErrReauthRequired` through
+`IsReauthRequired`; the app drops the stored session and signs in again.
+Calling `Close` is safe on clients opened either way and may be repeated.
+
+### Personal-space-backed sync
+
+Remote state lives in the viewer's personal space
+`at:space/<viewerDID>/app.waffle.temp.personal/self`:
+
+- `app.waffle.temp.bookmark` (`rkey: tid`): listed under the viewer's repo;
+  archived bookmarks are skipped. Each non-archived bookmark names a
+  conversation space `at:space/<ownerDID>/app.waffle.temp.conversation/<tid>`.
+  Invalid bookmark records are dropped.
+- `app.waffle.temp.readState` (`rkey` matching a bookmark): orphaned cursors
+  are ignored. A valid `lastSeenAt` marks every video of that conversation
+  created at or before that instant as locally seen during sync.
+
+A missing or not-yet-created personal space is handled gracefully as an empty
+account (sync still succeeds with no bookmarks). For each bookmarked
+conversation the engine obtains a space credential, discovers members from
+`com.atproto.simplespace.listMembers` when the viewer owns the space, otherwise
+from the owner, viewer, previously cached member DIDs and known hints, and
+reads every member's `settings`, `memberKey` and `video` records in that
+space. Settings resolve with `waffle.ResolveSettings` (newest `updatedAt`, DID
+tie-break); days convert to `time.Weekday`. Member keys are validated (and
+used by publish). Every video record is decoded and validated from untrusted
+bytes; malformed records, bad timestamps, invalid media or unknown collections
+are dropped without failing the sync. Missing/forbidden spaces or member
+listings are skipped rather than aborting the whole sync.
+
+The resulting snapshot replaces the local cache snapshot after merging the
+remotely seen video IDs (existing seen state is retained), and
+`Listener.DataChanged("all")` fires. Conversation IDs are their space URIs;
+video IDs are stable per space/author/record key. People entries currently
+carry the discovered DIDs only, because profile records are wave 4. Local-only
+recordings are replaced by the remote snapshot on sync.
+
+### Conversation management
+
+`CreateGroup(title, daysMask)` creates a conversation space
+(`app.waffle.temp.conversation`), writes the initial shared `settings` record
+(`title` via `waffle.CreateTitle`, `days` from the weekday mask, bit 0 Sunday),
+ensures the viewer's personal space exists, and writes its `bookmark` under the
+space key. `Rename` validates through `waffle.RenameTitle` and preserves the
+resolved days; `SetDays` changes only the schedule, preserving the title; both
+write the actor's `settings` record (`rkey: self`) using latest-wins semantics.
+
+`Invite(conversationID, handleOrDID)` resolves a handle through the core OAuth
+handle resolver when needed and calls `com.atproto.simplespace.putMember` with
+read and write access. `Leave` deletes the viewer's bookmark (resolved from the
+conversation URI when its bookmark rkey is unknown) and its `readState`
+sidecar from the personal space. `Sync` does not synthesize invitations; that
+app-level flow remains later work.
+
+### Encrypted publish
+
+`PublishEncryptedMedia` reads `init.mp4`, `durations.json` (`[]int64`), and
+`seg-0.m4s`..`seg-(n-1).m4s` from `stagingDir`. Optional `metadataJSON` is
+sealed as the kind-4 metadata blob. The core seals every blob under a fresh
+per-video CEK with `waffle.NewSealer`, wraps the CEK for active `memberKey`
+recipients of the conversation plus the attached viewer keyring (active key),
+and attaches the recipient envelope to the record. It uploads the init, every
+segment, metadata and envelope with receipts verified byte-for-byte against
+the record's blob refs, then creates the `app.waffle.temp.video` record under a
+fresh TID. The local cache gains the video (`MediaKind` `encrypted`, stable
+video ID, duration/aspect from the record) and `Listener.DataChanged` fires
+with the conversation URI. Publishing fails if no recipient key is available
+or any blob receipt differs.
 
 ## Wave 3a: demo data and local waffles
 
