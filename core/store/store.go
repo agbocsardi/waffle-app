@@ -15,78 +15,35 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
-	"time"
 
-	"github.com/agbocsardi/waffle-app/core/waffle"
+	"github.com/agbocsardi/waffle-app/core/snapshot"
 )
 
 const (
 	// SnapshotVersion is the only snapshot format this build reads and writes.
-	SnapshotVersion = 1
+	SnapshotVersion = snapshot.SnapshotVersion
 	// fileName is the cache file inside the directory Open is given.
 	fileName = "cache.json"
 
 	// MediaKindLocal is a waffle that only exists on this device: the viewer
 	// just recorded it and it has not been published yet. It is not one of the
 	// record's media kinds; see "Wave 3a" in spec/core-api.md.
-	MediaKindLocal = "local"
+	MediaKindLocal = snapshot.MediaKindLocal
 )
 
 // Snapshot is everything the core knows at one point in time, as the apps read
 // it. It is produced outside the core today (a JSON snapshot for sample data)
 // and by a sync later; the core never fetches it.
-type Snapshot struct {
-	Version       int            `json:"version"`
-	ViewerDID     string         `json:"viewerDid"`
-	People        []Person       `json:"people"`
-	Conversations []Conversation `json:"conversations"`
-	Videos        []Video        `json:"videos"`
-}
+type Snapshot = snapshot.Snapshot
 
 // Person is one account as the views show it.
-type Person struct {
-	DID         string `json:"did"`
-	Handle      string `json:"handle"`
-	DisplayName string `json:"displayName"`
-	// TimeZone is the person's IANA time zone, kept verbatim even when it does
-	// not parse: it comes from their profile and views fall back to UTC.
-	TimeZone   string `json:"timeZone"`
-	AvatarPath string `json:"avatarPath"`
-}
+type Person = snapshot.Person
 
 // Conversation is one Waffle conversation as the views see it.
-type Conversation struct {
-	ID    string      `json:"id"`
-	Kind  waffle.Kind `json:"kind"`
-	Title string      `json:"title"`
-	// OwnerDID runs the conversation.
-	OwnerDID string `json:"ownerDid"`
-	// MemberDIDs are the current members, the viewer included.
-	MemberDIDs []string `json:"memberDids"`
-	// Days are the weekdays a waffle is due; empty means waffle.DefaultDays.
-	Days []time.Weekday `json:"days"`
-	// Since is when the conversation started.
-	Since time.Time `json:"since"`
-}
+type Conversation = snapshot.Conversation
 
 // Video is one waffle as the views see it.
-type Video struct {
-	ID             string    `json:"id"`
-	ConversationID string    `json:"conversationId"`
-	AuthorDID      string    `json:"authorDid"`
-	CreatedAt      time.Time `json:"createdAt"`
-	DurationMs     int64     `json:"durationMs"`
-	AspectWidth    int64     `json:"aspectWidth"`
-	AspectHeight   int64     `json:"aspectHeight"`
-	// MediaKind is "plain", "encrypted" or "unknown", as in the record's media
-	// union, or MediaKindLocal for a recording that has not been published.
-	// Only plain media with a VideoCID can be played yet.
-	MediaKind string `json:"mediaKind"`
-	VideoCID  string `json:"videoCid"`
-	PosterCID string `json:"posterCid"`
-	// LocalPath is the app's copy of the media on this device, if it has one.
-	LocalPath string `json:"localPath"`
-}
+type Video = snapshot.Video
 
 // cacheFile is the on-disk form: the snapshot plus the videos the viewer has
 // seen. Seen state is local only (spec/core-api.md) and outlives a snapshot
@@ -170,7 +127,7 @@ func (s *Store) Replace(snap Snapshot) error {
 func (s *Store) Snapshot() Snapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.snap.clone()
+	return s.snap.Clone()
 }
 
 // SnapshotSince returns a copy and its in-memory revision, or an empty
@@ -182,7 +139,7 @@ func (s *Store) SnapshotSince(revision uint64) (Snapshot, uint64) {
 	if revision == s.revision {
 		return Snapshot{}, revision
 	}
-	return s.snap.clone(), s.revision
+	return s.snap.Clone(), s.revision
 }
 
 // AddVideo adds one video to the cached snapshot and persists it. It keeps the
@@ -213,7 +170,7 @@ func (s *Store) AddVideo(video Video) error {
 		}
 	}
 
-	next := s.snap.clone()
+	next := s.snap.Clone()
 	next.Videos = append(next.Videos, video)
 	if err := s.writeLocked(next, s.seen); err != nil {
 		return err
@@ -260,6 +217,106 @@ func (s *Store) Seen(id string) bool {
 	defer s.mu.Unlock()
 	_, ok := s.seen[id]
 	return ok
+}
+
+// SeenIDs returns the IDs of watched videos in sorted order.
+func (s *Store) SeenIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.seen))
+	for id := range s.seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// ReplaceWithSeen atomically replaces the cached snapshot and merges seenIDs
+// into the watched set in a single lock and file write.
+func (s *Store) ReplaceWithSeen(snap Snapshot, seenIDs []string) error {
+	if snap.Version > SnapshotVersion {
+		return fmt.Errorf("store: unsupported snapshot version %d", snap.Version)
+	}
+	clean := normalize(snap)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	nextSeen := make(map[string]struct{}, len(s.seen)+len(seenIDs))
+	for id := range s.seen {
+		nextSeen[id] = struct{}{}
+	}
+	for _, id := range seenIDs {
+		if id != "" {
+			nextSeen[id] = struct{}{}
+		}
+	}
+	if err := s.writeLocked(clean, nextSeen); err != nil {
+		return err
+	}
+	s.snap = clean
+	s.seen = nextSeen
+	s.revision++
+	return nil
+}
+
+// AddVideoEnsuringConversation atomically ensures conv exists in the snapshot
+// (inserting it only when absent), appends video, optionally marks video.ID
+// seen, and persists in one write under s.mu.
+func (s *Store) AddVideoEnsuringConversation(conv Conversation, video Video, markSeen bool) error {
+	if video.ID == "" {
+		return errors.New("store: video has no ID")
+	}
+	if video.ConversationID == "" {
+		return errors.New("store: video has no conversation ID")
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, existing := range s.snap.Videos {
+		if existing.ID == video.ID {
+			return fmt.Errorf("store: video %q is already cached", video.ID)
+		}
+	}
+
+	next := s.snap.Clone()
+	known := false
+	for _, existing := range next.Conversations {
+		if existing.ID == video.ConversationID {
+			known = true
+			break
+		}
+	}
+	if !known {
+		if conv.ID != video.ConversationID {
+			return fmt.Errorf("store: video %q is of unknown conversation %q", video.ID, video.ConversationID)
+		}
+		next.Conversations = append(next.Conversations, conv)
+	}
+	next.Videos = append(next.Videos, video)
+
+	nextSeen := s.seen
+	if markSeen {
+		nextSeen = make(map[string]struct{}, len(s.seen)+1)
+		for id := range s.seen {
+			nextSeen[id] = struct{}{}
+		}
+		nextSeen[video.ID] = struct{}{}
+	}
+	if err := s.writeLocked(next, nextSeen); err != nil {
+		return err
+	}
+	s.snap = next
+	s.seen = nextSeen
+	s.revision++
+	return nil
+}
+
+// MergeSeen adds ids to the watched set, keeping existing seen state and
+// ignoring empty IDs and duplicates. It is additive across syncs.
+func (s *Store) MergeSeen(ids []string) error {
+	return s.MarkSeen(ids)
 }
 
 // writeLocked persists snap and seen, replacing the file in one rename so a
@@ -368,21 +425,4 @@ func normalize(snap Snapshot) Snapshot {
 	}
 	snap.Videos = videos
 	return snap
-}
-
-// clone returns a copy that shares no slices with the receiver, so a caller
-// cannot mutate the cache through it.
-func (s Snapshot) clone() Snapshot {
-	out := s
-	out.People = append([]Person(nil), s.People...)
-	if s.Conversations != nil {
-		out.Conversations = make([]Conversation, len(s.Conversations))
-		for i, conversation := range s.Conversations {
-			conversation.MemberDIDs = append([]string(nil), conversation.MemberDIDs...)
-			conversation.Days = append([]time.Weekday(nil), conversation.Days...)
-			out.Conversations[i] = conversation
-		}
-	}
-	out.Videos = append([]Video(nil), s.Videos...)
-	return out
 }

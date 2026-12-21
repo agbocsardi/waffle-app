@@ -13,9 +13,9 @@ import (
 	"github.com/agbocsardi/waffle-app/core/waffle"
 )
 
-// WaffleClient is the read side of a signed-in session: it answers the apps'
-// screen questions from the local cache. It holds no network code; the cache is
-// fed by ImportSnapshot today (sample data, dev seeding) and by a sync later.
+// WaffleClient answers the apps' screen questions from the local cache and,
+// when opened with NewWaffleClient, syncs with the user's PDS and conversation
+// spaces. OpenWaffleClient opens a cache-only client for offline/dev views.
 //
 // Every view is built from one snapshot read, so a view never mixes two
 // snapshots. Lists in the views are never nil: an empty view holds empty lists.
@@ -24,6 +24,9 @@ type WaffleClient struct {
 	indexMu  sync.Mutex
 	revision uint64
 	index    *snapshotView
+	// remote is nil for OpenWaffleClient (cache-only); NewWaffleClient wires
+	// the signed-in session, network clients, listener and path to the cache.
+	remote *remoteClient
 }
 
 // OpenWaffleClient opens the cache in cacheDir. A missing, corrupt or
@@ -38,6 +41,15 @@ func OpenWaffleClient(cacheDir string) (*WaffleClient, error) {
 		return nil, err
 	}
 	return &WaffleClient{store: cache}, nil
+}
+
+// Close releases any idle network connections owned by the client. It is safe
+// to call repeatedly and on a client opened without a session.
+func (c *WaffleClient) Close() {
+	if c == nil || c.remote == nil {
+		return
+	}
+	c.remote.close()
 }
 
 // ImportSnapshot replaces the cached data with a JSON store.Snapshot. The

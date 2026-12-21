@@ -43,7 +43,7 @@
 - [x] Verify the Eurosky sign-up URL (portal.eurosky.tech/create-account)
 - [x] Core API wave 1: day rules in `core/waffle` (A); `app.waffle.temp.video` record port (B) (`spec/core-api.md`)
 - [x] Core API wave 2a: local cache + `WaffleClient` views (Today, Conversations, Conversation, MarkSeen) fed by a snapshot, no network
-- [ ] Core API wave 2b: network `Sync` + `OpenMedia` (plain); needs space-membership discovery
+- [x] Core API wave 2b: network `Sync` (personal-space bookmarks/readState, settings/memberKey/video sync), conversation management, `PublishEncryptedMedia`; `OpenMedia` network fetch still pending
 - [x] Core API wave 3a: `Waffle`/`Waffles` lookup, `AddLocalWaffle`, shared `LoadSample` seed in the core
 - [x] Wave 3b: iOS and Android replace `SampleStore` with the core client (formatting stays in the apps)
   - [x] iOS: `WaffleStore` over the core client; Today, Friends, conversation, player and send read it
@@ -561,3 +561,10 @@ Kept the original browser data and protocol identifiers.
 - [x] Added `app.waffle.temp.profile` lexicon (`literal:self` public repo record: optional display name, avatar, IANA time zone, required `updatedAt`) and added it to `app.waffle.temp.authBasic` repo permissions; all lexicons pass `goat lex lint`.
 - [x] Added `core/waffle` profile validation and Bluesky mapping (`ValidateProfileRecord`, `ProfileFromBluesky`), with `goat lex validate` cross-check in tests and `spec/lexicon.md` documentation.
 - [x] Added gomobile-bindable `core/mobile.ProfileClient` / `Profile` (`NewProfileClient`, `FetchProfile` with Bluesky fallback, `PreviewBlueskyImport`, `SaveProfile` with verified avatar upload and DPoP proof), plus httptest TLS unit tests.
+
+### 2026-12-21 · Core API wave 2b (network sync, conversations, encrypted publish)
+
+- [x] Added a shared `core/snapshot` package (aliased by `core/store`) so `core/waffle` can assemble `store.Snapshot` values without an import cycle; added atomic `Store.ReplaceWithSeen` and `Store.AddVideoEnsuringConversation` alongside `SeenIDs` / `MergeSeen`.
+- [x] Implemented `core/waffle/sync.go`: read-only personal-space bookmark/readState sync, owner `ListMembers` + non-owner member fallback from known DIDs, latest-wins settings, malformed-record resilience, remote seen IDs, create/update settings, invite, leave, push readState, and encrypted `SealAndPublishVideo` with verified blob receipts.
+- [x] Implemented `core/mobile/sync.go`: `NewWaffleClient`, `Listener`, serialized OAuth refresh (60 s skew, `ErrReauthRequired`), `AttachKeyring`, `Close`, `Sync`, `CreateGroup`/`Rename`/`SetDays`/`Invite`/`Leave`, and bounded/symlink-safe `PublishEncryptedMedia` from staged init/segments/durations with PQ envelope wrapping.
+- [x] Documented wave 2b in `spec/core-api.md`. Tests: `./scripts/test-core`, `go vet`, `-race`, WASM build.

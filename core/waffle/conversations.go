@@ -2,8 +2,9 @@ package waffle
 
 import "strings"
 
-// Kind is a conversation kind.
-type Kind string
+// Kind is a conversation kind. It is an alias of string so the shared
+// snapshot package can store a kind without importing this package.
+type Kind = string
 
 const (
 	// KindGroup is a named group conversation, owned by an atgrp group.

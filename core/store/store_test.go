@@ -398,3 +398,33 @@ func TestAddVideoRejectsUnusableVideos(t *testing.T) {
 		})
 	}
 }
+
+func TestSeenIDsAndMergeSeen(t *testing.T) {
+	s := mustOpen(t, t.TempDir())
+	if err := s.MergeSeen([]string{"v3", "", "v1", "v3"}); err != nil {
+		t.Fatalf("MergeSeen: %v", err)
+	}
+	if err := s.MergeSeen([]string{"v2", "v1"}); err != nil {
+		t.Fatalf("MergeSeen second: %v", err)
+	}
+	got := s.SeenIDs()
+	want := []string{"v1", "v2", "v3"}
+	if len(got) != len(want) {
+		t.Fatalf("SeenIDs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("SeenIDs = %v, want %v", got, want)
+		}
+	}
+	if !s.Seen("v2") {
+		t.Fatal("Seen(v2) = false")
+	}
+	// MergeSeen keeps seen state across a snapshot replacement.
+	if err := s.Replace(sampleSnapshot()); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+	if got := s.SeenIDs(); len(got) != 3 {
+		t.Fatalf("SeenIDs after Replace = %v", got)
+	}
+}

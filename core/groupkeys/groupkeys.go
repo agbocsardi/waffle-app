@@ -165,6 +165,10 @@ type Recipient struct {
 	PublicKey []byte
 }
 
+// RecipientPublicKey is an alias for Recipient used by callers that name the
+// public key being wrapped to.
+type RecipientPublicKey = Recipient
+
 // WrapContext binds every wrapped CEK to the exact space, author and record key.
 type WrapContext struct {
 	SpaceURI  string
