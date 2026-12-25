@@ -317,7 +317,7 @@ struct LiveIntegrationTests {
 
         let authority = SessionAuthority()
         let alice = makeSession(did: "did:plc:alice", keyID: "app.waffle.dpop.a")
-        let genA = try await authority.activate(alice)
+        let genA = try await authority.activateNewSignIn(alice)
 
         var aliceRotated = alice
         aliceRotated.accessToken = "alice-rotated"
@@ -331,7 +331,7 @@ struct LiveIntegrationTests {
 
         // New sign-in as Bob; Alice's stale rotation must NOT overwrite Bob.
         let bob = makeSession(did: "did:plc:bob", keyID: "app.waffle.dpop.b")
-        _ = try await authority.activate(bob)
+        _ = try await authority.activateNewSignIn(bob)
         #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
         #expect(try SessionStore.load()?.did == "did:plc:bob")
     }
@@ -348,7 +348,7 @@ struct LiveIntegrationTests {
         #expect(UploadTaskMetadata(encoded: nil) == nil)
     }
 
-    @Test func backgroundRegistryBuffersEventsUntilAttachAndInvokesCompletionOnce() async {
+    @Test func backgroundRegistryBuffersEventsDefersCompletionAndIgnoresStaleTokens() async throws {
         let registry = BackgroundUploadRegistry()
         let id = "app.waffle.tests.bg.\(UUID().uuidString)"
         let handlerCalls = Mutex(0)
@@ -356,24 +356,55 @@ struct LiveIntegrationTests {
         registry.handleBackgroundEvents(identifier: id) {
             handlerCalls.withLock { $0 += 1 }
         }
+        let token = try #require(registry.activeSessionToken(for: id))
+
+        // Event arrives before coordinator attaches: buffered and handler NOT invoked yet.
+        let event = UploadTaskCompletion(
+            metadata: UploadTaskMetadata(uploadID: "job-1", stepIndex: 0),
+            statusCode: 200,
+            body: Data("{}".utf8),
+            dpopNonce: "",
+            transportErrorMessage: nil,
+            wasCancelled: false
+        )
+        registry.recordCompletion(event, for: id, sessionToken: token)
+        registry.finishBackgroundEvents(for: id, sessionToken: token)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(handlerCalls.withLock { $0 } == 0)
+
+        // Attaching delivers buffered event; handler still waits for markEventProcessed.
         let attached = registry.attach(
             identifier: id,
             customConfiguration: .ephemeral,
             consumer: { _ in }
         )
-        #expect(attached.buffered.isEmpty)
+        #expect(attached.buffered.count == 1)
+        #expect(attached.buffered.first?.metadata == UploadTaskMetadata(uploadID: "job-1", stepIndex: 0))
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(handlerCalls.withLock { $0 } == 0)
 
-        // Detach invokes and clears any pending system completion handler.
-        registry.detachAndInvalidate(identifier: id)
+        // Marking processed invokes the system completion handler exactly once.
+        registry.markEventProcessed(for: id)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(handlerCalls.withLock { $0 } == 1)
+
+        // Detach invalidates; stale sessionToken callbacks must NOT recreate a ghost entry.
+        registry.detachAndInvalidate(identifier: id)
+        registry.recordCompletion(event, for: id, sessionToken: token)
+        #expect(registry.activeSessionToken(for: id) == nil)
     }
 
     // MARK: - Atomic keyring corruption & legacy migration
 
-    @Test func keyringRejectsCorruptBundleWithoutSilentlyReplacingIt() throws {
+    @Test func keyringRejectsCorruptBundleAndMigratesLegacyTwoItemLayout() throws {
         let did = "did:plc:corrupt-\(UUID().uuidString)"
-        defer { try? KeyringStore.delete(forDID: did) }
+        let legacyDID = "did:plc:legacy-\(UUID().uuidString)"
+        let partialDID = "did:plc:partial-\(UUID().uuidString)"
+        defer {
+            try? KeyringStore.delete(forDID: did)
+            try? KeyringStore.delete(forDID: legacyDID)
+            try? KeyringStore.delete(forDID: partialDID)
+        }
 
         try Keychain.set(Data("not-json".utf8), service: KeyringStore.bundleService, account: did)
         #expect(throws: KeyringStore.StoreError.corruptedBackup) {
@@ -382,11 +413,28 @@ struct LiveIntegrationTests {
         #expect(throws: KeyringStore.StoreError.corruptedBackup) {
             _ = try KeyringStore.loadOrCreate(forDID: did)
         }
+
+        // Legacy two-item layout migrates cleanly into the atomic bundle.
+        var err: NSError?
+        let generated = try #require(MobileGenerateKeyring(&err))
+        let sealed = try generated.sealBackup(withRecovery: legacyDID)
+        try Keychain.set(try #require(sealed.recoveryKey), service: KeyringStore.legacyRecoveryService, account: legacyDID)
+        try Keychain.set(try #require(sealed.backupJSON), service: KeyringStore.legacyBackupService, account: legacyDID)
+        let migrated = try #require(try KeyringStore.load(forDID: legacyDID))
+        #expect(migrated.activeKeyID() == generated.activeKeyID())
+        #expect(try Keychain.data(service: KeyringStore.bundleService, account: legacyDID) != nil)
+        #expect(try Keychain.data(service: KeyringStore.legacyRecoveryService, account: legacyDID) == nil)
+
+        // Partial legacy pair throws instead of silently replacing keys.
+        try Keychain.set(Data([1, 2, 3]), service: KeyringStore.legacyRecoveryService, account: partialDID)
+        #expect(throws: KeyringStore.StoreError.incompleteLegacyBackup) {
+            _ = try KeyringStore.load(forDID: partialDID)
+        }
     }
 
-    // MARK: - Bounded plaintext segment cache
+    // MARK: - Bounded plaintext segment cache & strict segment index
 
-    @Test func boundedSegmentCacheEvictsOldestEntriesAndRespectsByteBudget() {
+    @Test func boundedSegmentCacheEvictsOldestEntriesAndRejectsOversizedSingleEntry() {
         var cache = BoundedSegmentCache(maxEntries: 2, maxBytes: 10)
         cache.set("seg0.m4s", data: Data(repeating: 1, count: 4))
         cache.set("seg1.m4s", data: Data(repeating: 2, count: 4))
@@ -402,11 +450,26 @@ struct LiveIntegrationTests {
         #expect(cache.get("seg1.m4s") == nil)
         #expect(cache.get("seg0.m4s") != nil)
         #expect(cache.get("seg2.m4s") != nil)
+
+        // Single entry larger than maxBytes is never cached.
+        cache.set("seg3.m4s", data: Data(repeating: 4, count: 12))
+        #expect(cache.get("seg3.m4s") == nil)
+        #expect(cache.totalBytes <= 10)
+    }
+
+    @Test func encryptedMediaSessionSegmentIndexIsStrict() {
+        #expect(EncryptedMediaSession.segmentIndex(named: "seg0.m4s", count: 3) == 0)
+        #expect(EncryptedMediaSession.segmentIndex(named: "seg2.m4s", count: 3) == 2)
+        #expect(EncryptedMediaSession.segmentIndex(named: "seg3.m4s", count: 3) == nil)
+        #expect(EncryptedMediaSession.segmentIndex(named: "seg-1.m4s", count: 3) == nil)
+        #expect(EncryptedMediaSession.segmentIndex(named: "seg+1.m4s", count: 3) == nil)
+        #expect(EncryptedMediaSession.segmentIndex(named: "seg01.m4s", count: 3) == nil)
+        #expect(EncryptedMediaSession.segmentIndex(named: "init.mp4", count: 3) == nil)
     }
 
     // MARK: - Same-day reminders, denied auth & sign-out clearing
 
-    @Test func reminderSchedulerSchedulesSameDayClearsOnDenialAndSignOut() async throws {
+    @Test @MainActor func reminderSchedulerSchedulesSameDayClearsOnDenialAndStoreStop() async throws {
         let fakeCenter = FakeReminderCenter(status: .authorized)
         let scheduler = ReminderScheduler(center: fakeCenter)
         let tz = try #require(TimeZone(identifier: "UTC"))
@@ -426,10 +489,37 @@ struct LiveIntegrationTests {
         )
         #expect(await fakeCenter.scheduledCount() == 2)
 
-        // If authorization is later revoked, rescheduling clears existing reminders.
-        await fakeCenter.setStatus(.denied)
+        // Stopping WaffleStore (sign-out) clears pending reminders.
+        let root = try tempRoot()
+        let suiteName = "app.waffle.tests.reminders.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        let store = WaffleStore(preferences: Preferences(defaults: defaults), rootCacheDir: root, reminderScheduler: scheduler)
+        await store.startDemo()
         await scheduler.schedule(
             dueDayMidnights: [todayMidnight, nextWeekMidnight],
+            minutesFromMidnight: 9 * 60,
+            timeZone: tz,
+            now: eightAM
+        )
+        #expect(await fakeCenter.scheduledCount() == 2)
+        await store.stop()
+        #expect(await fakeCenter.scheduledCount() == 0)
+
+        // If authorization is later revoked, rescheduling clears existing reminders.
+        await scheduler.schedule(
+            dueDayMidnights: [todayMidnight],
+            minutesFromMidnight: 9 * 60,
+            timeZone: tz,
+            now: eightAM
+        )
+        #expect(await fakeCenter.scheduledCount() == 1)
+        await fakeCenter.setStatus(.denied)
+        await scheduler.schedule(
+            dueDayMidnights: [todayMidnight],
             minutesFromMidnight: 9 * 60,
             timeZone: tz,
             now: eightAM

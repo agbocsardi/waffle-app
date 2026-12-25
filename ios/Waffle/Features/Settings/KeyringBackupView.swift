@@ -96,7 +96,7 @@ struct KeyringBackupView: View {
                 KeyringHandle(raw: try KeyringStore.restore(forDID: did, passphrase: passphrase, backupJSON: backupData))
             }.value
             guard model.session?.did == did else { return }
-            await store.applyRestoredKeyring(restored.raw)
+            await store.applyRestoredKeyring(restored.raw, forDID: did)
             restorePassphrase = ""
             restoreBackupText = ""
             statusMessage = "Encryption keys restored."

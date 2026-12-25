@@ -39,6 +39,7 @@ struct ReviewView: View {
                     RecipientChip(text: chipText)
                     HStack {
                         VideoCloseButton(action: onClose)
+                            .disabled(isSending)
                         Spacer()
                     }
                 }

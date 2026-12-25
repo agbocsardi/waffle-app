@@ -18,6 +18,7 @@ final class EncryptedMediaServer: @unchecked Sendable {
     private let session: EncryptedMediaSession
     private let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
     private let queue = DispatchQueue(label: "app.waffle.encrypted-media")
+    private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private var port: UInt16 = 0
 
     private init(listener: NWListener, session: EncryptedMediaSession) {
@@ -48,6 +49,13 @@ final class EncryptedMediaServer: @unchecked Sendable {
 
     func stop() {
         listener.cancel()
+        queue.async { [weak self] in
+            guard let self else { return }
+            for connection in self.activeConnections.values {
+                connection.cancel()
+            }
+            self.activeConnections.removeAll()
+        }
     }
 
     // MARK: - Listener
@@ -78,6 +86,15 @@ final class EncryptedMediaServer: @unchecked Sendable {
     // MARK: - Requests
 
     private func accept(_ connection: NWConnection) {
+        let id = ObjectIdentifier(connection)
+        activeConnections[id] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            if case .cancelled = state {
+                self?.activeConnections.removeValue(forKey: id)
+            } else if case .failed = state {
+                self?.activeConnections.removeValue(forKey: id)
+            }
+        }
         connection.start(queue: queue)
         let reader = ConnectionReader(connection)
         receive(reader)

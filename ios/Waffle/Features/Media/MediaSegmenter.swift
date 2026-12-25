@@ -211,6 +211,11 @@ enum MediaSegmenter {
             queue: pumpQueue
         )
 
+        if Task.isCancelled {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw CancellationError()
+        }
         if reader.status == .failed {
             writer.cancelWriting()
             throw reader.error ?? SegmenterError.writerSetupFailed("Asset reader failed.")

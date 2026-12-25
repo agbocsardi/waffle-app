@@ -111,6 +111,12 @@ struct SettingsView: View {
             .onChange(of: preferences.reminderMinutes) { _, _ in
                 Task { await store.scheduleRemindersIfEnabled() }
             }
+            .onChange(of: preferences.autoTimeZone) { _, _ in
+                Task { await store.scheduleRemindersIfEnabled() }
+            }
+            .onChange(of: preferences.timeZoneID) { _, _ in
+                Task { await store.scheduleRemindersIfEnabled() }
+            }
             #if DEBUG
             .fullScreenCover(isPresented: $showEncryptedPlayback) {
                 EncryptedPlaybackTestView()

@@ -130,9 +130,9 @@ actor ProfileService {
         })
     }
 
-    /// Fetches the user's existing public avatar blob from their PDS and
-    /// verifies its raw CID via `MobileCIDForRaw` before returning the bytes.
-    func fetchVerifiedAvatarBlob(pdsURL: String, did: String, cid: String) async -> Data? {
+    /// Fetches the user's existing public avatar blob from their PDS, verifies
+    /// its raw CID via `MobileCIDForRaw`, and returns both bytes and MIME type.
+    func fetchVerifiedAvatarBlob(pdsURL: String, did: String, cid: String) async -> (data: Data, mimeType: String)? {
         guard !cid.isEmpty,
               var components = URLComponents(string: pdsURL),
               components.scheme?.lowercased() == "https" else {
@@ -144,13 +144,14 @@ actor ProfileService {
             URLQueryItem(name: "cid", value: cid),
         ]
         guard let url = components.url,
-              let raw = await downloadBoundedBytes(from: url, maxBytes: Self.maxAvatarDownloadBytes) else {
+              let downloaded = await downloadBoundedBytes(from: url, maxBytes: Self.maxAvatarDownloadBytes) else {
             return nil
         }
         var error: NSError?
-        let computed = MobileCIDForRaw(raw, &error)
+        let computed = MobileCIDForRaw(downloaded.data, &error)
         guard error == nil, computed == cid else { return nil }
-        return raw
+        let mime = Self.resolvedImageMimeType(header: downloaded.mimeType, data: downloaded.data)
+        return (downloaded.data, mime)
     }
 
     /// Downloads a public Bluesky avatar image (HTTPS only, streaming-bounded
@@ -159,17 +160,17 @@ actor ProfileService {
         guard let url = URL(string: rawURL), url.scheme?.lowercased() == "https" else {
             return nil
         }
-        guard let data = await downloadBoundedBytes(from: url, maxBytes: Self.maxAvatarDownloadBytes) else {
+        guard let downloaded = await downloadBoundedBytes(from: url, maxBytes: Self.maxAvatarDownloadBytes) else {
             return nil
         }
         return await Task.detached(priority: .userInitiated) {
-            AvatarPhoto.storable(data)
+            AvatarPhoto.storable(downloaded.data)
         }.value
     }
 
-    /// Streams an HTTPS response and aborts immediately if it exceeds `maxBytes`,
-    /// preventing unbounded memory growth from untrusted remote URLs.
-    private func downloadBoundedBytes(from url: URL, maxBytes: Int) async -> Data? {
+    /// Streams an HTTPS response byte-by-byte and aborts immediately if it
+    /// exceeds `maxBytes`, preventing unbounded memory growth from untrusted URLs.
+    private func downloadBoundedBytes(from url: URL, maxBytes: Int) async -> (data: Data, mimeType: String?)? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         guard let (bytes, response) = try? await URLSession.shared.bytes(for: request),
@@ -182,15 +183,36 @@ actor ProfileService {
         }
         var buffer = Data()
         do {
-            for try await chunk in bytes {
+            // `AsyncBytes` yields `UInt8` (1 byte at a time), so `>= maxBytes`
+            // strictly prevents exceeding `maxBytes`.
+            for try await byte in bytes {
                 if buffer.count >= maxBytes {
                     return nil
                 }
-                buffer.append(chunk)
+                buffer.append(byte)
             }
-            return buffer.isEmpty ? nil : buffer
+            guard !buffer.isEmpty else { return nil }
+            let rawMime = http.value(forHTTPHeaderField: "Content-Type")?
+                .split(separator: ";").first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            return (buffer, rawMime)
         } catch {
             return nil
         }
+    }
+
+    private static func resolvedImageMimeType(header: String?, data: Data) -> String {
+        if let header, header.hasPrefix("image/") {
+            return header
+        }
+        if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "image/png" }
+        if data.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+        if data.count >= 12,
+           data.starts(with: [0x52, 0x49, 0x46, 0x46]),
+           data[8..<12].elementsEqual([0x57, 0x45, 0x42, 0x50]) {
+            return "image/webp"
+        }
+        return "image/jpeg"
     }
 }

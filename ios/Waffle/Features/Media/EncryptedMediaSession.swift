@@ -43,12 +43,17 @@ struct BoundedSegmentCache: Sendable {
     }
 
     mutating func set(_ key: String, data: Data) {
-        if let existing = entries[key] {
+        if let existing = entries.removeValue(forKey: key) {
             totalBytes -= existing.count
+            if let idx = order.firstIndex(of: key) {
+                order.remove(at: idx)
+            }
         }
+        // Strictly enforce byte budget: never cache an entry larger than maxBytes.
+        guard data.count <= maxBytes else { return }
         entries[key] = data
         totalBytes += data.count
-        touch(key)
+        order.append(key)
         evictIfNeeded(keeping: key)
     }
 
@@ -60,10 +65,10 @@ struct BoundedSegmentCache: Sendable {
     }
 
     private mutating func evictIfNeeded(keeping protectedKey: String) {
-        while (entries.count > maxEntries || totalBytes > maxBytes), order.count > 1 {
-            guard let oldest = order.first, oldest != protectedKey else { break }
-            order.removeFirst()
-            if let removed = entries.removeValue(forKey: oldest) {
+        while entries.count > maxEntries || totalBytes > maxBytes {
+            guard let evictIdx = order.firstIndex(where: { $0 != protectedKey }) else { break }
+            let victim = order.remove(at: evictIdx)
+            if let removed = entries.removeValue(forKey: victim) {
                 totalBytes -= removed.count
             }
         }
@@ -189,6 +194,7 @@ actor EncryptedMediaSession {
         guard let source else {
             throw Failure.core("The media source is not open.")
         }
+        let segmentIndex = Self.segmentIndex(named: name, count: durations.count)
         let boxedSource = MediaBox(value: source)
         let plain: Data?
         do {
@@ -198,7 +204,7 @@ actor EncryptedMediaSession {
                         if name == Self.initName {
                             let data = try boxedSource.value.codecInit()
                             continuation.resume(returning: data)
-                        } else if let index = Self.segmentIndex(named: name) {
+                        } else if let index = segmentIndex {
                             let data = try boxedSource.value.segment(index)
                             continuation.resume(returning: data)
                         } else {
@@ -223,8 +229,18 @@ actor EncryptedMediaSession {
         return plain
     }
 
-    private static func segmentIndex(named name: String) -> Int? {
+    /// Strictly parses `seg<index>.m4s` where `<index>` is canonical non-negative
+    /// ASCII digits in `0..<count`.
+    static func segmentIndex(named name: String, count: Int) -> Int? {
         guard name.hasPrefix("seg"), name.hasSuffix(".m4s") else { return nil }
-        return Int(name.dropFirst("seg".count).dropLast(".m4s".count))
+        let digits = name.dropFirst("seg".count).dropLast(".m4s".count)
+        guard !digits.isEmpty,
+              digits.allSatisfy({ $0 >= "0" && $0 <= "9" }),
+              digits.count == 1 || digits.first != "0",
+              let index = Int(digits),
+              index >= 0, index < count else {
+            return nil
+        }
+        return index
     }
 }

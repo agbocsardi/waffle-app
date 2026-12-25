@@ -45,7 +45,7 @@ struct RecordView: View {
             await model.start()
         }
         .onDisappear {
-            if !isSent { model?.discard() }
+            if !isSent, !isSending { model?.discard() }
             model?.stop()
         }
     }
@@ -202,6 +202,7 @@ struct RecordView: View {
     /// Review's X: the take goes and so does the recording flow, exactly as if
     /// the close button on the camera had been used.
     private func closeRecording() {
+        guard !isSending else { return }
         dismiss()
     }
 
