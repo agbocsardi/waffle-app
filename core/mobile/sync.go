@@ -892,8 +892,11 @@ func (c *WaffleClient) Leave(conversationID string) error {
 			}
 			info, gerr := grp.GetGroup(ctx, r.account, ownerDID)
 			if gerr == nil {
+				// Any active role means the remote leave/removal did not
+				// actually complete; only an empty role list is the
+				// retry-after-remote-success state safe to reconcile.
 				for _, role := range info.ViewerRoles {
-					if strings.EqualFold(strings.TrimSpace(role), "owner") || strings.EqualFold(strings.TrimSpace(role), "admin") {
+					if strings.TrimSpace(role) != "" {
 						return err
 					}
 				}

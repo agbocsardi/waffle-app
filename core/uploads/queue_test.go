@@ -967,6 +967,14 @@ func TestCompleteStepAuthRejectionBoundedRefreshAndRetry(t *testing.T) {
 	if _, err := q.CompleteStepWithNonce(job.ID, step.Index, 401, []byte(`{"error":"invalid_token"}`), false); !errors.Is(err, ErrAuthRefreshRequired) {
 		t.Fatalf("first 401 err = %v", err)
 	}
+	// A duplicate stale 401 delivered before UploadRequest claims the refresh
+	// must not fail the job prematurely.
+	if done, err := q.CompleteStepWithNonce(job.ID, step.Index, 401, []byte(`{"error":"invalid_token"}`), false); done || !errors.Is(err, ErrAuthRefreshRequired) {
+		t.Fatalf("duplicate pre-claim 401 = (%v, %v), want ErrAuthRefreshRequired", done, err)
+	}
+	if got, _ := q.Get(job.ID); got.State == StateFailed || got.AuthRetries != 1 || got.AuthRefreshIssued {
+		t.Fatalf("job after duplicate pre-claim 401 = %+v", got)
+	}
 	claimed, err := q.ClaimAuthRefresh(job.ID)
 	if err != nil || !claimed {
 		t.Fatalf("ClaimAuthRefresh = %v, %v, want true", claimed, err)
@@ -985,6 +993,9 @@ func TestCompleteStepAuthRejectionBoundedRefreshAndRetry(t *testing.T) {
 	// Clear simulates a transient refresh failure; a later attempt can claim again.
 	if err := q2.ClearAuthRefresh(job.ID); err != nil {
 		t.Fatal(err)
+	}
+	if done, err := q2.CompleteStepWithNonce(job.ID, step.Index, 401, []byte(`{"error":"invalid_token"}`), false); done || !errors.Is(err, ErrAuthRefreshRequired) {
+		t.Fatalf("401 after transient refresh clear = (%v, %v), want ErrAuthRefreshRequired", done, err)
 	}
 	if claimedAgain, err := q2.ClaimAuthRefresh(job.ID); err != nil || !claimedAgain {
 		t.Fatalf("after Clear ClaimAuthRefresh = %v, %v, want true", claimedAgain, err)

@@ -109,6 +109,46 @@ func TestRound3LeaveAtgrpCacheFailureRetryReconciles(t *testing.T) {
 	}
 }
 
+func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
+	f, srv := newSyncTestPDS(t)
+	viewer := f.registerDID("viewer")
+	groupDID := f.registerDID("group")
+	conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xgrp000002"
+	f.personalURI = waffle.PersonalSpaceURI(viewer)
+	f.personalReady = false
+	f.mu.Lock()
+	f.groupRoles[groupDID] = map[string][]string{viewer: {"member"}}
+	f.mu.Unlock()
+
+	cacheDir := t.TempDir()
+	client := newRound3WaffleClient(t, srv, round3Session(viewer, srv.URL, "tok:"+viewer, time.Hour), newPlatformSigner(t), nil, cacheDir)
+	defer client.Close()
+	if _, err := client.Accept(conv); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	if client.Conversations().Len() != 1 {
+		t.Fatalf("cache before Leave = %d, want 1", client.Conversations().Len())
+	}
+	f.mu.Lock()
+	f.failLeaveGroup = true
+	f.mu.Unlock()
+	if err := client.Leave(conv); err == nil {
+		t.Fatal("Leave succeeded while remote LeaveGroup was forbidden")
+	}
+	if client.Conversations().Len() != 1 {
+		t.Fatalf("Leave reconciled cache while still a member: %d", client.Conversations().Len())
+	}
+	f.mu.Lock()
+	f.failLeaveGroup = false
+	f.mu.Unlock()
+	if err := client.Leave(conv); err != nil {
+		t.Fatalf("Leave after remote allowed: %v", err)
+	}
+	if client.Conversations().Len() != 0 {
+		t.Fatalf("cache after successful Leave = %d, want 0", client.Conversations().Len())
+	}
+}
+
 // Finding 7: CreateGroup retry after a local cache write failure adopts the
 // durable remote bookmark instead of creating a duplicate group.
 func TestRound3CreateGroupCacheFailureRetryNoDuplicate(t *testing.T) {
@@ -866,7 +906,7 @@ func TestRound3SyncLifecycleOrderingSerialized(t *testing.T) {
 	}()
 	select {
 	case <-renameDone:
-		// Without serialization Rename would commit while Sync is blocked.
+		t.Fatal("Rename completed while Sync was blocked; cache commit is not serialized")
 	case <-time.After(150 * time.Millisecond):
 		// With the session lock Rename waits for Sync's cache commit.
 	}
@@ -877,11 +917,91 @@ func TestRound3SyncLifecycleOrderingSerialized(t *testing.T) {
 	if err := <-renameErr; err != nil {
 		t.Fatalf("Rename: %v", err)
 	}
-	if err := client.Sync(); err != nil {
-		t.Fatalf("follow-up Sync: %v", err)
-	}
 	convView := client.Conversations().Get(0)
 	if convView == nil || convView.DisplayName != "Renamed" {
 		t.Fatalf("final cached conversation = %+v, want Renamed", convView)
+	}
+}
+
+// Review round 4 adjacent coverage: PrepareSend uses the same bounded
+// refresh/reauth path when the foreground spaces read returns 401 invalid_token.
+func TestRound3PrepareSendForeground401BoundedRefreshAndReauth(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		name := "refresh-recovers"
+		if persistent {
+			name = "persistent-401-reauth"
+		}
+		t.Run(name, func(t *testing.T) {
+			f, srv := newSyncTestPDS(t)
+			viewer := f.registerDID("viewer")
+			peer := f.registerDID("peer")
+			conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xup0000001"
+			f.mu.Lock()
+			f.members[conv] = []spaces.Member{
+				{DID: viewer, Read: true, Write: true},
+				{DID: peer, Read: true, Write: true},
+			}
+			f.rejectedAccessTokens["access-old"] = true
+			if persistent {
+				f.rejectedAccessTokens["access-new"] = true
+			}
+			f.mu.Unlock()
+			now := time.Now().UTC()
+			peerKP, err := groupkeys.GenerateKeyPair(now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.addRecord(conv, peer, waffle.CollectionMemberKey, "self", waffle.MemberKeyRecord{
+				Type: waffle.CollectionMemberKey,
+				Keys: []waffle.PublicKeyEntry{{
+					KeyID: peerKP.KeyID, Algorithm: peerKP.Algorithm, PublicKey: peerKP.PublicKey(),
+					CreatedAt: now.Format(time.RFC3339Nano),
+				}},
+			})
+			installUploadHTTPClient(t, srv)
+			listener := &uploadRecordingListener{}
+			session := &Session{
+				DID: viewer, PDSURL: srv.URL, Issuer: srv.URL,
+				ClientID: testNativeClient, Scope: testScope,
+				AccessToken: "access-old", RefreshToken: "refresh-old",
+				ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+			}
+			mgr, err := NewUploadManager(session, newPlatformSigner(t), t.TempDir(), listener)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mgr.Close()
+			kr, err := GenerateKeyring()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mgr.AttachKeyring(kr)
+			id, err := mgr.PrepareSend(conv, writeUploadStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{6000}), 0, 0, nil)
+			if persistent {
+				if err == nil || !IsReauthRequired(err) {
+					t.Fatalf("PrepareSend persistent 401 err = %v, want IsReauthRequired", err)
+				}
+				if mgr.PendingUploads().Len() != 0 {
+					t.Fatalf("failed PrepareSend created pending jobs: %d", mgr.PendingUploads().Len())
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("PrepareSend after bounded refresh: %v", err)
+				}
+				if id == "" || mgr.PendingUploads().Len() != 1 {
+					t.Fatalf("PrepareSend job=%q pending=%d", id, mgr.PendingUploads().Len())
+				}
+			}
+			f.mu.Lock()
+			gotRefresh := f.refreshCalls
+			f.mu.Unlock()
+			if gotRefresh != 1 {
+				t.Fatalf("refreshCalls = %d, want 1", gotRefresh)
+			}
+			sessions, _ := listener.snapshot()
+			if len(sessions) != 1 || sessions[0].AccessToken != "access-new" {
+				t.Fatalf("SessionChanged = %+v, want one access-new rotation", sessions)
+			}
+		})
 	}
 }

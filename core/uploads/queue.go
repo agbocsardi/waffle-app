@@ -684,22 +684,28 @@ func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBo
 			if name := xrpcErrorName(respBody); name != "" {
 				msg += " (" + name + ")"
 			}
-			if job.AuthRetries > 0 {
+			if job.AuthRefreshIssued {
+				// The single bounded refresh was already issued; a rejection
+				// now is definitive and fails the job.
 				if perr := markFailed(msg); perr != nil {
 					return perr
 				}
 				return fmt.Errorf("%w: %s", ErrAuthRejected, msg)
 			}
-			oldLast := job.LastError
-			oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
-			job.AuthRetries = 1
-			job.AuthRefreshIssued = false
-			job.LastError = msg
-			if err := q.persistLocked(); err != nil {
-				job.LastError = oldLast
-				job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
-				return err
+			if job.AuthRetries == 0 {
+				oldLast := job.LastError
+				oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
+				job.AuthRetries = 1
+				job.AuthRefreshIssued = false
+				job.LastError = msg
+				if err := q.persistLocked(); err != nil {
+					job.LastError = oldLast
+					job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
+					return err
+				}
 			}
+			// Duplicate stale 401s before UploadRequest claims the refresh stay
+			// retryable and never fail the job prematurely.
 			return fmt.Errorf("%w: %s", ErrAuthRefreshRequired, msg)
 		}
 		if status <= 0 || status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {

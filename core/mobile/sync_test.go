@@ -52,6 +52,7 @@ type syncTestPDS struct {
 
 	groupRoles             map[string]map[string][]string
 	groupForbiddenExmember bool
+	failLeaveGroup         bool
 	beforePutReadState     func()
 	afterListRecordsRead   func(collection string)
 	rejectedAccessTokens   map[string]bool
@@ -274,10 +275,17 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
-		if rolesByUser, ok := f.groupRoles[req.Group]; ok {
-			delete(rolesByUser, caller)
+		fail := f.failLeaveGroup
+		if !fail {
+			if rolesByUser, ok := f.groupRoles[req.Group]; ok {
+				delete(rolesByUser, caller)
+			}
 		}
 		f.mu.Unlock()
+		if fail {
+			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
 		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/.well-known/oauth-protected-resource":
 		writeJSONResp(http.StatusOK, map[string]any{

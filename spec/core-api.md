@@ -316,13 +316,17 @@ a space URI returned by `CreateSpace` before validating it.
   conversation from the viewer's account across their devices.)
 - Atgrp group-owned conversations resolve authority from the configured group
   host or, when none is configured, from the owner DID's resolved host. Plain
-  PDS group probes that answer not-found still use user-owned simplespace
-  rules; an unreachable/unresolvable group host returns an explicit
-  `ErrGroupHostRequired` (`IsGroupHostRequired`), never a user-owned fallback.
-  Forbidden group/space credential errors wrap `ErrPermissionDenied`. For
-  user-owned simplespace groups, non-owner membership discovery remains limited
-  to known/cached member DIDs and supplied hints because `listMembers` is
-  owner-only; atgrp member lists are authoritative through the group host.
+  PDS group probes that answer not-found or unsupported-method (including
+  `GroupNotFound`, `XRPCNotSupported`, generic 404/501) use user-owned
+  simplespace rules; an unreachable/unresolvable group host returns an
+  explicit `ErrGroupHostRequired` (`IsGroupHostRequired`), never a user-owned
+  fallback. Forbidden group/space credential errors wrap `ErrPermissionDenied`;
+  atgrp authority resolution and `Accept` fail closed on credential or settings
+  read errors instead of faking access. `Sync` skips one forbidden group
+  authority rather than aborting other bookmarks. For user-owned simplespace
+  groups, non-owner membership discovery remains limited to known/cached
+  member DIDs and supplied hints because `listMembers` is owner-only; atgrp
+  member lists are authoritative through the group host.
 - `ActiveMemberKeys` fails closed on declaration fetch/validation errors
   (only an explicit not-found or a valid record with no usable key skips a
   member) and uses the authoritative group member list rather than partial
@@ -474,8 +478,9 @@ IsUploadRetryable(err error) bool
   `invalid_token` is not a nonce challenge: the first rejection returns
   `uploads.ErrAuthRefreshRequired` and persists one bounded retry, the next
   `UploadRequest` claims and performs one forced OAuth refresh (persisted across
-  restart), and a second rejection marks the job `failed` with
-  `uploads.ErrAuthRejected` which the mobile facade wraps as
+  restart). Duplicate stale 401s delivered before the refresh is claimed stay
+  refresh-required; a rejection received after the refresh was issued marks the
+  job `failed` with `uploads.ErrAuthRejected`, which the mobile facade wraps as
   `oauth.ErrReauthRequired`. `IsUploadRetryable` includes the refresh-required
   error, not the final rejection.
 - `RetryUpload(uploadID)` clears permanent failure and the bounded auth-retry
