@@ -118,6 +118,16 @@ class Fmp4SplitterTest {
     }
 
     @Test
+    fun rejectsMissingFtypBox() {
+        val moov = buildMoov(trackId = 1, timescale = 90_000, defaultSampleDuration = 3_000, videoSampleEntry = "hvc1")
+        val moof0 = buildMoof(trackId = 1, sampleDurations = listOf(3_000))
+        val mdat0 = box("mdat", ByteArray(16))
+        assertThrows(IllegalArgumentException::class.java) {
+            Fmp4Splitter.split(concat(moov, moof0, mdat0))
+        }
+    }
+
+    @Test
     fun rejectsStreamWithoutFragments() {
         val ftyp = box("ftyp", "isom".toByteArray())
         val moov = buildMoov(trackId = 1, timescale = 90_000, defaultSampleDuration = 3_000, videoSampleEntry = "hvc1")

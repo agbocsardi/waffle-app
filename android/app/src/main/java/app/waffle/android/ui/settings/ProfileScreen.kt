@@ -82,6 +82,7 @@ fun ProfileScreen(
     var showTimeZones by remember { mutableStateOf(false) }
     var displayName by remember(liveSession?.did) { mutableStateOf(preferences.displayName) }
     var remoteAvatarCid by remember(liveSession?.did) { mutableStateOf("") }
+    var profileLoaded by remember(liveSession?.did) { mutableStateOf(liveSession == null) }
     var avatarRemoved by remember(liveSession?.did) { mutableStateOf(false) }
     var localAvatarReplaced by remember(liveSession?.did) { mutableStateOf(false) }
     var loading by remember(liveSession?.did) { mutableStateOf(false) }
@@ -93,8 +94,10 @@ fun ProfileScreen(
     LaunchedEffect(liveSession?.did) {
         val active = liveSession ?: return@LaunchedEffect
         loading = true
+        profileLoaded = false
         errorMessage = null
         repository.fetchProfile(active.did).onSuccess { fetched ->
+            profileLoaded = true
             if (fetched.handle.isNotBlank()) {
                 preferences.handle = fetched.handle
             }
@@ -110,8 +113,12 @@ fun ProfileScreen(
                 if (fetched.timeZone.isNotBlank() && !preferences.autoTimeZone) {
                     preferences.timeZoneId = fetched.timeZone
                 }
-                val existingLocal = preferences.photoPath?.takeIf { File(it).isFile }
-                if (fetched.avatarCid.isNotBlank() && existingLocal == null && !avatarRemoved) {
+                val localMatches = fetched.avatarCid.isNotBlank() &&
+                    preferences.photoPath?.let { path ->
+                        val f = File(path)
+                        f.isFile && f.name.startsWith("avatar-${fetched.avatarCid}.")
+                    } == true
+                if (fetched.avatarCid.isNotBlank() && !localMatches && !avatarRemoved) {
                     repository.cacheRemoteAvatar(active.pdsUrl, active.did, fetched.avatarCid)
                         .onSuccess { cached -> preferences.photoPath = cached.absolutePath }
                 }
@@ -301,10 +308,18 @@ fun ProfileScreen(
                             avatarRemoved -> AvatarChange.Remove
                             localAvatarReplaced && !preferences.photoPath.isNullOrBlank() ->
                                 AvatarChange.Replace(preferences.photoPath!!)
-                            else -> AvatarChange.KeepExisting(
-                                remoteAvatarCid = remoteAvatarCid,
-                                localPhotoPath = preferences.photoPath,
-                            )
+                            else -> {
+                                val localMatches = remoteAvatarCid.isNotBlank() &&
+                                    preferences.photoPath?.let { path ->
+                                        val f = File(path)
+                                        f.isFile && f.name.startsWith("avatar-$remoteAvatarCid.")
+                                    } == true
+                                AvatarChange.KeepExisting(
+                                    remoteAvatarCid = remoteAvatarCid,
+                                    localPhotoPath = preferences.photoPath,
+                                    localMatchesRemoteCid = localMatches,
+                                )
+                            }
                         }
                         scope.launch {
                             val result = repository.saveProfile(
@@ -337,7 +352,8 @@ fun ProfileScreen(
                             }
                         }
                     },
-                    enabled = !saving && displayName.isNotBlank(),
+                    enabled = !saving && !loading && displayName.isNotBlank() &&
+                        (profileLoaded || avatarRemoved || localAvatarReplaced),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),

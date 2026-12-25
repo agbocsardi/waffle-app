@@ -244,7 +244,7 @@ class UploadQueueCoordinatorTest {
             errorClassifier = classifier,
         )
 
-        coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).getOrThrow()
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
         val drain = async { coordinator.drainAccount(sessionA.did, sessionA.keyAlias) }
         stepStarted.await()
 
@@ -279,7 +279,7 @@ class UploadQueueCoordinatorTest {
             errorClassifier = classifier,
         )
 
-        coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).getOrThrow()
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
         val outcome = coordinator.drainAccount(sessionA.did, sessionA.keyAlias)
         assertEquals(UploadQueueCoordinator.DrainOutcome.ReauthRequired, outcome)
         assertEquals(listOf(sessionA.did to sessionA.keyAlias), signedOutPairs)
@@ -301,11 +301,75 @@ class UploadQueueCoordinatorTest {
             errorClassifier = classifier,
         )
 
-        coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).getOrThrow()
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
         val outcome = coordinator.drainAccount(sessionA.did, sessionA.keyAlias)
         assertEquals(UploadQueueCoordinator.DrainOutcome.Completed, outcome)
         assertEquals(1, coordinator.pendingUploads.value.size)
         assertTrue(coordinator.pendingUploads.value.first().isFailed)
         assertFalse(coordinator.pendingUploads.value.first().lastError.isBlank())
+    }
+
+    @Test
+    fun permanentBackendOpenFailureSkipsInsteadOfInfiniteRetry() = runBlocking {
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            persistRotation = { _, _, _ -> null },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _, _ -> throw IllegalStateException("DPoP key missing") },
+            httpExecutor = { error("should not execute HTTP") },
+            errorClassifier = classifier,
+        )
+
+        val outcome = coordinator.drainAccount(sessionA.did, sessionA.keyAlias)
+        assertEquals(UploadQueueCoordinator.DrainOutcome.Skipped, outcome)
+    }
+
+    @Test
+    fun nudgePendingUploadsUsesAppendPolicyInsteadOfReplacingInFlightWorker() = runBlocking {
+        val backend = FakeBackend()
+        val replaceFlags = mutableListOf<Boolean>()
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            persistRotation = { _, _, _ -> null },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, replace -> replaceFlags += replace },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _, _ -> backend },
+            httpExecutor = { UploadHttpResponse(status = 200, body = ByteArray(0), dpopNonce = "") },
+            errorClassifier = classifier,
+        )
+
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        coordinator.nudgePendingUploads(sessionA)
+        assertEquals(listOf(false, false), replaceFlags)
+    }
+
+    @Test
+    fun staleActivationAbortsAndClosesBackendWhenAccountSwitched() = runBlocking {
+        val backend = FakeBackend()
+        var active = true
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            persistRotation = { _, _, _ -> null },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _, _ ->
+                // Simulate account switch completing while backend was opening.
+                active = false
+                backend
+            },
+            httpExecutor = { error("should not execute HTTP") },
+            errorClassifier = classifier,
+        )
+
+        coordinator.activateAccount(sessionA, isStillActive = { active })
+        assertTrue(backend.closed)
+        assertTrue(coordinator.pendingUploads.value.isEmpty())
     }
 }

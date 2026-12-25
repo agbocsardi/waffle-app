@@ -189,6 +189,7 @@ class WaffleStore(
     private var syncJob: Job? = null
     private var profileHydrateJob: Job? = null
     private var startJob: Job? = null
+    private var teardownJob: Job? = null
 
     private var readVersion = 0L
     private var detailVersion = 0L
@@ -330,7 +331,9 @@ class WaffleStore(
         val oldClient = client
         client = null
         keyring = null
-        scope.launch(Dispatchers.IO) {
+        val prevTeardown = teardownJob
+        teardownJob = scope.launch(Dispatchers.IO) {
+            prevTeardown?.join()
             mutex.withLock {
                 try { oldClient?.attachKeyring(null) } catch (_: Exception) {}
                 try { oldClient?.close() } catch (_: Exception) {}
@@ -440,6 +443,7 @@ class WaffleStore(
     // activeMode === mode under the mutex before committing. Any client built
     // for a superseded mode is closed immediately so it can never leak.
     private suspend fun openLiveClients(mode: ActiveMode.Live): Boolean = withContext(Dispatchers.IO) {
+        teardownJob?.join()
         if (activeMode !== mode) return@withContext false
         coreSetup?.awaitCoreSetup()
         if (activeMode !== mode) return@withContext false
@@ -455,11 +459,15 @@ class WaffleStore(
                 if (updated == null) return
                 scope.launch {
                     val expected = mode.latestRefreshToken
-                    val persisted = authRepository?.persistRotatedSession(
-                        expectedRefreshToken = expected,
-                        updated = updated,
-                        keyAlias = mode.session.keyAlias,
-                    ) ?: SessionRecord.fromCore(updated, mode.session.keyAlias)
+                    val persisted = if (authRepository != null) {
+                        authRepository.persistRotatedSession(
+                            expectedRefreshToken = expected,
+                            updated = updated,
+                            keyAlias = mode.session.keyAlias,
+                        ) ?: return@launch
+                    } else {
+                        SessionRecord.fromCore(updated, mode.session.keyAlias)
+                    }
                     if (activeMode === mode) {
                         mode.latestRefreshToken = persisted.refreshToken
                         mode.onSessionRotated(persisted)
@@ -509,10 +517,14 @@ class WaffleStore(
                 true
             }
         }
-        if (committed) {
-            uploadQueueCoordinator?.activateAccount(mode.session, unlockedKeyring)
+        if (committed && activeMode === mode) {
+            uploadQueueCoordinator?.activateAccount(
+                session = mode.session,
+                keyring = unlockedKeyring,
+                isStillActive = { activeMode === mode },
+            )
         }
-        committed
+        committed && activeMode === mode
     }
 
     fun conversation(id: String): Conversation? = conversations.firstOrNull { it.id == id }

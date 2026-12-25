@@ -38,6 +38,7 @@ sealed interface AvatarChange {
     data class KeepExisting(
         val remoteAvatarCid: String,
         val localPhotoPath: String?,
+        val localMatchesRemoteCid: Boolean = false,
     ) : AvatarChange
 
     data class Replace(val localPhotoPath: String) : AvatarChange
@@ -57,11 +58,17 @@ internal fun resolveAvatarForSave(
     is AvatarChange.KeepExisting -> {
         val local = change.localPhotoPath?.takeIf { it.isNotBlank() && File(it).isFile }
         when {
+            change.remoteAvatarCid.isNotBlank() -> {
+                if (local != null && change.localMatchesRemoteCid) {
+                    encodeLocal(local)
+                } else {
+                    fetchVerifiedRemote(change.remoteAvatarCid)
+                        ?: throw IllegalStateException(
+                            "Could not load your current profile photo; try again before saving so your photo isn’t removed.",
+                        )
+                }
+            }
             local != null -> encodeLocal(local)
-            change.remoteAvatarCid.isNotBlank() -> fetchVerifiedRemote(change.remoteAvatarCid)
-                ?: throw IllegalStateException(
-                    "Could not load your current profile photo; try again before saving so your photo isn’t removed.",
-                )
             else -> ResolvedAvatar(ByteArray(0), "")
         }
     }
@@ -128,9 +135,14 @@ class ProfileRepository(
     ): Result<ProfileData> = withContext(Dispatchers.IO) {
         runCatching {
             // Core's ProfileClient.SaveProfile does not refresh tokens itself;
-            // route through AuthRepository's single refresh gate first.
-            val freshSession = authRepository?.ensureFreshSession(session.did, session.keyAlias)
-                ?: session
+            // route through AuthRepository's single refresh gate first and
+            // refuse to proceed with a stale/signed-out session.
+            val freshSession = if (authRepository != null) {
+                authRepository.ensureFreshSession(session.did, session.keyAlias)
+                    ?: throw IllegalStateException("Session is no longer active. Sign in again.")
+            } else {
+                session
+            }
             val signer = KeystoreSigner.open(freshSession.keyAlias)
             val resolved = resolveAvatarForSave(
                 change = avatarChange,

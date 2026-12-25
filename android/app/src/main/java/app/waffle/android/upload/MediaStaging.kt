@@ -86,8 +86,8 @@ object MediaStaging {
 
                 val frameRate = videoFormat.getFrameRateOrZero()
                 if (frameRate > 0f) {
-                    require(frameRate <= MAX_FRAME_RATE.toFloat() + 0.5f) {
-                        "Video frame rate ${frameRate.toInt()} fps exceeds $MAX_FRAME_RATE fps limit."
+                    require(frameRate <= MAX_FRAME_RATE.toFloat()) {
+                        "Video frame rate $frameRate fps exceeds $MAX_FRAME_RATE fps limit."
                     }
                 }
 
@@ -148,9 +148,11 @@ object MediaStaging {
                             extractor.advance()
                         }
                     } finally {
+                        // FragmentedMp4Muxer.close() flushes and closes the
+                        // FileChannel/fd owned by fos, so do not call fd.sync()
+                        // afterward (which throws SyncFailedException).
                         muxer.close()
                     }
-                    fos.fd.sync()
                 }
 
                 stagingDir.deleteRecursively()

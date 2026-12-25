@@ -53,6 +53,7 @@ object Fmp4Splitter {
         stagingDir.mkdirs()
 
         val initOut = ByteArrayOutputStream()
+        var hasFtyp = false
         var moovBytes: ByteArray? = null
         var tracks: List<TrackInfo>? = null
         val durations = mutableListOf<Long>()
@@ -71,6 +72,7 @@ object Fmp4Splitter {
                         require(initOut.size() + box.size <= MAX_INIT_BYTES) {
                             "init.mp4 exceeds $MAX_INIT_BYTES bytes"
                         }
+                        hasFtyp = true
                         initOut.write(readRange(raf, box.offset, box.size.toInt()))
                         i++
                     }
@@ -128,7 +130,7 @@ object Fmp4Splitter {
         }
 
         val initBytes = initOut.toByteArray()
-        require(moovBytes != null && initBytes.isNotEmpty()) {
+        require(hasFtyp && moovBytes != null && initBytes.isNotEmpty()) {
             "fragmented MP4 missing init (ftyp/moov)"
         }
         require(initBytes.size <= MAX_INIT_BYTES) {
@@ -328,7 +330,7 @@ object Fmp4Splitter {
         require(foundVideoTraf) { "segment $segmentIndex has no video track fragment" }
         require(videoTrack.timescale > 0L) { "invalid video timescale ${videoTrack.timescale}" }
         require(totalVideoTicks > 0L) { "segment $segmentIndex has non-positive duration ticks" }
-        val durationMs = (totalVideoTicks * 1000L) / videoTrack.timescale
+        val durationMs = (totalVideoTicks * 1000L + videoTrack.timescale / 2L) / videoTrack.timescale
         require(durationMs in MIN_SEGMENT_DURATION_MS..MAX_SEGMENT_DURATION_MS) {
             "segment $segmentIndex duration ${durationMs}ms out of range [$MIN_SEGMENT_DURATION_MS, $MAX_SEGMENT_DURATION_MS]"
         }

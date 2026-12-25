@@ -24,6 +24,29 @@ class AvatarResolutionTest {
     }
 
     @Test
+    fun keepExistingWithStaleLocalFileFetchesNewerRemoteCidInsteadOfReverting() {
+        val staleLocal = File.createTempFile("avatar-old-", ".jpg")
+        try {
+            val remoteBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x99.toByte())
+            val resolved = resolveAvatarForSave(
+                change = AvatarChange.KeepExisting(
+                    remoteAvatarCid = "bafkreinewer",
+                    localPhotoPath = staleLocal.absolutePath,
+                    localMatchesRemoteCid = false,
+                ),
+                encodeLocal = { error("must not re-upload stale local file when remote CID changed") },
+                fetchVerifiedRemote = { cid ->
+                    assertEquals("bafkreinewer", cid)
+                    ResolvedAvatar(remoteBytes, "image/jpeg")
+                },
+            )
+            assertArrayEquals(remoteBytes, resolved.bytes)
+        } finally {
+            staleLocal.delete()
+        }
+    }
+
+    @Test
     fun keepExistingRefusesSilentWipeWhenRemoteAvatarCannotBeFetched() {
         assertThrows(IllegalStateException::class.java) {
             resolveAvatarForSave(

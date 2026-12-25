@@ -298,9 +298,11 @@ fun PlayerScreen(
         focusManager.clearFocus()
     }
 
-    val advanceNext: () -> Unit = {
+    val advanceNext: (Boolean) -> Unit = { markCurrentSeen ->
         addNotes()
-        store.markSeen(listOf(items[currentIndex].id))
+        if (markCurrentSeen) {
+            store.markSeen(listOf(items[currentIndex].id))
+        }
         if (currentIndex + 1 < items.size) {
             currentIndex++
         } else {
@@ -317,7 +319,7 @@ fun PlayerScreen(
 
     LaunchedEffect(state.itemEnded) {
         if (state.itemEnded) {
-            advanceNext()
+            advanceNext(true)
         }
     }
 
@@ -375,7 +377,9 @@ fun PlayerScreen(
                         val width = size.width
                         when {
                             offset.x < width / 3f -> goPrevious()
-                            offset.x > width * 2f / 3f -> if (currentIndex + 1 < items.size) advanceNext()
+                            offset.x > width * 2f / 3f -> if (currentIndex + 1 < items.size) {
+                                advanceNext(!loadingItem && openError == null && state.playbackError == null)
+                            }
                             else -> state.togglePlay()
                         }
                     }
@@ -397,7 +401,7 @@ fun PlayerScreen(
                             Text("Retry")
                         }
                         if (currentIndex + 1 < items.size) {
-                            WaffleSecondaryButton(onClick = advanceNext, onDark = true) {
+                            WaffleSecondaryButton(onClick = { advanceNext(false) }, onDark = true) {
                                 Text("Skip")
                             }
                         }

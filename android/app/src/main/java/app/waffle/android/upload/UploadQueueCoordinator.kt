@@ -267,36 +267,53 @@ class UploadQueueCoordinator internal constructor(
     private val _pendingUploads = MutableStateFlow<List<PendingUpload>>(emptyList())
     val pendingUploads: StateFlow<List<PendingUpload>> = _pendingUploads.asStateFlow()
 
-    suspend fun activateAccount(session: SessionRecord, keyring: Keyring? = null) =
-        withContext(Dispatchers.IO) {
-            mutex.withLock {
-                if (activeDid == session.did && activeKeyAlias == session.keyAlias && backend != null) {
-                    if (keyring != null) backend?.attachKeyring(keyring)
-                    activeRefreshToken = session.refreshToken
-                    refreshPendingLocked()
-                    return@withLock
-                }
-                teardownLocked()
-                generation++
-                val opened = runCatching { openBackendLocked(session, generation) }
-                    .onFailure { logWarn("could not open UploadManager for ${session.did}", it) }
-                    .getOrNull() ?: return@withLock
-                if (keyring != null) opened.attachKeyring(keyring)
-                activeDid = session.did
-                activeKeyAlias = session.keyAlias
-                activeRefreshToken = session.refreshToken
-                backend = opened
+    suspend fun activateAccount(
+        session: SessionRecord,
+        keyring: Keyring? = null,
+        isStillActive: () -> Boolean = { true },
+    ) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!isStillActive()) return@withLock
+            if (activeDid == session.did && activeKeyAlias == session.keyAlias && backend != null) {
+                if (keyring != null) backend?.attachKeyring(keyring)
                 refreshPendingLocked()
-                if (_pendingUploads.value.any { !it.isFailed }) {
-                    scheduleAccountWork(session.did, session.keyAlias, false)
-                }
+                return@withLock
+            }
+            teardownLocked()
+            generation++
+            val opened = runCatching { openBackendLocked(session, generation) }
+                .onFailure { logWarn("could not open UploadManager for ${session.did}", it) }
+                .getOrNull() ?: return@withLock
+            if (!isStillActive()) {
+                try { opened.attachKeyring(null) } catch (_: Exception) {}
+                try { opened.close() } catch (_: Exception) {}
+                return@withLock
+            }
+            if (keyring != null) opened.attachKeyring(keyring)
+            activeDid = session.did
+            activeKeyAlias = session.keyAlias
+            activeRefreshToken = session.refreshToken
+            backend = opened
+            refreshPendingLocked()
+            if (_pendingUploads.value.any { !it.isFailed }) {
+                scheduleAccountWork(session.did, session.keyAlias, false)
             }
         }
+    }
 
     suspend fun onSignedOut() = withContext(Dispatchers.IO) {
         mutex.withLock {
             teardownLocked()
             generation++
+        }
+    }
+
+    suspend fun onSignedOutIfMatching(did: String, keyAlias: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (activeDid == did && activeKeyAlias == keyAlias) {
+                teardownLocked()
+                generation++
+            }
         }
     }
 
@@ -307,8 +324,11 @@ class UploadQueueCoordinator internal constructor(
         aspectWidth: Long,
         aspectHeight: Long,
     ): Result<String> = withContext(Dispatchers.IO) {
-        val result = mutex.withLock {
-            val active = ensureBackendLocked(session)
+        val current = sessionProvider()
+            ?.takeIf { it.did == session.did && it.keyAlias == session.keyAlias }
+            ?: session
+        mutex.withLock {
+            val active = ensureBackendLocked(current).backend
                 ?: return@withLock Result.failure<String>(
                     IllegalStateException("Upload manager is not ready."),
                 )
@@ -322,10 +342,9 @@ class UploadQueueCoordinator internal constructor(
             }.onSuccess { uploadId ->
                 cancelledIds.remove(uploadId)
                 refreshPendingLocked()
-                scheduleAccountWork(session.did, session.keyAlias, false)
+                scheduleAccountWork(current.did, current.keyAlias, false)
             }
         }
-        result
     }
 
     suspend fun cancelUpload(uploadId: String) = withContext(Dispatchers.IO) {
@@ -342,11 +361,15 @@ class UploadQueueCoordinator internal constructor(
     }
 
     suspend fun nudgePendingUploads(session: SessionRecord) = withContext(Dispatchers.IO) {
+        val current = sessionProvider()
+            ?.takeIf { it.did == session.did && it.keyAlias == session.keyAlias }
+            ?: session
         mutex.withLock {
-            if (ensureBackendLocked(session) == null) return@withLock
+            if (ensureBackendLocked(current).backend == null) return@withLock
             refreshPendingLocked()
             if (_pendingUploads.value.any { !it.isFailed }) {
-                scheduleAccountWork(session.did, session.keyAlias, true)
+                // Never use REPLACE: cancelling an in-flight Worker wastes the active step.
+                scheduleAccountWork(current.did, current.keyAlias, false)
             }
         }
     }
@@ -380,8 +403,10 @@ class UploadQueueCoordinator internal constructor(
 
                 // Step 1: Under lock, pick the next runnable job and mint a fresh request.
                 val stepPrep = mutex.withLock {
-                    val active = ensureBackendLocked(persisted)
-                        ?: return@withLock StepPrep.Failure(DrainOutcome.Retry)
+                    val opened = ensureBackendLocked(persisted)
+                    val active = opened.backend ?: return@withLock StepPrep.Failure(
+                        if (opened.permanentError) DrainOutcome.Skipped else DrainOutcome.Retry,
+                    )
                     val gen = generation
                     refreshPendingLocked()
                     val nextJob = _pendingUploads.value.firstOrNull { !it.isFailed && it.id !in cancelledIds }
@@ -406,8 +431,8 @@ class UploadQueueCoordinator internal constructor(
                     }
                     is StepPrep.Failure -> {
                         if (stepPrep.outcome == DrainOutcome.ReauthRequired) {
-                            val ignored = signOutMatching(targetDid, targetKeyAlias)
-                            onSignedOut()
+                            val signedOut = signOutMatching(targetDid, targetKeyAlias)
+                            if (signedOut) onSignedOutIfMatching(targetDid, targetKeyAlias)
                         }
                         return@withContext stepPrep.outcome
                     }
@@ -475,8 +500,8 @@ class UploadQueueCoordinator internal constructor(
                             StepCommit.Aborted -> return@withContext DrainOutcome.Skipped
                             StepCommit.Retry -> return@withContext DrainOutcome.Retry
                             StepCommit.ReauthRequired -> {
-                                val ignored = signOutMatching(targetDid, targetKeyAlias)
-                                onSignedOut()
+                                val signedOut = signOutMatching(targetDid, targetKeyAlias)
+                                if (signedOut) onSignedOutIfMatching(targetDid, targetKeyAlias)
                                 return@withContext DrainOutcome.ReauthRequired
                             }
                             StepCommit.Continue -> Unit
@@ -496,21 +521,32 @@ class UploadQueueCoordinator internal constructor(
 
     private enum class StepCommit { Continue, Retry, ReauthRequired, Aborted }
 
-    private fun ensureBackendLocked(session: SessionRecord): UploadQueueBackend? {
+    private data class BackendOpenResult(
+        val backend: UploadQueueBackend?,
+        val permanentError: Boolean = false,
+    )
+
+    private fun ensureBackendLocked(session: SessionRecord): BackendOpenResult {
         if (activeDid == session.did && activeKeyAlias == session.keyAlias && backend != null) {
-            activeRefreshToken = session.refreshToken
-            return backend
+            return BackendOpenResult(backend)
         }
         teardownLocked()
         generation++
-        val opened = runCatching { openBackendLocked(session, generation) }
-            .onFailure { logWarn("could not open UploadManager for ${session.did}", it) }
-            .getOrNull() ?: return null
+        val opened = try {
+            openBackendLocked(session, generation)
+        } catch (e: IllegalStateException) {
+            // e.g. missing AndroidKeyStore DPoP key — retrying cannot recover.
+            logWarn("permanent failure opening UploadManager for ${session.did}", e)
+            return BackendOpenResult(null, permanentError = true)
+        } catch (e: Exception) {
+            logWarn("could not open UploadManager for ${session.did}", e)
+            return BackendOpenResult(null, permanentError = false)
+        }
         activeDid = session.did
         activeKeyAlias = session.keyAlias
         activeRefreshToken = session.refreshToken
         backend = opened
-        return opened
+        return BackendOpenResult(opened)
     }
 
     private fun openBackendLocked(session: SessionRecord, expectedGen: Long): UploadQueueBackend {
