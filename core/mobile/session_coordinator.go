@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 	"tangled.org/agbocsardi.com/sippy/core/waffle"
@@ -36,6 +38,73 @@ type SessionCoordinator struct {
 	prover     *dpop.Prover
 	dpopSigner dpop.Signer
 	closeOnce  sync.Once
+}
+
+// accountFor builds the spaces account for sess using the coordinator's shared
+// DPoP prover.
+func (sc *SessionCoordinator) accountFor(sess *Session) spaces.Account {
+	return spaces.Account{
+		DID:       sess.DID,
+		PDS:       sess.PDSURL,
+		AccessJWT: sess.AccessToken,
+		DPoP:      sc.prover,
+	}
+}
+
+// resolveHandle resolves a handle to its DID through the coordinator's OAuth
+// client.
+func (sc *SessionCoordinator) resolveHandle(ctx context.Context, handle string) (string, error) {
+	if sc == nil || sc.oauth == nil {
+		return "", errors.New("mobile: no oauth client")
+	}
+	did, _, err := sc.oauth.ResolveHandle(ctx, handle)
+	return did, err
+}
+
+// dpopProof mints a DPoP proof for one upload request against endpoint using
+// the prover's cached nonce for origin.
+func (sc *SessionCoordinator) dpopProof(method, endpoint, origin, accessToken string) (string, error) {
+	if sc == nil || sc.prover == nil {
+		return "", errors.New("mobile: no DPoP prover")
+	}
+	return sc.prover.Proof(method, endpoint, sc.prover.Nonce(origin), accessToken)
+}
+
+// socialClient builds a public AppView client sharing the coordinator transport.
+func (sc *SessionCoordinator) socialClient() *social.Client {
+	return &social.Client{HTTP: sc.httpClient, BaseURL: social.PublicAppView}
+}
+
+// groupClient builds an atgrp client for host sharing the coordinator transport
+// and space client.
+func (sc *SessionCoordinator) groupClient(host string) *groups.Client {
+	return &groups.Client{HTTP: sc.httpClient, Spaces: sc.pds, Host: host}
+}
+
+// groupClientFor builds an atgrp client for configuredHost, or resolves the
+// owner's host when configuredHost is empty.
+func (sc *SessionCoordinator) groupClientFor(ctx context.Context, configuredHost, ownerDID string) (*groups.Client, error) {
+	if configuredHost != "" {
+		return sc.groupClient(configuredHost), nil
+	}
+	if sc.pds == nil || sc.pds.Resolve == nil {
+		return nil, waffle.ErrGroupHostRequired
+	}
+	origin, err := sc.pds.Resolve(ctx, ownerDID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", waffle.ErrGroupHostRequired, err)
+	}
+	return sc.groupClient(origin), nil
+}
+
+// syncEngine builds a sync engine over the coordinator's space client and,
+// when groupHost is set, the matching atgrp client.
+func (sc *SessionCoordinator) syncEngine(groupHost string, signer spaces.RequestSigner) *waffle.SyncEngine {
+	var grpClient *groups.Client
+	if groupHost != "" {
+		grpClient = sc.groupClient(groupHost)
+	}
+	return waffle.NewSyncEngine(sc.pds, grpClient, signer)
 }
 
 func validateSessionForCoordinator(session *Session) error {
@@ -248,12 +317,7 @@ func (sc *SessionCoordinator) ensureAccount(ctx context.Context, extraListener L
 		}
 	}
 	current := cloneSession(sc.session)
-	acct := spaces.Account{
-		DID:       current.DID,
-		PDS:       current.PDSURL,
-		AccessJWT: current.AccessToken,
-		DPoP:      sc.prover,
-	}
+	acct := sc.accountFor(current)
 	sc.mu.Unlock()
 	sc.notifyRotated(rotated, extraListener)
 	return acct, current, nil
@@ -277,12 +341,7 @@ func (sc *SessionCoordinator) forceRefresh(ctx context.Context, extraListener Li
 		return spaces.Account{}, nil, err
 	}
 	current := cloneSession(sc.session)
-	acct := spaces.Account{
-		DID:       current.DID,
-		PDS:       current.PDSURL,
-		AccessJWT: current.AccessToken,
-		DPoP:      sc.prover,
-	}
+	acct := sc.accountFor(current)
 	sc.mu.Unlock()
 	sc.notifyRotated(rotated, extraListener)
 	return acct, current, nil
