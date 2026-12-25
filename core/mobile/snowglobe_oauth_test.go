@@ -296,9 +296,16 @@ type snowglobeLogin struct {
 	// authorizeURL is the page the login started from; the provider checks it
 	// as the referrer of later same-origin navigations.
 	authorizeURL string
+	// redirectURI is the callback the client registered; the consent redirect
+	// must target it.
+	redirectURI string
 }
 
 func newSnowglobeLogin(t *testing.T, httpClient *http.Client) *snowglobeLogin {
+	return newSnowglobeLoginForRedirect(t, httpClient, snowglobeAndroidRedirect)
+}
+
+func newSnowglobeLoginForRedirect(t *testing.T, httpClient *http.Client, redirectURI string) *snowglobeLogin {
 	t.Helper()
 	// One cookie jar per attempt: each sign-in must look like a fresh browser,
 	// exactly as a first sign-in on a device does.
@@ -306,7 +313,7 @@ func newSnowglobeLogin(t *testing.T, httpClient *http.Client) *snowglobeLogin {
 	if err != nil {
 		t.Fatalf("cookie jar: %v", err)
 	}
-	return &snowglobeLogin{t: t, http: &http.Client{
+	return &snowglobeLogin{t: t, redirectURI: redirectURI, http: &http.Client{
 		Transport: httpClient.Transport,
 		Jar:       jar,
 		// Never follow the redirect to the app's callback URL: in production the
@@ -423,7 +430,7 @@ func (l *snowglobeLogin) follow(ctx context.Context, redirectURL string) string 
 	if err != nil {
 		l.t.Fatalf("parse callback URL: %v", err)
 	}
-	if !strings.HasPrefix(callbackURL, snowglobeAndroidRedirect+"?") {
+	if !strings.HasPrefix(callbackURL, l.redirectURI+"?") {
 		l.t.Fatalf("callback does not target the registered redirect: %s", parsed.Host+parsed.Path)
 	}
 	if parsed.Query().Get("code") == "" || parsed.Query().Get("state") == "" {

@@ -1,0 +1,152 @@
+#!/bin/sh
+# Provision the deterministic disposable Snowglobe accounts for the Go
+# two-account fixture (core/mobile/snowglobe_fixture_test.go).
+#
+# Usage:
+#   scripts/snowglobe-fixture-accounts [env-file]
+#
+# Run in the directory holding snowglobe.yml, or set SNOWGLOBE_DIR to it.
+# Set SNOWGLOBE_BIN if the snowglobe CLI is not on PATH. Relative env-file and
+# SNOWGLOBE_BIN paths resolve against the invoking directory before any cd,
+# and an env file inside this repository is refused. The default env file is
+# ${XDG_STATE_HOME:-$HOME/.local/state}/sippy/snowglobe-fixture.env.
+#
+# The script creates or finds two disposable accounts with Snowglobe's own
+# `snowglobe account` command:
+#   sippy-fixture-a on pds-a -> WAFFLE_SNOWGLOBE_ALICE_*
+#   sippy-fixture-b on pds-b -> WAFFLE_SNOWGLOBE_BOB_*
+# It writes HANDLE, IDENTIFIER, DID, PASSWORD, PDS and WAFFLE_SNOWGLOBE_PDS_A/B
+# lines to the mode-0600 env file. It never prints a password or token. Load
+# the file in the caller:
+#   set -a; . "$env_file"; set +a
+# and supply WAFFLE_SNOWGLOBE_PROXY and WAFFLE_SNOWGLOBE_CA separately.
+# The accounts are Snowglobe-local and disposable; never point this at real
+# accounts. Snowglobe has no account-delete command, so reruns reuse these
+# fixed account names rather than creating new ones.
+
+set -eu
+
+usage() {
+    echo "usage: $0 [env-file]" >&2
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
+        exit 0
+        ;;
+esac
+if [ "$#" -gt 1 ]; then
+    usage
+    exit 2
+fi
+
+original_dir=$(pwd -P)
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd -P)
+
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        /*) env_file=$1 ;;
+        *) env_file="$original_dir/$1" ;;
+    esac
+else
+    state_home=${XDG_STATE_HOME:-}
+    case "$state_home" in
+        /*) ;;
+        *) state_home="$HOME/.local/state" ;;
+    esac
+    env_file="$state_home/sippy/snowglobe-fixture.env"
+fi
+if command -v realpath >/dev/null 2>&1; then
+    env_file=$(realpath -m "$env_file")
+fi
+env_dir=$(dirname "$env_file")
+env_base=$(basename "$env_file")
+if [ -d "$env_dir" ]; then
+    env_dir=$(CDPATH= cd -- "$env_dir" && pwd -P)
+    env_file="$env_dir/$env_base"
+fi
+case "$env_file" in
+    "$repo_root"|"$repo_root"/*)
+        echo "snowglobe-fixture-accounts: refusing to write credentials inside the repository: $env_file" >&2
+        exit 2
+        ;;
+esac
+
+if [ -n "${SNOWGLOBE_BIN:-}" ]; then
+    case "$SNOWGLOBE_BIN" in
+        /*) snowglobe_bin=$SNOWGLOBE_BIN ;;
+        */*) snowglobe_bin="$original_dir/$SNOWGLOBE_BIN" ;;
+        *)
+            if command -v "$SNOWGLOBE_BIN" >/dev/null 2>&1; then
+                snowglobe_bin=$(command -v "$SNOWGLOBE_BIN")
+            else
+                snowglobe_bin="$original_dir/$SNOWGLOBE_BIN"
+            fi
+            ;;
+    esac
+elif command -v snowglobe >/dev/null 2>&1; then
+    snowglobe_bin=$(command -v snowglobe)
+else
+    echo "snowglobe-fixture-accounts: snowglobe CLI not found; put it on PATH or set SNOWGLOBE_BIN" >&2
+    exit 2
+fi
+if [ ! -x "$snowglobe_bin" ]; then
+    echo "snowglobe-fixture-accounts: snowglobe CLI is not executable: $snowglobe_bin" >&2
+    exit 2
+fi
+
+if [ -n "${SNOWGLOBE_DIR:-}" ]; then
+    if [ ! -f "$SNOWGLOBE_DIR/snowglobe.yml" ]; then
+        echo "snowglobe-fixture-accounts: SNOWGLOBE_DIR has no snowglobe.yml: $SNOWGLOBE_DIR" >&2
+        exit 2
+    fi
+    cd "$SNOWGLOBE_DIR"
+elif [ ! -f snowglobe.yml ]; then
+    echo "snowglobe-fixture-accounts: run from the folder with snowglobe.yml or set SNOWGLOBE_DIR" >&2
+    exit 2
+fi
+
+(umask 077; mkdir -p "$env_dir")
+(umask 077; touch "$env_file")
+chmod 600 "$env_file"
+
+account() {
+    name=$1
+    prefix=$2
+    pds=$3
+    (unset SNOWGLOBE_DIR SNOWGLOBE_BIN; ACCOUNTS_FILE="$env_file" "$snowglobe_bin" account "$name" "$prefix" "$pds")
+}
+
+# Keep aliases for the keys the fixture and README use.
+set_env_alias() {
+    source_key=$1
+    target_key=$2
+    if ! value=$(awk -F= -v key="$source_key" '$1 == key { print substr($0, length(key) + 2); exit }' "$env_file"); then
+        echo "snowglobe-fixture-accounts: cannot read $source_key from $env_file" >&2
+        exit 1
+    fi
+    if [ -z "$value" ]; then
+        echo "snowglobe-fixture-accounts: snowglobe account did not record $source_key" >&2
+        exit 1
+    fi
+    tmp="${env_file}.tmp.$$"
+    trap 'rm -f "$tmp"' EXIT HUP INT TERM
+    (umask 077
+        awk -v pat="^${target_key}=" '$0 !~ pat' "$env_file" > "$tmp"
+        printf '%s=%s\n' "$target_key" "$value" >> "$tmp")
+    chmod 600 "$tmp"
+    mv "$tmp" "$env_file"
+    trap - EXIT HUP INT TERM
+}
+
+account sippy-fixture-a WAFFLE_SNOWGLOBE_ALICE pds-a
+account sippy-fixture-b WAFFLE_SNOWGLOBE_BOB pds-b
+set_env_alias WAFFLE_SNOWGLOBE_ALICE_HANDLE WAFFLE_SNOWGLOBE_ALICE_IDENTIFIER
+set_env_alias WAFFLE_SNOWGLOBE_BOB_HANDLE WAFFLE_SNOWGLOBE_BOB_IDENTIFIER
+set_env_alias WAFFLE_SNOWGLOBE_ALICE_PDS WAFFLE_SNOWGLOBE_PDS_A
+set_env_alias WAFFLE_SNOWGLOBE_BOB_PDS WAFFLE_SNOWGLOBE_PDS_B
+
+echo "wrote $env_file"

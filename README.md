@@ -83,3 +83,7 @@ The live sign-in test takes the network's `WAFFLE_SNOWGLOBE_PROXY` and
 `_ALICE_PASSWORD`, `_BOB_IDENTIFIER` and `_BOB_PASSWORD` (handles or DIDs; Alice
 on pds-a, Bob on pds-b). Optional: `WAFFLE_PLC_URL`, `WAFFLE_SNOWGLOBE_PDS_A`,
 `_PDS_B`, `_ALICE_DID`. Without the proxy it skips; with it, missing values fail.
+`scripts/snowglobe-fixture-accounts` provisions the deterministic disposable
+accounts for the two-account fixture and writes those variables plus
+`WAFFLE_SNOWGLOBE_PDS_A`/`_PDS_B` to a mode-0600 env file without printing
+passwords (see `docs/dev-snowglobe.md`).
