@@ -385,6 +385,7 @@ actor UploadCoordinator {
         for event in buffered {
             await handleCompletion(event)
         }
+        guard !isClosed else { throw CancellationError() }
 
         let stagingPath = stagingDir.path(percentEncoded: false)
         let uploadID = try await runUploadBlocking(UploadBox {

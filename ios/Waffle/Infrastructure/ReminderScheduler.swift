@@ -53,12 +53,21 @@ actor ReminderScheduler {
     static let identifierPrefix = "app.waffle.reminder."
 
     private let center: ReminderNotificationCenter
+    /// Monotonic token incremented on every `clearPending` and `schedule` so
+    /// reentrant awaits can never let a superseded schedule overwrite a newer
+    /// schedule or re-add reminders after sign-out.
+    private var operationToken: UInt64 = 0
 
     init(center: ReminderNotificationCenter? = nil) {
         self.center = center ?? SystemReminderCenter()
     }
 
     func clearPending() async {
+        operationToken &+= 1
+        await removeExistingReminders()
+    }
+
+    private func removeExistingReminders() async {
         let ids = await center.pendingIdentifiers()
             .filter { $0.hasPrefix(Self.identifierPrefix) }
         await center.removePending(identifiers: ids)
@@ -70,17 +79,22 @@ actor ReminderScheduler {
         timeZone: TimeZone,
         now: Date = .now
     ) async {
+        operationToken &+= 1
+        let myToken = operationToken
+
         // Always clear stale pending reminders first — even if authorization
         // was subsequently denied or revoked.
-        await clearPending()
+        await removeExistingReminders()
+        guard myToken == operationToken else { return }
 
         let status = await center.authorizationStatus()
+        guard myToken == operationToken else { return }
         switch status {
         case .authorized, .provisional, .ephemeral:
             break
         case .notDetermined:
             let granted = await center.requestAuthorization()
-            guard granted else { return }
+            guard myToken == operationToken, granted else { return }
         default:
             return
         }
@@ -91,6 +105,7 @@ actor ReminderScheduler {
         let minute = max(0, min(59, minutesFromMidnight % 60))
 
         for (index, midnight) in dueDayMidnights.enumerated() {
+            guard myToken == operationToken else { return }
             var components = calendar.dateComponents([.year, .month, .day], from: midnight)
             components.hour = hour
             components.minute = minute
@@ -106,6 +121,10 @@ actor ReminderScheduler {
                 body: "Record a short video for your friends.",
                 dateMatching: components
             )
+            guard myToken == operationToken else {
+                await removeExistingReminders()
+                return
+            }
         }
     }
 }
