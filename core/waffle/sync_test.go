@@ -332,9 +332,68 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		write(http.StatusOK, map[string]any{"members": members})
 	case "/xrpc/com.atproto.simplespace.putMember":
+		var req struct {
+			Space string `json:"space"`
+			DID   string `json:"did"`
+			Read  bool   `json:"read"`
+			Write bool   `json:"write"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		list := f.members[req.Space]
+		updated := false
+		for i := range list {
+			if list[i].DID == req.DID {
+				list[i].Read = req.Read
+				list[i].Write = req.Write
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			list = append(list, spaces.Member{DID: req.DID, Read: req.Read, Write: req.Write})
+		}
+		f.members[req.Space] = list
+		f.mu.Unlock()
 		write(http.StatusOK, map[string]any{})
 	case "/xrpc/com.atproto.simplespace.removeMember":
+		var req struct {
+			Space string `json:"space"`
+			DID   string `json:"did"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		var kept []spaces.Member
+		for _, m := range f.members[req.Space] {
+			if m.DID != req.DID {
+				kept = append(kept, m)
+			}
+		}
+		f.members[req.Space] = kept
+		f.mu.Unlock()
 		write(http.StatusOK, map[string]any{})
+	case "/xrpc/com.atproto.simplespace.deleteSpace":
+		var req struct {
+			Space string `json:"space"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		delete(f.members, req.Space)
+		f.mu.Unlock()
+		write(http.StatusOK, map[string]any{})
+	case "/xrpc/com.atproto.repo.putRecord":
+		var req struct {
+			Repo       string          `json:"repo"`
+			Collection string          `json:"collection"`
+			RKey       string          `json:"rkey"`
+			Record     json.RawMessage `json:"record"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.addPublicRecord(req.Repo, req.Collection, req.RKey, req.Record)
+		write(http.StatusOK, map[string]any{
+			"uri": "at://" + req.Repo + "/" + req.Collection + "/" + req.RKey,
+			"cid": "cid-public-" + req.RKey,
+		})
 	case "/xrpc/com.atproto.repo.uploadBlob":
 		cid, err := blob.CIDForRaw(bytes.NewReader(body))
 		if err != nil {

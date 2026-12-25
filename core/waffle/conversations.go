@@ -9,16 +9,61 @@ import (
 // not allow the requested lifecycle operation.
 var ErrPermissionDenied = errors.New("waffle: permission denied")
 
-// ConversationRole returns actorDID's standing in a conversation owned by
-// ownerDID. Empty actorDID yields no role.
-func ConversationRole(ownerDID, actorDID string) Role {
-	if actorDID == "" {
+// IsValidDID reports whether did conforms to strict AT Protocol DID syntax:
+// "did:<method>:<id>" with lowercase ASCII method, non-empty ASCII printable
+// identifier characters, no whitespace/control/slash/query/fragment, max 2048 bytes.
+func IsValidDID(did string) bool {
+	if len(did) < len("did:a:b") || len(did) > 2048 {
+		return false
+	}
+	if !strings.HasPrefix(did, "did:") {
+		return false
+	}
+	rest := did[len("did:"):]
+	sep := strings.IndexByte(rest, ':')
+	if sep <= 0 || sep == len(rest)-1 {
+		return false
+	}
+	method := rest[:sep]
+	for i := 0; i < len(method); i++ {
+		c := method[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	id := rest[sep+1:]
+	if id[len(id)-1] == ':' || id[len(id)-1] == '%' {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_' || c == ':' || c == '%'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// MemberRole returns actorDID's standing in a conversation owned by ownerDID
+// when membership is known. Non-members hold no role ("").
+func MemberRole(ownerDID, actorDID string, isMember bool) Role {
+	if !isMember || actorDID == "" {
 		return ""
 	}
 	if ownerDID != "" && actorDID == ownerDID {
 		return RoleOwner
 	}
 	return RoleMember
+}
+
+// ConversationRole returns actorDID's standing assuming actorDID is a known
+// member of a conversation owned by ownerDID. Empty actorDID yields no role.
+func ConversationRole(ownerDID, actorDID string) Role {
+	return MemberRole(ownerDID, actorDID, actorDID != "")
 }
 
 // Kind is a conversation kind. It is an alias of string so the shared

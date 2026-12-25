@@ -71,7 +71,9 @@ and the 1216-byte hybrid key encoding via `groupkeys.VerifyPublicKey`.
 ## Personal space (`app.sippy.temp.personal`, `key: literal:self`)
 
 - `app.sippy.temp.bookmark` (`rkey: tid`): cold membership record (`space`
-  `at:space/...` URI ≤ 512 bytes, `joinedAt`, optional `muted` and `archived`).
+  `at:space/...` URI ≤ 512 bytes, `joinedAt`, optional `muted`, `archived`,
+  `kind` (`direct`/`group`), `peerDid` for 1:1 identity across cache clears and
+  withdrawals, and `memberDids` for non-owner group sync hints).
 - `app.sippy.temp.readState` (`rkey: tid`, matching its `bookmark` `rkey`):
   hot unread cursor (`lastSeenAt`).
 - `app.sippy.temp.keyBackup` (`rkey: literal:self`): encrypted PQ keyring

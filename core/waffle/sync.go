@@ -32,6 +32,9 @@ const (
 	// tidAlphabet and tidLength follow the AT Protocol TID syntax.
 	tidAlphabet = "234567abcdefghijklmnopqrstuvwxyz"
 	tidLength   = 13
+
+	atgrpMembersSpaceType     = "org.atgrp.members"
+	atgrpMembershipCollection = "org.atgrp.membership"
 )
 
 var (
@@ -98,19 +101,36 @@ func personalSpaceURI(did string) string {
 	return "at:space/" + did + "/" + SpaceTypePersonal + "/" + rkeySelf
 }
 
+func validSpaceKey(key string) bool {
+	if len(key) == 0 || len(key) > 512 || key == "." || key == ".." {
+		return false
+	}
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		ok := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '-' || c == '_' || c == '~' || c == ':'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // parseConversationSpace extracts the owner DID and space key from either
 // at:space/<owner>/<type>/<key> or at://<owner>/space/<type>/<key>.
 func parseConversationSpace(uri string) (owner, key string, ok bool) {
 	if strings.HasPrefix(uri, "at:space/") {
 		parts := strings.Split(strings.TrimPrefix(uri, "at:space/"), "/")
-		if len(parts) == 3 && strings.HasPrefix(parts[0], "did:") && parts[1] == SpaceType && parts[2] != "" {
+		if len(parts) == 3 && IsValidDID(parts[0]) && parts[1] == SpaceType && validSpaceKey(parts[2]) {
 			return parts[0], parts[2], true
 		}
 		return "", "", false
 	}
 	if strings.HasPrefix(uri, "at://") {
 		parts := strings.Split(strings.TrimPrefix(uri, "at://"), "/")
-		if len(parts) == 4 && strings.HasPrefix(parts[0], "did:") && parts[1] == "space" && parts[2] == SpaceType && parts[3] != "" {
+		if len(parts) == 4 && IsValidDID(parts[0]) && parts[1] == "space" && parts[2] == SpaceType && validSpaceKey(parts[3]) {
 			return parts[0], parts[3], true
 		}
 	}
@@ -271,20 +291,7 @@ func ParseVideoID(id string) (space, authorDID, rkey string, ok bool) {
 }
 
 func validVideoAuthorDID(did string) bool {
-	if !strings.HasPrefix(did, "did:") || strings.TrimSpace(did) != did {
-		return false
-	}
-	rest := did[len("did:"):]
-	sep := strings.IndexByte(rest, ':')
-	if sep <= 0 || sep == len(rest)-1 {
-		return false
-	}
-	for i := 0; i < len(did); i++ {
-		if did[i] <= 0x20 || did[i] == 0x7f || did[i] == '|' || did[i] == '/' {
-			return false
-		}
-	}
-	return true
+	return IsValidDID(did)
 }
 
 func validVideoRKey(rkey string) bool {
@@ -325,12 +332,14 @@ func conversationKind(ownerDID string, members []string, title string) Kind {
 
 // discoverMembers returns the member DIDs to read for a conversation space.
 // An owner can list members directly; anyone else falls back to the owner,
-// the viewer, previously known members and any DIDs supplied as hints.
+// the viewer, previously known members and any DIDs supplied as hints. All
+// candidate DIDs are strictly validated so malformed untrusted hints never
+// break Sync.
 func (e *SyncEngine) discoverMembers(ctx context.Context, viewer spaces.Account, space, ownerDID string, cred spaces.Credential, hints []string) []string {
 	seen := make(map[string]struct{})
 	members := make([]string, 0, 2+len(hints))
 	add := func(did string) {
-		if did == "" {
+		if !IsValidDID(did) {
 			return
 		}
 		if _, ok := seen[did]; ok {
@@ -348,27 +357,80 @@ func (e *SyncEngine) discoverMembers(ctx context.Context, viewer spaces.Account,
 		add(did)
 	}
 	if viewer.DID == ownerDID {
-		cursor := ""
-		seenCursors := make(map[string]struct{})
-		for page := 0; page < maxListPages; page++ {
-			listed, next, err := e.PDS.ListMembers(ctx, viewer, space, cursor)
-			if err != nil {
-				break
-			}
+		if listed, err := e.listAllMembersStrict(ctx, viewer, space); err == nil {
 			for _, member := range listed {
 				add(member.DID)
 			}
-			if next == "" {
-				break
-			}
-			if _, repeated := seenCursors[next]; repeated || next == cursor {
-				break
-			}
-			seenCursors[next] = struct{}{}
-			cursor = next
 		}
 	}
 	return members
+}
+
+// listAllMembersStrict paginates simplespace.listMembers and propagates every
+// error, cursor cycle, or page limit instead of returning partial membership.
+func (e *SyncEngine) listAllMembersStrict(ctx context.Context, owner spaces.Account, space string) ([]spaces.Member, error) {
+	var out []spaces.Member
+	cursor := ""
+	seenCursors := make(map[string]struct{})
+	for page := 0; page < maxListPages; page++ {
+		listed, next, err := e.PDS.ListMembers(ctx, owner, space, cursor)
+		if err != nil {
+			return nil, fmt.Errorf("waffle: listMembers: %w", err)
+		}
+		out = append(out, listed...)
+		if next == "" {
+			return out, nil
+		}
+		if _, repeated := seenCursors[next]; repeated || next == cursor {
+			return nil, errors.New("waffle: listMembers cursor cycle detected")
+		}
+		seenCursors[next] = struct{}{}
+		cursor = next
+	}
+	return nil, errors.New("waffle: listMembers exceeded page limit")
+}
+
+// listAtgrpMembersStrict reads the authoritative membership list from an atgrp
+// group's org.atgrp.members space.
+func (e *SyncEngine) listAtgrpMembersStrict(ctx context.Context, actor spaces.Account, groupDID string) ([]string, error) {
+	membersSpace := "at:space/" + groupDID + "/" + atgrpMembersSpaceType + "/" + rkeySelf
+	cred, err := e.PDS.GetSpaceCredential(ctx, actor, membersSpace, e.Signer)
+	if err != nil {
+		return nil, fmt.Errorf("waffle: group members credential: %w", err)
+	}
+	records, err := e.listAll(ctx, cred, groupDID, atgrpMembershipCollection)
+	if err != nil {
+		return nil, fmt.Errorf("waffle: list group memberships: %w", err)
+	}
+	seen := make(map[string]struct{}, len(records))
+	out := make([]string, 0, len(records))
+	for _, rec := range records {
+		if !IsValidDID(rec.RKey) {
+			continue
+		}
+		if _, dup := seen[rec.RKey]; dup {
+			continue
+		}
+		seen[rec.RKey] = struct{}{}
+		out = append(out, rec.RKey)
+	}
+	return out, nil
+}
+
+func atgrpRoleFromViewerRoles(roles []string) Role {
+	isMember := false
+	for _, r := range roles {
+		switch strings.ToLower(strings.TrimSpace(r)) {
+		case "owner", "admin":
+			return RoleOwner
+		case "member":
+			isMember = true
+		}
+	}
+	if isMember {
+		return RoleMember
+	}
+	return ""
 }
 
 // Sync reads the viewer's personal-space bookmarks and readState, then reads
@@ -446,7 +508,22 @@ func (e *SyncEngine) Sync(ctx context.Context, viewer spaces.Account) (*SyncResu
 			}
 			return nil, fmt.Errorf("waffle: sync space %s credential: %w", bm.rec.Space, err)
 		}
-		members := e.discoverMembers(ctx, viewer, bm.rec.Space, owner, cred, e.KnownMembers[bm.rec.Space])
+		hints := make([]string, 0, len(e.KnownMembers[bm.rec.Space])+len(bm.rec.MemberDIDs))
+		hints = append(hints, e.KnownMembers[bm.rec.Space]...)
+		hints = append(hints, bm.rec.MemberDIDs...)
+		var members []string
+		isAtgrp := false
+		if e.Groups != nil && owner != viewer.DID {
+			if _, gerr := e.Groups.GetGroup(ctx, viewer, owner); gerr == nil {
+				isAtgrp = true
+				if gm, merr := e.listAtgrpMembersStrict(ctx, viewer, owner); merr == nil {
+					members = gm
+				}
+			}
+		}
+		if len(members) == 0 {
+			members = e.discoverMembers(ctx, viewer, bm.rec.Space, owner, cred, hints)
+		}
 		var settingsEntries []MemberSettings
 		var conversationVideos []snapshot.Video
 
@@ -500,10 +577,16 @@ func (e *SyncEngine) Sync(ctx context.Context, viewer spaces.Account) (*SyncResu
 				days = append(days, time.Weekday(day))
 			}
 		}
+		kind := conversationKind(owner, members, title)
+		if isAtgrp {
+			kind = KindGroup
+		} else if bm.rec.Kind != "" {
+			kind = bm.rec.Kind
+		}
 		since, _ := time.Parse(time.RFC3339Nano, bm.rec.JoinedAt)
 		snap.Conversations = append(snap.Conversations, snapshot.Conversation{
 			ID:         bm.rec.Space,
-			Kind:       conversationKind(owner, members, title),
+			Kind:       kind,
 			Title:      title,
 			OwnerDID:   owner,
 			MemberDIDs: members,
@@ -680,17 +763,75 @@ func weekdaysFromInts(days []int) []time.Weekday {
 }
 
 func validMemberDID(did string) bool {
-	return strings.HasPrefix(strings.ToLower(did), "did:") &&
-		len(did) > len("did:") &&
-		!strings.ContainsAny(did, " \t\r\n/")
+	return IsValidDID(did)
 }
 
-func (e *SyncEngine) inspectConversation(ctx context.Context, actor spaces.Account, space, ownerDID string, memberHints []string) (Kind, SettingsRecord, bool, []string, error) {
-	cred, err := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer)
-	if err != nil {
-		return "", SettingsRecord{}, false, nil, fmt.Errorf("waffle: conversation credential: %w", err)
+func containsDID(list []string, target string) bool {
+	for _, did := range list {
+		if did == target {
+			return true
+		}
 	}
-	members := e.discoverMembers(ctx, actor, space, ownerDID, cred, memberHints)
+	return false
+}
+
+func filterValidDIDs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, did := range in {
+		if !IsValidDID(did) {
+			continue
+		}
+		if _, dup := seen[did]; dup {
+			continue
+		}
+		seen[did] = struct{}{}
+		out = append(out, did)
+	}
+	return out
+}
+
+type spaceAuthority struct {
+	isAtgrp     bool
+	groupDID    string
+	role        Role
+	kind        Kind
+	members     []string
+	settings    SettingsRecord
+	hasSettings bool
+}
+
+func (e *SyncEngine) findPersonalBookmark(ctx context.Context, actor spaces.Account, space string) (personal string, rkey string, rec BookmarkRecord, found bool, err error) {
+	personal, cred, ok, err := e.personalCredential(ctx, actor, false)
+	if err != nil {
+		return "", "", BookmarkRecord{}, false, err
+	}
+	if !ok {
+		return "", "", BookmarkRecord{}, false, nil
+	}
+	records, err := e.listAll(ctx, cred, actor.DID, CollectionBookmark)
+	if err != nil {
+		if ignorableSpaceError(err) {
+			return personal, "", BookmarkRecord{}, false, nil
+		}
+		return "", "", BookmarkRecord{}, false, fmt.Errorf("waffle: list bookmarks: %w", err)
+	}
+	for _, record := range records {
+		bm, valid := decodeBookmark(record.Value)
+		if !valid {
+			continue
+		}
+		if bm.Space == space {
+			return personal, record.RKey, bm, true, nil
+		}
+	}
+	return personal, "", BookmarkRecord{}, false, nil
+}
+
+func (e *SyncEngine) readSettingsForMembers(ctx context.Context, cred spaces.Credential, members []string) (SettingsRecord, bool, error) {
 	var entries []MemberSettings
 	for _, member := range members {
 		records, err := e.listAll(ctx, cred, member, CollectionSettings)
@@ -698,7 +839,7 @@ func (e *SyncEngine) inspectConversation(ctx context.Context, actor spaces.Accou
 			if ignorableSpaceError(err) {
 				continue
 			}
-			return "", SettingsRecord{}, false, nil, err
+			return SettingsRecord{}, false, err
 		}
 		for _, record := range records {
 			if rec, valid := decodeSettings(record.Value); valid {
@@ -706,19 +847,257 @@ func (e *SyncEngine) inspectConversation(ctx context.Context, actor spaces.Accou
 			}
 		}
 	}
-	settings, found := ResolveSettings(entries)
-	return conversationKind(ownerDID, members, settings.Title), settings, found, members, nil
+	rec, found := ResolveSettings(entries)
+	return rec, found, nil
+}
+
+// resolveSpaceAuthority determines whether space is atgrp-owned or user-owned,
+// resolves actor's authoritative role and conversation kind, and collects
+// member DIDs and settings. When requireAuthoritativeMembers is true, member
+// listing errors fail closed rather than falling back to partial lists.
+func (e *SyncEngine) resolveSpaceAuthority(ctx context.Context, actor spaces.Account, space string, memberHints []string, requireAuthoritativeMembers bool) (spaceAuthority, error) {
+	ownerDID, _, ok := parseConversationSpace(space)
+	if !ok {
+		return spaceAuthority{}, fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	if !IsValidDID(actor.DID) {
+		return spaceAuthority{}, errors.New("waffle: invalid actor DID")
+	}
+
+	// Case 1: atgrp-owned group space (group DID != actor DID and Groups client configured).
+	if e.Groups != nil && ownerDID != actor.DID {
+		info, err := e.Groups.GetGroup(ctx, actor, ownerDID)
+		if err == nil {
+			role := atgrpRoleFromViewerRoles(info.ViewerRoles)
+			auth := spaceAuthority{
+				isAtgrp:  true,
+				groupDID: ownerDID,
+				role:     role,
+				kind:     KindGroup,
+			}
+			members, merr := e.listAtgrpMembersStrict(ctx, actor, ownerDID)
+			if merr != nil {
+				if requireAuthoritativeMembers {
+					return spaceAuthority{}, merr
+				}
+				members = filterValidDIDs(append([]string{actor.DID}, memberHints...))
+			}
+			auth.members = members
+			if cred, cerr := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer); cerr == nil {
+				if settings, found, serr := e.readSettingsForMembers(ctx, cred, members); serr == nil {
+					auth.settings = settings
+					auth.hasSettings = found
+				}
+			}
+			return auth, nil
+		}
+		if !errors.Is(err, spaces.ErrNotFound) {
+			return spaceAuthority{}, fmt.Errorf("waffle: get group %s: %w", ownerDID, err)
+		}
+	}
+
+	// Case 2: user-owned simplespace.
+	cred, err := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer)
+	if err != nil {
+		return spaceAuthority{}, fmt.Errorf("waffle: conversation credential: %w", err)
+	}
+
+	var members []string
+	var role Role
+	if actor.DID == ownerDID {
+		role = RoleOwner
+		listed, lerr := e.listAllMembersStrict(ctx, actor, space)
+		if lerr != nil {
+			if requireAuthoritativeMembers {
+				return spaceAuthority{}, lerr
+			}
+		} else {
+			raw := make([]string, 0, len(listed)+1)
+			raw = append(raw, ownerDID)
+			for _, m := range listed {
+				raw = append(raw, m.DID)
+			}
+			members = filterValidDIDs(raw)
+		}
+		if len(members) == 0 {
+			members = e.discoverMembers(ctx, actor, space, ownerDID, cred, memberHints)
+		}
+	} else {
+		role = RoleMember
+		members = e.discoverMembers(ctx, actor, space, ownerDID, cred, memberHints)
+	}
+
+	settings, hasSettings, err := e.readSettingsForMembers(ctx, cred, members)
+	if err != nil {
+		return spaceAuthority{}, err
+	}
+
+	// Authoritative kind resolution:
+	// 1. Personal bookmark's explicit Kind (owner-only personal space; peers cannot tamper).
+	// 2. For owner without bookmark Kind: check ONLY owner's own settings record
+	//    (never a peer's mutable title), failing closed to KindDirect unless
+	//    owner set a non-blank title or member count > 2.
+	// 3. For non-owner without bookmark Kind: infer from resolved settings + members.
+	var kind Kind
+	if _, _, bm, foundBM, berr := e.findPersonalBookmark(ctx, actor, space); berr == nil && foundBM && bm.Kind != "" {
+		kind = bm.Kind
+	} else if actor.DID == ownerDID {
+		ownerSettings, ownerFound, serr := e.readSettingsForMembers(ctx, cred, []string{ownerDID})
+		if serr != nil {
+			return spaceAuthority{}, serr
+		}
+		if ownerFound && strings.TrimSpace(ownerSettings.Title) != "" {
+			kind = KindGroup
+		} else if !ownerFound && len(members) > 2 {
+			kind = KindGroup
+		} else {
+			kind = KindDirect
+		}
+	} else {
+		kind = conversationKind(ownerDID, members, settings.Title)
+	}
+
+	return spaceAuthority{
+		isAtgrp:     false,
+		role:        role,
+		kind:        kind,
+		members:     members,
+		settings:    settings,
+		hasSettings: hasSettings,
+	}, nil
+}
+
+// StartDirectSpace opens or creates the single 1:1 conversation for
+// (actor.DID, peerDID) by scanning actor's authoritative personal-space
+// bookmarks first (so deduplication holds even when local cache is empty or
+// after peer withdrawal).
+func (e *SyncEngine) StartDirectSpace(ctx context.Context, actor spaces.Account, peerDID string, days []int) (snapshot.Conversation, error) {
+	if err := e.validate(); err != nil {
+		return snapshot.Conversation{}, err
+	}
+	if !IsValidDID(actor.DID) {
+		return snapshot.Conversation{}, errors.New("waffle: StartDirectSpace needs a valid actor DID")
+	}
+	peerDID = strings.TrimSpace(peerDID)
+	if !validMemberDID(peerDID) {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: invalid peer DID %q", peerDID)
+	}
+	if peerDID == actor.DID {
+		return snapshot.Conversation{}, errors.New("waffle: cannot start a direct conversation with yourself")
+	}
+
+	personal, pcred, hasPersonal, err := e.personalCredential(ctx, actor, false)
+	if err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: check personal space: %w", err)
+	}
+	if hasPersonal {
+		records, lerr := e.listAll(ctx, pcred, actor.DID, CollectionBookmark)
+		if lerr != nil && !ignorableSpaceError(lerr) {
+			return snapshot.Conversation{}, fmt.Errorf("waffle: list bookmarks: %w", lerr)
+		}
+		for _, record := range records {
+			bm, valid := decodeBookmark(record.Value)
+			if !valid {
+				continue
+			}
+			ownerDID, _, validSpace := parseConversationSpace(bm.Space)
+			if !validSpace {
+				continue
+			}
+			matchesOwnerDirect := ownerDID == actor.DID && bm.Kind == KindDirect && bm.PeerDID == peerDID
+			matchesPeerDirect := ownerDID == peerDID && (bm.Kind == KindDirect || (bm.Kind == "" && bm.PeerDID == peerDID))
+			if !matchesOwnerDirect && !matchesPeerDirect {
+				// Legacy owner-owned direct bookmark without Kind/PeerDID: check
+				// live member list and owner settings if owner == actor.
+				if ownerDID == actor.DID && bm.Kind == "" {
+					if listed, merr := e.listAllMembersStrict(ctx, actor, bm.Space); merr == nil {
+						hasPeer := false
+						for _, m := range listed {
+							if m.DID == peerDID {
+								hasPeer = true
+								break
+							}
+						}
+						if hasPeer && len(listed) <= 2 {
+							if cred, cerr := e.PDS.GetSpaceCredential(ctx, actor, bm.Space, e.Signer); cerr == nil {
+								oset, ofound, _ := e.readSettingsForMembers(ctx, cred, []string{actor.DID})
+								if !ofound || strings.TrimSpace(oset.Title) == "" {
+									matchesOwnerDirect = true
+								}
+							}
+						}
+					}
+				}
+			}
+			if matchesOwnerDirect {
+				// Owner re-starting existing 1:1: re-issue space access and unarchive bookmark.
+				if err := e.PDS.PutMember(ctx, actor, bm.Space, peerDID, true, true); err != nil {
+					return snapshot.Conversation{}, fmt.Errorf("waffle: grant peer access: %w", err)
+				}
+				if bm.Archived || bm.Kind != KindDirect || bm.PeerDID != peerDID {
+					updated := bm
+					updated.Archived = false
+					updated.Kind = KindDirect
+					updated.PeerDID = peerDID
+					if _, err := e.PDS.PutRecord(ctx, actor, personal, CollectionBookmark, record.RKey, updated); err != nil {
+						return snapshot.Conversation{}, fmt.Errorf("waffle: update bookmark: %w", err)
+					}
+				}
+				var convDays []time.Weekday
+				if cred, cerr := e.PDS.GetSpaceCredential(ctx, actor, bm.Space, e.Signer); cerr == nil {
+					if settings, found, serr := e.readSettingsForMembers(ctx, cred, []string{actor.DID, peerDID}); serr == nil && found {
+						convDays = weekdaysFromInts(settings.Days)
+					}
+				}
+				since, _ := time.Parse(time.RFC3339Nano, bm.JoinedAt)
+				return snapshot.Conversation{
+					ID:         bm.Space,
+					Kind:       KindDirect,
+					Title:      "",
+					OwnerDID:   actor.DID,
+					MemberDIDs: []string{actor.DID, peerDID},
+					Days:       convDays,
+					Since:      since.UTC(),
+				}, nil
+			}
+			if matchesPeerDirect {
+				// Peer owns the 1:1: verify viewer still holds space access.
+				cred, cerr := e.PDS.GetSpaceCredential(ctx, actor, bm.Space, e.Signer)
+				if cerr != nil {
+					if errors.Is(cerr, spaces.ErrForbidden) || errors.Is(cerr, spaces.ErrNotFound) {
+						return snapshot.Conversation{}, fmt.Errorf("waffle: direct conversation was withdrawn; owner must re-invite: %w", ErrPermissionDenied)
+					}
+					return snapshot.Conversation{}, cerr
+				}
+				var convDays []time.Weekday
+				if settings, found, serr := e.readSettingsForMembers(ctx, cred, []string{peerDID, actor.DID}); serr == nil && found {
+					convDays = weekdaysFromInts(settings.Days)
+				}
+				since, _ := time.Parse(time.RFC3339Nano, bm.JoinedAt)
+				return snapshot.Conversation{
+					ID:         bm.Space,
+					Kind:       KindDirect,
+					Title:      "",
+					OwnerDID:   peerDID,
+					MemberDIDs: []string{peerDID, actor.DID},
+					Days:       convDays,
+					Since:      since.UTC(),
+				}, nil
+			}
+		}
+	}
+	return e.CreateDirectSpace(ctx, actor, peerDID, days)
 }
 
 // CreateDirectSpace creates a 1:1 conversation space (empty title), grants
-// peerDID read and write access, bookmarks it in the owner's personal space,
-// and returns the resulting snapshot conversation.
+// peerDID read and write access, bookmarks it in the owner's personal space
+// with explicit direct kind + peerDid, and cleans up the space on partial failure.
 func (e *SyncEngine) CreateDirectSpace(ctx context.Context, owner spaces.Account, peerDID string, days []int) (snapshot.Conversation, error) {
 	if err := e.validate(); err != nil {
 		return snapshot.Conversation{}, err
 	}
-	if strings.TrimSpace(owner.DID) == "" {
-		return snapshot.Conversation{}, errors.New("waffle: CreateDirectSpace needs an owner DID")
+	if !IsValidDID(owner.DID) {
+		return snapshot.Conversation{}, errors.New("waffle: CreateDirectSpace needs a valid owner DID")
 	}
 	peerDID = strings.TrimSpace(peerDID)
 	if !validMemberDID(peerDID) {
@@ -745,25 +1124,35 @@ func (e *SyncEngine) CreateDirectSpace(ctx context.Context, owner spaces.Account
 	if !ok {
 		return snapshot.Conversation{}, fmt.Errorf("waffle: create direct space returned invalid URI %q", space)
 	}
+	cleanup := func() {
+		_ = e.PDS.DeleteSpace(ctx, owner, space)
+	}
 	if _, err := e.PDS.PutRecord(ctx, owner, space, CollectionSettings, rkeySelf, settings); err != nil {
+		cleanup()
 		return snapshot.Conversation{}, fmt.Errorf("waffle: write direct settings: %w", err)
 	}
 	if err := e.PDS.PutMember(ctx, owner, space, peerDID, true, true); err != nil {
+		cleanup()
 		return snapshot.Conversation{}, fmt.Errorf("waffle: grant peer access: %w", err)
 	}
 	personal, _, _, err := e.personalCredential(ctx, owner, true)
 	if err != nil {
+		cleanup()
 		return snapshot.Conversation{}, fmt.Errorf("waffle: ensure personal space: %w", err)
 	}
 	bookmark := BookmarkRecord{
 		Type:     CollectionBookmark,
 		Space:    space,
 		JoinedAt: now.Format(time.RFC3339Nano),
+		Kind:     KindDirect,
+		PeerDID:  peerDID,
 	}
 	if err := bookmark.Validate(); err != nil {
+		cleanup()
 		return snapshot.Conversation{}, err
 	}
 	if _, err := e.PDS.PutRecord(ctx, owner, personal, CollectionBookmark, spaceKey, bookmark); err != nil {
+		cleanup()
 		return snapshot.Conversation{}, fmt.Errorf("waffle: write bookmark: %w", err)
 	}
 	return snapshot.Conversation{
@@ -777,15 +1166,22 @@ func (e *SyncEngine) CreateDirectSpace(ctx context.Context, owner spaces.Account
 	}, nil
 }
 
-// AcceptInvitation verifies that actor actually holds space access on the
-// owner's PDS, reads the conversation's settings and members, writes (or
-// unarchives) the actor's personal-space bookmark, and returns the conversation.
+// AcceptInvitation verifies that actor actually holds space access, writes or
+// unarchives actor's personal-space bookmark (preserving existing preferences
+// such as Muted), and returns the conversation.
 func (e *SyncEngine) AcceptInvitation(ctx context.Context, actor spaces.Account, space string) (snapshot.Conversation, error) {
+	return e.AcceptInvitationWithHints(ctx, actor, space, nil)
+}
+
+// AcceptInvitationWithHints behaves like AcceptInvitation and merges optional
+// out-of-band member DID hints for non-atgrp group spaces where non-owners
+// cannot call simplespace.listMembers.
+func (e *SyncEngine) AcceptInvitationWithHints(ctx context.Context, actor spaces.Account, space string, memberHints []string) (snapshot.Conversation, error) {
 	if err := e.validate(); err != nil {
 		return snapshot.Conversation{}, err
 	}
-	if strings.TrimSpace(actor.DID) == "" {
-		return snapshot.Conversation{}, errors.New("waffle: AcceptInvitation needs an actor DID")
+	if !IsValidDID(actor.DID) {
+		return snapshot.Conversation{}, errors.New("waffle: AcceptInvitation needs a valid actor DID")
 	}
 	ownerDID, spaceKey, ok := parseConversationSpace(space)
 	if !ok {
@@ -794,9 +1190,13 @@ func (e *SyncEngine) AcceptInvitation(ctx context.Context, actor spaces.Account,
 	if actor.DID == ownerDID {
 		return snapshot.Conversation{}, fmt.Errorf("waffle: owner cannot accept own space: %w", ErrPermissionDenied)
 	}
-	kind, settings, _, members, err := e.inspectConversation(ctx, actor, space, ownerDID, nil)
+	cleanHints := filterValidDIDs(memberHints)
+	auth, err := e.resolveSpaceAuthority(ctx, actor, space, cleanHints, false)
 	if err != nil {
 		return snapshot.Conversation{}, err
+	}
+	if auth.role == "" {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: not a member of %s: %w", space, ErrPermissionDenied)
 	}
 	personal, pcred, _, err := e.personalCredential(ctx, actor, true)
 	if err != nil {
@@ -805,6 +1205,12 @@ func (e *SyncEngine) AcceptInvitation(ctx context.Context, actor spaces.Account,
 	now := e.now()
 	rkey := spaceKey
 	joinedAt := now
+	bookmark := BookmarkRecord{
+		Type:     CollectionBookmark,
+		Space:    space,
+		JoinedAt: joinedAt.Format(time.RFC3339Nano),
+		Kind:     auth.kind,
+	}
 	if existing, err := e.listAll(ctx, pcred, actor.DID, CollectionBookmark); err == nil {
 		for _, rec := range existing {
 			bm, valid := decodeBookmark(rec.Value)
@@ -812,18 +1218,30 @@ func (e *SyncEngine) AcceptInvitation(ctx context.Context, actor spaces.Account,
 				continue
 			}
 			rkey = rec.RKey
+			// Preserve existing preferences (e.g. Muted) and only clear Archived.
+			bookmark = bm
+			bookmark.Archived = false
 			if !bm.Archived {
 				if parsed, perr := time.Parse(time.RFC3339Nano, bm.JoinedAt); perr == nil {
 					joinedAt = parsed.UTC()
 				}
+			} else {
+				bookmark.JoinedAt = joinedAt.Format(time.RFC3339Nano)
+			}
+			if bookmark.Kind == "" {
+				bookmark.Kind = auth.kind
 			}
 			break
 		}
 	}
-	bookmark := BookmarkRecord{
-		Type:     CollectionBookmark,
-		Space:    space,
-		JoinedAt: joinedAt.Format(time.RFC3339Nano),
+	if bookmark.Kind == KindDirect && bookmark.PeerDID == "" {
+		bookmark.PeerDID = ownerDID
+	}
+	if bookmark.Kind == KindGroup {
+		mergedMembers := filterValidDIDs(append(append([]string(nil), bookmark.MemberDIDs...), auth.members...))
+		if len(mergedMembers) > 0 {
+			bookmark.MemberDIDs = mergedMembers
+		}
 	}
 	if err := bookmark.Validate(); err != nil {
 		return snapshot.Conversation{}, err
@@ -833,11 +1251,11 @@ func (e *SyncEngine) AcceptInvitation(ctx context.Context, actor spaces.Account,
 	}
 	return snapshot.Conversation{
 		ID:         space,
-		Kind:       kind,
-		Title:      settings.Title,
+		Kind:       bookmark.Kind,
+		Title:      auth.settings.Title,
 		OwnerDID:   ownerDID,
-		MemberDIDs: members,
-		Days:       weekdaysFromInts(settings.Days),
+		MemberDIDs: auth.members,
+		Days:       weekdaysFromInts(auth.settings.Days),
 		Since:      joinedAt,
 	}, nil
 }
@@ -852,25 +1270,20 @@ func (e *SyncEngine) RenameConversation(ctx context.Context, actor spaces.Accoun
 	if !ok {
 		return SettingsRecord{}, errors.New("waffle: RenameConversation needs a non-blank title of at most 100 characters")
 	}
-	ownerDID, _, ok := parseConversationSpace(space)
-	if !ok {
+	if _, _, ok := parseConversationSpace(space); !ok {
 		return SettingsRecord{}, fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
-	role := ConversationRole(ownerDID, actor.DID)
-	if role != RoleOwner {
-		return SettingsRecord{}, fmt.Errorf("waffle: rename conversation: %w", ErrPermissionDenied)
-	}
-	kind, current, _, _, err := e.inspectConversation(ctx, actor, space, ownerDID, memberHints)
+	auth, err := e.resolveSpaceAuthority(ctx, actor, space, memberHints, true)
 	if err != nil {
 		return SettingsRecord{}, err
 	}
-	if !CanRename(kind, role) {
+	if !CanRename(auth.kind, auth.role) {
 		return SettingsRecord{}, fmt.Errorf("waffle: rename conversation: %w", ErrPermissionDenied)
 	}
 	rec := SettingsRecord{
 		Type:      CollectionSettings,
 		Title:     newTitle,
-		Days:      cloneInts(current.Days),
+		Days:      cloneInts(auth.settings.Days),
 		UpdatedAt: e.now().Format(time.RFC3339Nano),
 	}
 	if err := rec.Validate(); err != nil {
@@ -882,50 +1295,86 @@ func (e *SyncEngine) RenameConversation(ctx context.Context, actor spaces.Accoun
 	return rec, nil
 }
 
-// CreateConversationSpace creates one app.sippy.temp.conversation space,
-// writes its initial shared settings, and bookmarks it in the owner's personal
-// space (creating that personal space when it does not exist yet).
+// CreateConversationSpace creates one app.sippy.temp.conversation group space
+// (on the configured atgrp group host when Groups is set, otherwise on the
+// owner's PDS), writes its initial shared settings, bookmarks it with explicit
+// KindGroup in the owner's personal space, and cleans up on partial failure.
 func (e *SyncEngine) CreateConversationSpace(ctx context.Context, owner spaces.Account, title string, days []int) (string, error) {
 	if err := e.validate(); err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(owner.DID) == "" {
-		return "", errors.New("waffle: CreateConversationSpace needs an owner DID")
+	if !IsValidDID(owner.DID) {
+		return "", errors.New("waffle: CreateConversationSpace needs a valid owner DID")
 	}
 	now := e.now()
+	cleanTitle := CreateTitle(title)
 	settings := SettingsRecord{
 		Type:      CollectionSettings,
-		Title:     CreateTitle(title),
+		Title:     cleanTitle,
 		Days:      cloneInts(days),
 		UpdatedAt: now.Format(time.RFC3339Nano),
 	}
 	if err := settings.Validate(); err != nil {
 		return "", err
 	}
-	space, err := e.PDS.CreateSpace(ctx, owner, SpaceType)
-	if err != nil {
-		return "", fmt.Errorf("waffle: create conversation space: %w", err)
+
+	var (
+		space   string
+		cleanup func()
+	)
+	if e.Groups != nil {
+		desc, err := e.Groups.DescribeHost(ctx)
+		if err != nil {
+			return "", fmt.Errorf("waffle: describe group host: %w", err)
+		}
+		handle, err := RandomGroupHandle(desc.Domains[0])
+		if err != nil {
+			return "", fmt.Errorf("waffle: generate group handle: %w", err)
+		}
+		grp, err := e.Groups.CreateGroup(ctx, owner, handle, cleanTitle)
+		if err != nil {
+			return "", fmt.Errorf("waffle: create atgrp group: %w", err)
+		}
+		space, err = e.Groups.CreateSpace(ctx, owner, grp.DID, SpaceType)
+		if err != nil {
+			return "", fmt.Errorf("waffle: create group conversation space: %w", err)
+		}
+		cleanup = func() { _ = e.Groups.DeleteSpace(ctx, owner, grp.DID, space) }
+	} else {
+		var err error
+		space, err = e.PDS.CreateSpace(ctx, owner, SpaceType)
+		if err != nil {
+			return "", fmt.Errorf("waffle: create conversation space: %w", err)
+		}
+		cleanup = func() { _ = e.PDS.DeleteSpace(ctx, owner, space) }
 	}
+
 	_, spaceKey, ok := parseConversationSpace(space)
 	if !ok {
+		cleanup()
 		return "", fmt.Errorf("waffle: create conversation space returned invalid URI %q", space)
 	}
 	if _, err := e.PDS.PutRecord(ctx, owner, space, CollectionSettings, rkeySelf, settings); err != nil {
+		cleanup()
 		return "", fmt.Errorf("waffle: write initial settings: %w", err)
 	}
 	personal, _, _, err := e.personalCredential(ctx, owner, true)
 	if err != nil {
+		cleanup()
 		return "", fmt.Errorf("waffle: ensure personal space: %w", err)
 	}
 	bookmark := BookmarkRecord{
 		Type:     CollectionBookmark,
 		Space:    space,
 		JoinedAt: now.Format(time.RFC3339Nano),
+		Kind:     KindGroup,
 	}
 	if err := bookmark.Validate(); err != nil {
+		cleanup()
 		return "", err
 	}
 	if _, err := e.PDS.PutRecord(ctx, owner, personal, CollectionBookmark, spaceKey, bookmark); err != nil {
+		cleanup()
 		return "", fmt.Errorf("waffle: write bookmark: %w", err)
 	}
 	return space, nil
@@ -956,32 +1405,34 @@ func (e *SyncEngine) UpdateConversationSettings(ctx context.Context, actor space
 }
 
 // InviteMember enforces CanInvite(kind, role) and grants memberDID read and
-// write access to a group conversation space.
+// write access to a group conversation space (via atgrp AdmitMember or
+// simplespace PutMember).
 func (e *SyncEngine) InviteMember(ctx context.Context, owner spaces.Account, space, memberDID string) error {
 	if err := e.validate(); err != nil {
 		return err
 	}
-	ownerDID, _, ok := parseConversationSpace(space)
-	if !ok {
+	if _, _, ok := parseConversationSpace(space); !ok {
 		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
 	memberDID = strings.TrimSpace(memberDID)
 	if !validMemberDID(memberDID) {
 		return fmt.Errorf("waffle: invalid member DID %q", memberDID)
 	}
-	role := ConversationRole(ownerDID, owner.DID)
-	if role != RoleOwner {
-		return fmt.Errorf("waffle: invite member: %w", ErrPermissionDenied)
-	}
 	if memberDID == owner.DID {
 		return errors.New("waffle: cannot invite yourself")
 	}
-	kind, _, _, _, err := e.inspectConversation(ctx, owner, space, ownerDID, nil)
+	auth, err := e.resolveSpaceAuthority(ctx, owner, space, nil, true)
 	if err != nil {
 		return err
 	}
-	if !CanInvite(kind, role) {
+	if !CanInvite(auth.kind, auth.role) {
 		return fmt.Errorf("waffle: invite member: %w", ErrPermissionDenied)
+	}
+	if auth.isAtgrp {
+		if err := e.Groups.AdmitMember(ctx, owner, auth.groupDID, memberDID); err != nil {
+			return fmt.Errorf("waffle: admit group member: %w", err)
+		}
+		return nil
 	}
 	if err := e.PDS.PutMember(ctx, owner, space, memberDID, true, true); err != nil {
 		return fmt.Errorf("waffle: invite member: %w", err)
@@ -989,30 +1440,37 @@ func (e *SyncEngine) InviteMember(ctx context.Context, owner spaces.Account, spa
 	return nil
 }
 
-// RemoveMember enforces CanRemoveOthers(kind, role) and revokes memberDID's
-// access to a group conversation space. A 1:1 owner cannot remove the peer.
+// RemoveMember enforces CanRemoveOthers(kind, role), verifies memberDID is a
+// current member, and revokes their access to a group conversation space.
 func (e *SyncEngine) RemoveMember(ctx context.Context, owner spaces.Account, space, memberDID string) error {
 	if err := e.validate(); err != nil {
 		return err
 	}
-	ownerDID, _, ok := parseConversationSpace(space)
-	if !ok {
+	if _, _, ok := parseConversationSpace(space); !ok {
 		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
 	memberDID = strings.TrimSpace(memberDID)
 	if !validMemberDID(memberDID) {
 		return fmt.Errorf("waffle: invalid member DID %q", memberDID)
 	}
-	role := ConversationRole(ownerDID, owner.DID)
-	if role != RoleOwner || memberDID == owner.DID {
+	if memberDID == owner.DID {
 		return fmt.Errorf("waffle: remove member: %w", ErrPermissionDenied)
 	}
-	kind, _, _, _, err := e.inspectConversation(ctx, owner, space, ownerDID, nil)
+	auth, err := e.resolveSpaceAuthority(ctx, owner, space, nil, true)
 	if err != nil {
 		return err
 	}
-	if !CanRemoveOthers(kind, role) {
+	if !CanRemoveOthers(auth.kind, auth.role) {
 		return fmt.Errorf("waffle: remove member: %w", ErrPermissionDenied)
+	}
+	if !containsDID(auth.members, memberDID) {
+		return fmt.Errorf("waffle: %s is not a member of %s: %w", memberDID, space, spaces.ErrNotFound)
+	}
+	if auth.isAtgrp {
+		if err := e.Groups.EjectMember(ctx, owner, auth.groupDID, memberDID); err != nil {
+			return fmt.Errorf("waffle: eject group member: %w", err)
+		}
+		return nil
 	}
 	if err := e.PDS.RemoveMember(ctx, owner, space, memberDID); err != nil {
 		return fmt.Errorf("waffle: remove member: %w", err)
@@ -1020,23 +1478,38 @@ func (e *SyncEngine) RemoveMember(ctx context.Context, owner spaces.Account, spa
 	return nil
 }
 
-// WithdrawInvitation enforces CanWithdrawInvite(role) and revokes inviteeDID's
-// space access on either a group or a 1:1 conversation owned by owner.
+// WithdrawInvitation enforces CanWithdrawInvite(role), verifies inviteeDID is
+// currently granted access, and revokes their space access on either a group
+// or a 1:1 conversation owned by owner.
 func (e *SyncEngine) WithdrawInvitation(ctx context.Context, owner spaces.Account, space, inviteeDID string) error {
 	if err := e.validate(); err != nil {
 		return err
 	}
-	ownerDID, _, ok := parseConversationSpace(space)
-	if !ok {
+	if _, _, ok := parseConversationSpace(space); !ok {
 		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
 	inviteeDID = strings.TrimSpace(inviteeDID)
 	if !validMemberDID(inviteeDID) {
 		return fmt.Errorf("waffle: invalid invitee DID %q", inviteeDID)
 	}
-	role := ConversationRole(ownerDID, owner.DID)
-	if !CanWithdrawInvite(role) || inviteeDID == owner.DID {
+	if inviteeDID == owner.DID {
 		return fmt.Errorf("waffle: withdraw invitation: %w", ErrPermissionDenied)
+	}
+	auth, err := e.resolveSpaceAuthority(ctx, owner, space, nil, true)
+	if err != nil {
+		return err
+	}
+	if !CanWithdrawInvite(auth.role) {
+		return fmt.Errorf("waffle: withdraw invitation: %w", ErrPermissionDenied)
+	}
+	if !containsDID(auth.members, inviteeDID) {
+		return fmt.Errorf("waffle: %s is not a member or invitee of %s: %w", inviteeDID, space, spaces.ErrNotFound)
+	}
+	if auth.isAtgrp {
+		if err := e.Groups.EjectMember(ctx, owner, auth.groupDID, inviteeDID); err != nil {
+			return fmt.Errorf("waffle: eject group invitee: %w", err)
+		}
+		return nil
 	}
 	if err := e.PDS.RemoveMember(ctx, owner, space, inviteeDID); err != nil {
 		return fmt.Errorf("waffle: withdraw invitation: %w", err)
@@ -1045,66 +1518,88 @@ func (e *SyncEngine) WithdrawInvitation(ctx context.Context, owner spaces.Accoun
 }
 
 func (e *SyncEngine) findBookmarkRKey(ctx context.Context, actor spaces.Account, space string) (string, string, error) {
-	personal, cred, ok, err := e.personalCredential(ctx, actor, false)
+	personal, rkey, _, found, err := e.findPersonalBookmark(ctx, actor, space)
 	if err != nil {
 		return "", "", err
 	}
-	if !ok {
+	if !found {
 		return "", "", fmt.Errorf("waffle: no bookmark for %s", space)
 	}
-	records, err := e.listAll(ctx, cred, actor.DID, CollectionBookmark)
-	if err != nil {
-		return "", "", fmt.Errorf("waffle: list bookmarks: %w", err)
-	}
-	for _, record := range records {
-		rec, valid := decodeBookmark(record.Value)
-		if !valid {
-			continue
-		}
-		if rec.Space == space {
-			return personal, record.RKey, nil
-		}
-	}
-	return "", "", fmt.Errorf("waffle: no bookmark for %s", space)
+	return personal, rkey, nil
 }
 
-// LeaveConversation enforces CanLeave(role) and removes the viewer's bookmark
-// and readState sidecar for a conversation from their personal space. When
-// bookmarkRKey is empty it is resolved from the bookmark naming space.
+// LeaveConversation enforces CanLeave(role), leaves an atgrp group when
+// applicable, and idempotently removes readState FIRST then bookmark SECOND
+// so retrying after any partial failure leaves no orphaned readState.
 func (e *SyncEngine) LeaveConversation(ctx context.Context, actor spaces.Account, space, bookmarkRKey string) error {
 	if err := e.validate(); err != nil {
 		return err
 	}
-	ownerDID, _, ok := parseConversationSpace(space)
+	ownerDID, spaceKey, ok := parseConversationSpace(space)
 	if !ok {
 		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
-	if !CanLeave(ConversationRole(ownerDID, actor.DID)) {
-		return fmt.Errorf("waffle: owner cannot leave conversation: %w", ErrPermissionDenied)
+	if !IsValidDID(actor.DID) {
+		return errors.New("waffle: LeaveConversation needs a valid actor DID")
 	}
-	var personal string
-	if strings.TrimSpace(bookmarkRKey) == "" {
-		var err error
-		personal, bookmarkRKey, err = e.findBookmarkRKey(ctx, actor, space)
-		if err != nil {
-			return err
-		}
-	} else {
-		var ok bool
-		var err error
-		personal, _, ok, err = e.personalCredential(ctx, actor, false)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return nil
+
+	// Check atgrp group membership/role when Groups is configured.
+	isAtgrp := false
+	if e.Groups != nil && ownerDID != actor.DID {
+		info, err := e.Groups.GetGroup(ctx, actor, ownerDID)
+		if err == nil {
+			isAtgrp = true
+			role := atgrpRoleFromViewerRoles(info.ViewerRoles)
+			if !CanLeave(role) {
+				return fmt.Errorf("waffle: leave group: %w", ErrPermissionDenied)
+			}
+			if lerr := e.Groups.LeaveGroup(ctx, actor, ownerDID); lerr != nil && !errors.Is(lerr, spaces.ErrNotFound) {
+				return fmt.Errorf("waffle: leave group: %w", lerr)
+			}
+		} else if !errors.Is(err, spaces.ErrNotFound) {
+			return fmt.Errorf("waffle: get group %s: %w", ownerDID, err)
 		}
 	}
-	if err := e.PDS.DeleteRecord(ctx, actor, personal, CollectionBookmark, bookmarkRKey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
-		return fmt.Errorf("waffle: delete bookmark: %w", err)
+
+	if !isAtgrp {
+		if actor.DID == ownerDID {
+			return fmt.Errorf("waffle: owner cannot leave conversation: %w", ErrPermissionDenied)
+		}
 	}
-	if err := e.PDS.DeleteRecord(ctx, actor, personal, CollectionReadState, bookmarkRKey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+
+	personal, bmRKey, _, foundBM, err := e.findPersonalBookmark(ctx, actor, space)
+	if err != nil {
+		return err
+	}
+	rkey := strings.TrimSpace(bookmarkRKey)
+	if rkey == "" {
+		if foundBM {
+			rkey = bmRKey
+		} else {
+			rkey = spaceKey
+		}
+	}
+
+	// Reject non-members who have neither a bookmark nor valid space access.
+	if !isAtgrp && !foundBM {
+		if _, cerr := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer); cerr != nil {
+			if errors.Is(cerr, spaces.ErrForbidden) || errors.Is(cerr, spaces.ErrNotFound) {
+				return fmt.Errorf("waffle: not a member of %s: %w", space, ErrPermissionDenied)
+			}
+			return cerr
+		}
+	}
+
+	if personal == "" {
+		return nil
+	}
+	// Delete readState BEFORE bookmark so a partial failure on readState leaves
+	// the bookmark discoverable on retry and never strands an orphaned readState.
+	if err := e.PDS.DeleteRecord(ctx, actor, personal, CollectionReadState, rkey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
 		return fmt.Errorf("waffle: delete readState: %w", err)
+	}
+	if err := e.PDS.DeleteRecord(ctx, actor, personal, CollectionBookmark, rkey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+		return fmt.Errorf("waffle: delete bookmark: %w", err)
 	}
 	return nil
 }
@@ -1180,8 +1675,10 @@ func (e *SyncEngine) ConversationSettings(ctx context.Context, viewer spaces.Acc
 	return rec, found, nil
 }
 
-// ActiveMemberKeys reads each member's in-space memberKey record and returns
-// the newest active supported public key per member for wrapping a video CEK.
+// ActiveMemberKeys reads each member's in-space memberKey record first,
+// falling back to their public app.sippy.temp.declaration record when absent
+// (spec/group-keys.md §2), and returns the newest active supported public key
+// per member for wrapping a video CEK.
 func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account, space string, memberHints []string) ([]groupkeys.Recipient, error) {
 	if err := e.validate(); err != nil {
 		return nil, err
@@ -1194,15 +1691,25 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 	if err != nil {
 		return nil, fmt.Errorf("waffle: conversation credential: %w", err)
 	}
-	members := e.discoverMembers(ctx, viewer, space, owner, cred, memberHints)
+	var members []string
+	if e.Groups != nil && owner != viewer.DID {
+		if _, gerr := e.Groups.GetGroup(ctx, viewer, owner); gerr == nil {
+			if gm, merr := e.listAtgrpMembersStrict(ctx, viewer, owner); merr == nil {
+				members = gm
+			}
+		}
+	}
+	if len(members) == 0 {
+		members = e.discoverMembers(ctx, viewer, space, owner, cred, memberHints)
+	}
 	recipients := make([]groupkeys.Recipient, 0, len(members))
 	for _, member := range members {
 		records, err := e.listAll(ctx, cred, member, CollectionMemberKey)
 		if err != nil {
-			if ignorableSpaceError(err) {
-				continue
+			if !ignorableSpaceError(err) {
+				return nil, err
 			}
-			return nil, err
+			records = nil
 		}
 		var best PublicKeyEntry
 		var bestTime time.Time
@@ -1226,6 +1733,18 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 				found = true
 			}
 		}
+		if !found {
+			// Fallback to public app.sippy.temp.declaration (spec/group-keys.md §2).
+			var decl DeclarationRecord
+			if _, derr := e.PDS.GetPublicRecord(ctx, member, CollectionDeclaration, rkeySelf, &decl); derr == nil {
+				if decl.Validate() == nil {
+					if entry, ok := SelectActiveKey(nil, &decl); ok {
+						best = entry
+						found = true
+					}
+				}
+			}
+		}
 		if found {
 			recipients = append(recipients, groupkeys.Recipient{
 				DID:       member,
@@ -1236,6 +1755,93 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 		}
 	}
 	return recipients, nil
+}
+
+// PublishDeclaration validates and writes actor's public app.sippy.temp.declaration
+// record (rkey: self) to their public repository.
+func (e *SyncEngine) PublishDeclaration(ctx context.Context, actor spaces.Account, rec DeclarationRecord) error {
+	if err := e.validate(); err != nil {
+		return err
+	}
+	if !IsValidDID(actor.DID) {
+		return errors.New("waffle: PublishDeclaration needs a valid actor DID")
+	}
+	if err := rec.Validate(); err != nil {
+		return err
+	}
+	if _, err := e.PDS.PutPublicRecord(ctx, actor, CollectionDeclaration, rkeySelf, rec); err != nil {
+		return fmt.Errorf("waffle: publish declaration: %w", err)
+	}
+	return nil
+}
+
+// PublishMemberKey validates and writes actor's in-space app.sippy.temp.memberKey
+// record (rkey: self) inside conversation space.
+func (e *SyncEngine) PublishMemberKey(ctx context.Context, actor spaces.Account, space string, rec MemberKeyRecord) error {
+	if err := e.validate(); err != nil {
+		return err
+	}
+	if !IsValidDID(actor.DID) {
+		return errors.New("waffle: PublishMemberKey needs a valid actor DID")
+	}
+	if _, _, ok := parseConversationSpace(space); !ok {
+		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	if err := rec.Validate(); err != nil {
+		return err
+	}
+	if _, err := e.PDS.PutRecord(ctx, actor, space, CollectionMemberKey, rkeySelf, rec); err != nil {
+		return fmt.Errorf("waffle: publish memberKey: %w", err)
+	}
+	return nil
+}
+
+// PutKeyBackup validates and writes actor's encrypted app.sippy.temp.keyBackup
+// record (rkey: self) into their personal space (creating it if needed).
+func (e *SyncEngine) PutKeyBackup(ctx context.Context, actor spaces.Account, rec KeyBackupRecord) error {
+	if err := e.validate(); err != nil {
+		return err
+	}
+	if !IsValidDID(actor.DID) {
+		return errors.New("waffle: PutKeyBackup needs a valid actor DID")
+	}
+	if err := rec.Validate(); err != nil {
+		return err
+	}
+	personal, _, _, err := e.personalCredential(ctx, actor, true)
+	if err != nil {
+		return fmt.Errorf("waffle: ensure personal space: %w", err)
+	}
+	if _, err := e.PDS.PutRecord(ctx, actor, personal, CollectionKeyBackup, rkeySelf, rec); err != nil {
+		return fmt.Errorf("waffle: put keyBackup: %w", err)
+	}
+	return nil
+}
+
+// GetKeyBackup reads and validates actor's encrypted app.sippy.temp.keyBackup
+// record from their personal space.
+func (e *SyncEngine) GetKeyBackup(ctx context.Context, actor spaces.Account) (KeyBackupRecord, error) {
+	if err := e.validate(); err != nil {
+		return KeyBackupRecord{}, err
+	}
+	if !IsValidDID(actor.DID) {
+		return KeyBackupRecord{}, errors.New("waffle: GetKeyBackup needs a valid actor DID")
+	}
+	_, pcred, ok, err := e.personalCredential(ctx, actor, false)
+	if err != nil {
+		return KeyBackupRecord{}, fmt.Errorf("waffle: personal space credential: %w", err)
+	}
+	if !ok {
+		return KeyBackupRecord{}, fmt.Errorf("waffle: keyBackup: %w", spaces.ErrNotFound)
+	}
+	var rec KeyBackupRecord
+	if _, err := e.PDS.GetRecord(ctx, pcred, actor.DID, CollectionKeyBackup, rkeySelf, &rec); err != nil {
+		return KeyBackupRecord{}, fmt.Errorf("waffle: get keyBackup: %w", err)
+	}
+	if err := rec.Validate(); err != nil {
+		return KeyBackupRecord{}, err
+	}
+	return rec, nil
 }
 
 func newTID(at time.Time) (string, error) {

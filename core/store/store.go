@@ -123,6 +123,24 @@ func (s *Store) Replace(snap Snapshot) error {
 	return nil
 }
 
+// ResetForViewer clears all cached conversations, people, videos and seen
+// state and binds the cache to viewerDID. Used when a cache directory is opened
+// for a different signed-in account so previous account data never leaks.
+func (s *Store) ResetForViewer(viewerDID string) error {
+	clean := Snapshot{Version: SnapshotVersion, ViewerDID: viewerDID}
+	emptySeen := make(map[string]struct{})
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.writeLocked(clean, emptySeen); err != nil {
+		return err
+	}
+	s.snap = clean
+	s.seen = emptySeen
+	s.revision++
+	return nil
+}
+
 // Snapshot returns a copy of the cached snapshot.
 func (s *Store) Snapshot() Snapshot {
 	s.mu.Lock()
