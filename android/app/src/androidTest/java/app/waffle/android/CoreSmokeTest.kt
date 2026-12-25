@@ -22,13 +22,13 @@ class CoreSmokeTest {
     fun signedOutLaunchShowsTheSignInScreen() {
         val version = Mobile.version()
         assertTrue("core version should not be empty", version.isNotEmpty())
-        val title = hasText("Wednesday Waffle · core $version")
+        val tagline = hasText("A short video for each friend, once a week.")
         // The activity loads the stored session off the main thread before it
         // knows whether to show sign-in, so wait for that to settle.
         compose.waitUntil(5_000) {
-            compose.onAllNodes(title).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodes(tagline).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNode(title).assertIsDisplayed()
+        compose.onNode(tagline).assertIsDisplayed()
         compose.onNode(hasText("Sign in")).assertIsDisplayed()
     }
 

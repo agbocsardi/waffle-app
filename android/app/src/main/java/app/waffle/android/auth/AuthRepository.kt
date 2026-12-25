@@ -4,10 +4,21 @@ import android.content.Context
 import app.waffle.android.WaffleApplication
 import app.waffle.core.mobile.Mobile
 import app.waffle.core.mobile.OAuthClient
+import app.waffle.core.mobile.Session
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+// App-wide session lifecycle events so background workers (WorkManager) and
+// foreground UI/AuthViewModel stay synchronized on token rotation and reauth.
+sealed interface AuthSessionEvent {
+    data class Rotated(val record: SessionRecord) : AuthSessionEvent
+    data class Invalidated(val did: String, val keyAlias: String, val notice: String) : AuthSessionEvent
+}
 
 // LoadedSession is what the UI needs from an app-start load or a refresh: the
 // record, or null once the session is gone, plus a notice to show inline when
@@ -23,6 +34,8 @@ class AuthRepository(context: Context) {
     private val coreSetup = context.applicationContext as? WaffleApplication
     private val mutex = Mutex()
     private var client: OAuthClient? = null
+    private val _events = MutableSharedFlow<AuthSessionEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<AuthSessionEvent> = _events.asSharedFlow()
 
     // startLogin resolves the handle to a PDS, mints the per-login DPoP key and
     // returns the authorize URL to open in a browser. The stored state and the
@@ -82,6 +95,57 @@ class AuthRepository(context: Context) {
         mutex.withLock { loadLocked() }
     }
 
+    // currentSession reads the persisted session without triggering a refresh.
+    suspend fun currentSession(): SessionRecord? = withContext(Dispatchers.IO) {
+        mutex.withLock { runCatching { store.loadSession() }.getOrNull() }
+    }
+
+    // persistRotatedSession saves a token rotation reported by WaffleClient or
+    // UploadManager's Listener.SessionChanged, only when it still matches the
+    // active account, key alias, and expected prior refresh token so a stale or
+    // out-of-order callback cannot overwrite a newer token or another account.
+    suspend fun persistRotatedSession(
+        expectedRefreshToken: String,
+        updated: Session,
+        keyAlias: String,
+    ): SessionRecord? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock null
+            if (existing.did != updated.getDID() || existing.keyAlias != keyAlias) {
+                return@withLock null
+            }
+            if (expectedRefreshToken.isNotBlank() &&
+                existing.refreshToken != expectedRefreshToken &&
+                existing.refreshToken != updated.getRefreshToken()
+            ) {
+                return@withLock null
+            }
+            val rotated = SessionRecord.fromCore(updated, keyAlias)
+            store.saveSession(rotated)
+            _events.tryEmit(AuthSessionEvent.Rotated(rotated))
+            rotated
+        }
+    }
+
+    // signOutIfMatching drops the stored session only if both did and keyAlias
+    // still match the active account, so a late reauth error from a closed
+    // client or previous login of the same DID cannot sign out a fresh login.
+    // Emits AuthSessionEvent.Invalidated so foreground UI/WaffleStore tear down
+    // immediately even when triggered from background WorkManager.
+    suspend fun signOutIfMatching(did: String, keyAlias: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val signedOut = mutex.withLock {
+                val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock false
+                if (existing.did != did || existing.keyAlias != keyAlias) return@withLock false
+                signOutLocked()
+                true
+            }
+            if (signedOut) {
+                _events.tryEmit(AuthSessionEvent.Invalidated(did, keyAlias, REAUTH_NOTICE))
+            }
+            signedOut
+        }
+
     // loadLocked is the spec §7 rule in one place: refresh ahead of expiry so a
     // request never fails on an expired token, keep the session through any
     // other failure, and sign out only when the core calls the grant dead.
@@ -93,6 +157,11 @@ class AuthRepository(context: Context) {
         KeystoreSigner.deleteUnreferenced(setOfNotNull(record?.keyAlias, pending?.keyAlias))
         if (record == null) return LoadedSession(null, null)
         if (record.expiresAtUnix - nowSeconds() > REFRESH_AHEAD_SECONDS) {
+            return LoadedSession(record, null)
+        }
+        // Once a process-wide SessionCoordinator owns this account, it is the
+        // only refresh authority; never spend the same refresh token here.
+        if (coreSetup?.sessionCoordinatorHolder?.isActiveFor(record.did, record.keyAlias) == true) {
             return LoadedSession(record, null)
         }
         val signer = try {

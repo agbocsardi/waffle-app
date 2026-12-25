@@ -21,6 +21,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -33,19 +34,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.waffle.android.BuildConfig
+import app.waffle.android.data.KeyringStatus
 import app.waffle.android.data.Person
 import app.waffle.android.data.Preferences
+import app.waffle.android.data.WaffleStore
 import app.waffle.android.data.formatTime
 import app.waffle.android.ui.theme.SippyTheme
 import app.waffle.android.ui.components.Avatar
 import java.net.URI
+import kotlinx.coroutines.launch
 
 // Settings is short on purpose: reminders that are stored but not sent yet,
 // playback, and the account (design/sketches/settings.html). The reminder time
@@ -61,6 +68,7 @@ fun SettingsScreen(
     onOpenEncryptedPlaybackTest: () -> Unit,
     onSignOut: () -> Unit,
     onBack: () -> Unit,
+    store: WaffleStore? = null,
 ) = SippyTheme {
     var showTimePicker by remember { mutableStateOf(false) }
     val providerHost = remember(pdsUrl) {
@@ -167,6 +175,10 @@ fun SettingsScreen(
                 )
             }
 
+            if (store != null && !store.isDemoMode && store.viewerDID.isNotBlank()) {
+                KeyringSection(store)
+            }
+
             if (BuildConfig.DEBUG) {
                 // A developer screen, so it is not in a release build's Settings
                 // at all: the encrypted-media spike's measuring rig.
@@ -271,6 +283,157 @@ private fun ReminderTimeDialog(preferences: Preferences, onDismiss: () -> Unit) 
         title = { Text("Remind me at") },
     ) {
         TimePicker(state = state)
+    }
+}
+
+@Composable
+private fun KeyringSection(store: WaffleStore) {
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var recoveryInput by remember { mutableStateOf("") }
+    var passphraseInput by remember { mutableStateOf("") }
+    var revealedKey by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var actionStatus by remember { mutableStateOf<String?>(null) }
+
+    SectionHeader("Encryption keys")
+    SettingsGroup {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (store.keyringStatus) {
+                KeyringStatus.Loading -> Text(
+                    "Checking your account keys…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                KeyringStatus.Ready -> {
+                    if (revealedKey == null) {
+                        Text(
+                            "Your account keys are ready and backed up on your PDS. Save your recovery key somewhere outside this device so you can unlock videos on a new device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = {
+                            scope.launch {
+                                store.recoveryKeyText().onSuccess { revealedKey = it }
+                                    .onFailure { actionError = it.message ?: "Could not read the recovery key." }
+                            }
+                        }) { Text("Show recovery key") }
+                    } else {
+                        val key = revealedKey.orEmpty()
+                        Text(
+                            "Recovery key",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(key, style = MaterialTheme.typography.bodyMedium)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                clipboard.setText(AnnotatedString(key))
+                                actionStatus = "Recovery key copied."
+                            }) { Text("Copy") }
+                            TextButton(onClick = { revealedKey = null }) { Text("Hide") }
+                        }
+                    }
+                }
+                KeyringStatus.RecoveryRequired,
+                KeyringStatus.Failed,
+                -> {
+                    val needsRecovery = store.keyringStatus == KeyringStatus.RecoveryRequired
+                    Text(
+                        if (needsRecovery) {
+                            "This account already has encrypted history. Enter its recovery key or passphrase to unlock videos on this device."
+                        } else {
+                            "Sippy could not check your account keys and will not replace them automatically."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!needsRecovery) {
+                        TextButton(enabled = !busy, onClick = {
+                            actionError = null
+                            store.retryKeyringSetup()
+                        }) { Text("Retry key check") }
+                    }
+                    OutlinedTextField(
+                        value = recoveryInput,
+                        onValueChange = { recoveryInput = it },
+                        label = { Text("Recovery key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(
+                        enabled = !busy && recoveryInput.isNotBlank(),
+                        onClick = {
+                            busy = true
+                            actionError = null
+                            actionStatus = null
+                            scope.launch {
+                                val result = store.recoverKeyringWithRecoveryKey(recoveryInput)
+                                busy = false
+                                result.onSuccess {
+                                    recoveryInput = ""
+                                    actionStatus = "Your account keys are restored."
+                                }.onFailure { err ->
+                                    actionError = err.message ?: "Could not restore your account keys."
+                                }
+                            }
+                        },
+                    ) { Text("Recover with recovery key") }
+                    OutlinedTextField(
+                        value = passphraseInput,
+                        onValueChange = { passphraseInput = it },
+                        label = { Text("Recovery passphrase") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(
+                        enabled = !busy && passphraseInput.isNotBlank(),
+                        onClick = {
+                            busy = true
+                            actionError = null
+                            actionStatus = null
+                            scope.launch {
+                                val result = store.recoverKeyringWithPassphrase(passphraseInput)
+                                busy = false
+                                result.onSuccess {
+                                    passphraseInput = ""
+                                    actionStatus = "Your account keys are restored."
+                                }.onFailure { err ->
+                                    actionError = err.message ?: "Could not restore your account keys."
+                                }
+                            }
+                        },
+                    ) { Text("Recover with passphrase") }
+                }
+            }
+            store.keyringError?.let { err ->
+                if (store.keyringStatus != KeyringStatus.Ready || actionError == null) {
+                    Text(
+                        err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            actionStatus?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            actionError?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
     }
 }
 

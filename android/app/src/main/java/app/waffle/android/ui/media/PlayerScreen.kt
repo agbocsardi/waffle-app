@@ -33,6 +33,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,9 +61,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource as ExoMediaSource
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.state.rememberPresentationState
 import app.waffle.android.data.Conversation
@@ -72,72 +77,58 @@ import app.waffle.android.data.recordedTimeText
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.CopyIcon
 import app.waffle.android.ui.components.VideoPoster
+import app.waffle.android.ui.components.WaffleSecondaryButton
 import app.waffle.android.ui.theme.Honey
 import java.time.Duration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /// One line of notes, stamped with where the video was when it was typed and,
 /// for a group, who was on screen.
 data class Note(val stamp: String, val text: String, val sender: String)
 
-/// PlayerState owns the ExoPlayer and the little bit of state the screen draws:
-/// which waffle is up, how far in it is, whether it is playing and whether the
-/// list has finished. It is remembered by the screen and released with it, so
-/// leaving the player never leaves a decoder running.
-class PlayerState(
-    context: Context,
-    private val store: WaffleStore,
-    val waffles: List<Waffle>,
-) {
+/// SingleItemPlayerState owns one ExoPlayer instance across the playlist and
+/// swaps MediaSources lazily as each item is opened, so long remote playlists
+/// never block first playback on fetching all N records upfront and a failure
+/// on one item never aborts the rest.
+class PlayerState(context: Context) {
     val player: ExoPlayer
 
-    var index by mutableStateOf(0)
+    var positionMs by mutableLongStateOf(0L)
         private set
-    var positionMs by mutableStateOf(0L)
-        private set
-    var durationMs by mutableStateOf(0L)
+    var durationMs by mutableLongStateOf(0L)
         private set
     var playing by mutableStateOf(false)
         private set
-    var ended by mutableStateOf(false)
+    var itemEnded by mutableStateOf(false)
+        private set
+    var playbackError by mutableStateOf<String?>(null)
         private set
 
-    private var lastIndex = 0
     private var released = false
 
     private val listener = object : Player.Listener {
-        // Finishing one waffle and moving to the next are the same event here:
-        // everything between the old index and the new one has been watched or
-        // skipped past, and either counts as seen (design/ui-build.md).
-        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            val now = player.currentMediaItemIndex
-            if (now > lastIndex) {
-                for (watched in lastIndex until now) markSeen(watched)
-            }
-            lastIndex = now
-            index = now
-        }
-
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             playing = isPlaying
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
-            // ZOOM only ever for a portrait clip, where cropping keeps it full
-            // bleed; a landscape clip fits with bars. Neither stretches.
             player.videoScalingMode = if (videoSize.height >= videoSize.width) {
                 C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
             } else {
                 C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             }
         }
+
+        override fun onPlayerError(error: PlaybackException) {
+            playbackError = error.cause?.message ?: error.message ?: "Playback failed."
+        }
     }
 
     init {
         player = ExoPlayer.Builder(context).build().apply {
-            // A waffle has sound; taking audio focus pauses it when a call comes
-            // in instead of talking over it.
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -145,28 +136,42 @@ class PlayerState(
                     .build(),
                 true,
             )
-            setMediaItems(waffles.map { MediaItem.fromUri(it.mediaUri()) })
             addListener(listener)
-            prepare()
-            playWhenReady = true
         }
     }
 
-    /// Polled by the screen: ExoPlayer keeps its position in a plain field, so
-    /// something has to copy it into Compose state for the bar and the stamps.
+    fun playSource(source: ExoMediaSource) {
+        if (released) return
+        playbackError = null
+        itemEnded = false
+        positionMs = 0L
+        durationMs = 0L
+        player.setMediaSource(source)
+        player.prepare()
+        player.playWhenReady = true
+    }
+
+    fun stopCurrent() {
+        if (released) return
+        player.stop()
+        player.clearMediaItems()
+        playing = false
+        itemEnded = false
+    }
+
     fun tick() {
         if (released) return
         positionMs = player.currentPosition.coerceAtLeast(0L)
         durationMs = player.duration.takeIf { it > 0L } ?: 0L
-        if (player.playbackState == Player.STATE_ENDED && !ended) {
-            ended = true
-            markSeen(lastIndex)
+        if (player.playbackState == Player.STATE_ENDED && !itemEnded) {
+            itemEnded = true
         }
     }
 
     fun togglePlay() {
         when {
             player.playbackState == Player.STATE_ENDED -> {
+                itemEnded = false
                 player.seekToDefaultPosition()
                 player.play()
             }
@@ -179,32 +184,12 @@ class PlayerState(
 
     fun pause() = player.pause()
 
-    fun next() {
-        if (!player.hasNextMediaItem()) return
-        if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
-        player.seekToNextMediaItem()
-        player.play()
-    }
-
-    fun previous() {
-        if (!player.hasPreviousMediaItem()) return
-        player.seekToPreviousMediaItem()
-        player.play()
-    }
-
     fun release() {
         released = true
         player.release()
     }
-
-    private fun markSeen(at: Int) {
-        waffles.getOrNull(at)?.let { store.markSeen(listOf(it.id)) }
-    }
 }
 
-// The player is a black full-screen stage: the clip, a segment bar and who sent
-// it on top, notes and their field at the bottom, and nothing else
-// (design/sketches/main-loop.html, phone 2).
 @Composable
 fun PlayerScreen(
     ids: List<String>,
@@ -215,37 +200,29 @@ fun PlayerScreen(
     onPlayConversation: (Conversation) -> Unit,
 ) {
     val context = LocalContext.current
-    // The playlist is a core read: the route names waffles, the core returns
-    // them in that order. It is fixed when the screen opens, because watching
-    // marks waffles seen and playback must not restart as the cache moves on.
-    // Waffles the screens just showed are already known, so the usual open
-    // draws the player on its first frame; anything else is read from the core.
     var loaded by remember(ids) { mutableStateOf(store.wafflesNow(ids)) }
     LaunchedEffect(ids) { if (loaded == null) loaded = store.waffles(ids) }
     val items = loaded
     if (items == null) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-        )
+        Box(Modifier.fillMaxSize().background(Color.Black))
         return
     }
     if (items.isEmpty()) {
-        // A stale link or nothing left to watch: leave rather than sit on a
-        // black screen with no way out.
         LaunchedEffect(Unit) { onClose() }
         return
     }
 
-    val state = remember(items) { PlayerState(context.applicationContext, store, items) }
+    val state = remember(items) { PlayerState(context.applicationContext) }
     val lifecycleOwner = context.lifecycleOwnerOrNull()
     val notes = remember { mutableStateListOf<Note>() }
     val field = rememberTextFieldState()
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    // Where typing began: the waffle (index) and its playback position, so a
-    // clip that ends mid-sentence does not move the note to the next sender.
+
+    var currentIndex by remember(items) { mutableIntStateOf(0) }
+    var retryNonce by remember(items) { mutableIntStateOf(0) }
+    var loadingItem by remember(items) { mutableStateOf(true) }
+    var openError by remember(items) { mutableStateOf<String?>(null) }
     var typingFrom by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var pausedForTyping by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
@@ -257,7 +234,6 @@ fun PlayerScreen(
         onDispose { state.release() }
     }
 
-    // Watching is foreground work: in the background the clip pauses where it is.
     DisposableEffect(lifecycleOwner, state) {
         val owner = lifecycleOwner
         val observer = LifecycleEventObserver { _, event ->
@@ -267,9 +243,36 @@ fun PlayerScreen(
         onDispose { owner?.lifecycle?.removeObserver(observer) }
     }
 
-    // Every frame while playing, so the bar moves smoothly rather than in
-    // tenth-of-a-second steps. Only the bar's drawing reads the position, so
-    // this redraws the bar and recomposes nothing.
+    // Lazily open ONLY the currently active item so long playlists start on
+    // the first item immediately and a failure on one item never blocks others.
+    LaunchedEffect(items, currentIndex, retryNonce) {
+        val waffle = items[currentIndex.coerceIn(items.indices)]
+        loadingItem = true
+        openError = null
+        state.stopCurrent()
+
+        val sourceResult: Result<ExoMediaSource> = if (waffle.isEncryptedRemote) {
+            store.openRemoteMedia(waffle.id).mapCatching { coreSource ->
+                withContext(Dispatchers.IO) {
+                    encryptedHlsMediaSource(coreSource, uriHost = "waffle-$currentIndex")
+                }
+            }
+        } else if (waffle.localPath.isNotBlank()) {
+            val progressive = DefaultMediaSourceFactory(context.applicationContext)
+                .createMediaSource(MediaItem.fromUri(waffle.mediaUri()))
+            Result.success(progressive)
+        } else {
+            Result.failure(IllegalStateException("This video cannot be played on this device."))
+        }
+
+        loadingItem = false
+        sourceResult.onSuccess { mediaSource ->
+            state.playSource(mediaSource)
+        }.onFailure { err ->
+            openError = err.message ?: "Couldn’t open video."
+        }
+    }
+
     LaunchedEffect(state) {
         while (true) {
             if (state.playing) withFrameMillis {} else delay(100L)
@@ -277,53 +280,56 @@ fun PlayerScreen(
         }
     }
 
-    // A line typed but not sent is still a note: whatever ends the run (the
-    // last waffle finishing, the player moving on, the X) files it first, with
-    // the stamp it was typed at, so it reaches the After sheet.
     val addNotes: () -> Unit = {
         val text = field.text.toString().trim()
         if (text.isNotEmpty()) {
-            val (index, position) = typingFrom ?: (state.index to state.positionMs)
+            val (index, position) = typingFrom ?: (currentIndex to state.positionMs)
             notes += Note(
                 stamp = formatDuration(Duration.ofMillis(position)),
                 text = text,
                 sender = items[index.coerceIn(items.indices)].author.name,
             )
             field.clearText()
-            typingFrom = state.index to state.positionMs
+            typingFrom = currentIndex to state.positionMs
         }
     }
     val submit = {
         addNotes()
-        // Done also means "back to watching": dropping focus closes the keyboard
-        // and, with pausing while typing on, starts the picture again.
         focusManager.clearFocus()
     }
 
-    // One waffle ends and the next starts: the note being written belongs to
-    // where typing began, so it is filed before the sender changes.
-    LaunchedEffect(state.index) {
-        if (field.text.isNotEmpty()) addNotes()
-    }
-
-    // The last waffle ended: the After sheet takes over. Nothing autoplays, so
-    // the sheet is where this screen stops.
-    LaunchedEffect(state.ended) {
-        if (state.ended) {
-            addNotes()
+    val advanceNext: (Boolean) -> Unit = { markCurrentSeen ->
+        addNotes()
+        if (markCurrentSeen) {
+            store.markSeen(listOf(items[currentIndex].id))
+        }
+        if (currentIndex + 1 < items.size) {
+            currentIndex++
+        } else {
             showAfter = true
         }
     }
 
-    val waffle = items[state.index.coerceIn(items.indices)]
+    val goPrevious: () -> Unit = {
+        if (currentIndex > 0) {
+            addNotes()
+            currentIndex--
+        }
+    }
+
+    LaunchedEffect(state.itemEnded) {
+        if (state.itemEnded) {
+            advanceNext(true)
+        }
+    }
+
+    val waffle = items[currentIndex.coerceIn(items.indices)]
     val conversation = store.conversation(waffle.conversationId)
     val close = {
         addNotes()
         if (notes.isEmpty()) {
             onClose()
         } else {
-            // With notes to lose, closing asks first: the sheet is the only
-            // place they can be copied or shared out of.
             state.pause()
             showAfter = true
         }
@@ -345,15 +351,10 @@ fun PlayerScreen(
             .background(Color.Black),
     ) {
         PlayerSurface(state.player, Modifier.fillMaxSize())
-        // Until a waffle's first frame is on screen, its still stands in for
-        // it, drawn the way the clip will be, so opening the player (or moving
-        // to the next waffle) shows the picture at once instead of black.
         val presentation = rememberPresentationState(state.player)
-        if (presentation.coverSurface) {
+        if (presentation.coverSurface && waffle.localPath.isNotBlank()) {
             VideoPoster(waffle.localPath, Modifier.fillMaxSize())
         }
-        // The shade keeps white chrome readable over a bright clip without
-        // tinting the middle of the picture (design/sketches/main-loop.html).
         Box(
             Modifier
                 .fillMaxSize()
@@ -371,17 +372,43 @@ fun PlayerScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(state) {
+                .pointerInput(state, currentIndex, items.size) {
                     detectTapGestures { offset ->
                         val width = size.width
                         when {
-                            offset.x < width / 3f -> state.previous()
-                            offset.x > width * 2f / 3f -> state.next()
+                            offset.x < width / 3f -> goPrevious()
+                            offset.x > width * 2f / 3f -> if (currentIndex + 1 < items.size) {
+                                advanceNext(!loadingItem && openError == null && state.playbackError == null)
+                            }
                             else -> state.togglePlay()
                         }
                     }
                 },
         )
+        if (loadingItem || openError != null || state.playbackError != null) {
+            val message = openError ?: state.playbackError ?: "Opening video…"
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(message, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                if (openError != null || state.playbackError != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        WaffleSecondaryButton(onClick = { retryNonce++ }, onDark = true) {
+                            Text("Retry")
+                        }
+                        if (currentIndex + 1 < items.size) {
+                            WaffleSecondaryButton(onClick = { advanceNext(false) }, onDark = true) {
+                                Text("Skip")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -389,7 +416,7 @@ fun PlayerScreen(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Segments(items, state.index, { state.positionMs }, { state.durationMs })
+            Segments(items, currentIndex, { state.positionMs }, { state.durationMs })
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Avatar(waffle.author.name, waffle.author.photoPath, 30.dp)
                 Column(
@@ -403,8 +430,6 @@ fun PlayerScreen(
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Text(
-                        // The sender's clock only when it is not mine, then the
-                        // clip's length as the sketch has it.
                         listOfNotNull(
                             recordedTimeText(waffle, store.zone),
                             formatDuration(waffle.durationMs),
@@ -434,7 +459,7 @@ fun PlayerScreen(
                 canCopy = notes.isNotEmpty(),
                 onFocusChange = { focused ->
                     if (focused) {
-                        typingFrom = state.index to state.positionMs
+                        typingFrom = currentIndex to state.positionMs
                         if (pauseWhileTyping) {
                             state.pause()
                             pausedForTyping = true
@@ -443,8 +468,6 @@ fun PlayerScreen(
                         state.play()
                         pausedForTyping = false
                     }
-                    // Blur keeps the stamp: text typed here and filed by a clip
-                    // ending still belongs to where it was typed.
                 },
             )
         }
@@ -461,9 +484,6 @@ fun PlayerScreen(
     }
 }
 
-// One segment per waffle, weighted by its length: a waffle that has been played
-// is full, the one on screen fills as it plays. Several waffles read as one
-// continuous thing rather than a counter.
 @Composable
 private fun Segments(
     waffles: List<Waffle>,
@@ -477,8 +497,6 @@ private fun Segments(
     ) {
         waffles.forEachIndexed { i, waffle ->
             val length = waffle.durationMs.coerceAtLeast(1000L).toFloat()
-            // Read while drawing, not composing: the position changes every
-            // frame, and only this bar's pixels depend on it.
             val fill = {
                 when {
                     i < index -> 1f
@@ -563,11 +581,7 @@ private fun NoteField(
                     .fillMaxWidth()
                     .onFocusChanged { onFocusChange(it.isFocused) },
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
-                // Honey is the app's one accent, and here it marks where the next
-                // stamped line starts.
                 cursorBrush = SolidColor(Honey),
-                // One line per note: the keyboard's action files it and
-                // clears the field, and Enter never inserts a newline.
                 lineLimits = TextFieldLineLimits.SingleLine,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 onKeyboardAction = KeyboardActionHandler { onSubmit() },
@@ -598,4 +612,3 @@ private fun NoteField(
         }
     }
 }
-

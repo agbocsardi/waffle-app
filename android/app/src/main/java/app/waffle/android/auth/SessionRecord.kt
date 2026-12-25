@@ -33,16 +33,22 @@ data class SessionRecord(
         put("keyAlias", keyAlias)
     }.toString()
 
-    fun toCoreSession(): Session = Session().apply {
-        setDID(did)
-        setPDSURL(pdsUrl)
-        setIssuer(issuer)
-        setClientID(clientId)
-        setScope(scope)
-        setAccessToken(accessToken)
-        setRefreshToken(refreshToken)
-        setExpiresAtUnix(expiresAtUnix)
-        setDPoPNonce(dpoPNonce)
+    fun toCoreSession(): Session {
+        // Use an explicit local receiver: inside Session.apply, Java synthetic
+        // properties such as did/pdsUrl would shadow SessionRecord's fields and
+        // copy empty defaults back into the core session.
+        val record = this
+        return Session().apply {
+            setDID(record.did)
+            setPDSURL(record.pdsUrl)
+            setIssuer(record.issuer)
+            setClientID(record.clientId)
+            setScope(record.scope)
+            setAccessToken(record.accessToken)
+            setRefreshToken(record.refreshToken)
+            setExpiresAtUnix(record.expiresAtUnix)
+            setDPoPNonce(record.dpoPNonce)
+        }
     }
 
     companion object {

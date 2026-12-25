@@ -20,7 +20,7 @@ class SessionStore(filesDir: File) {
     private val dir = File(filesDir, "auth")
     private val sessionFile = File(dir, "session.json.enc")
     private val pendingFile = File(dir, "pending.json.enc")
-    private val crypto by lazy { AesGcm.open() }
+    private val crypto by lazy { KeystoreAesGcm.open() }
 
     @Synchronized
     fun loadSession(): SessionRecord? = read(sessionFile)?.let(SessionRecord::fromJson)
@@ -68,8 +68,8 @@ class SessionStore(filesDir: File) {
     }
 }
 
-// AesGcm seals records with a non-exportable AES-256-GCM keystore key.
-private class AesGcm(private val key: SecretKey) {
+// KeystoreAesGcm seals records with a non-exportable AES-256-GCM keystore key.
+internal class KeystoreAesGcm(private val key: SecretKey) {
     fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -89,10 +89,10 @@ private class AesGcm(private val key: SecretKey) {
         private const val TAG_BITS = 128
         private const val ALIAS = "waffle.session.aes"
 
-        fun open(): AesGcm {
+        fun open(): KeystoreAesGcm {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val existing = (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
-            return AesGcm(existing ?: generate())
+            return KeystoreAesGcm(existing ?: generate())
         }
 
         private fun generate(): SecretKey {

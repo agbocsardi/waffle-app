@@ -3,6 +3,7 @@ package app.waffle.android.auth
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.waffle.android.WaffleApplication
 import app.waffle.core.mobile.Mobile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,32 +12,83 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 // AuthUiState drives the whole app: a null did means the sign-in screen, a did
-// means the signed-in tabs. Everything else is an inline notice, never a dialog.
-// pdsUrl is only there so Settings can name the provider hosting the account.
+// and session mean the signed-in tabs. Everything else is an inline notice,
+// never a dialog.
 data class AuthUiState(
     val loaded: Boolean = false,
     val busy: Boolean = false,
     val did: String? = null,
     val pdsUrl: String? = null,
+    val session: SessionRecord? = null,
     val notice: String? = null,
     val authorizeUrl: String? = null,
 )
 
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
-    private val repo = AuthRepository(application)
+    private val repo = (application as? WaffleApplication)?.authRepository ?: AuthRepository(application)
     private val _state = MutableStateFlow(AuthUiState())
     val state: StateFlow<AuthUiState> = _state.asStateFlow()
+    private var authEpoch = 0L
 
     init {
         viewModelScope.launch {
+            val epoch = authEpoch
             val loaded = repo.loadSession()
+            if (epoch != authEpoch) return@launch
+            // Reconcile with the persisted store: a background invalidation may
+            // have cleared the session while loadSession was suspended in IO.
+            val persisted = repo.currentSession()
+            val notice = if (loaded.record != null && persisted == null) {
+                "That session has ended. Sign in again."
+            } else {
+                loaded.notice
+            }
             _state.update {
                 it.copy(
                     loaded = true,
-                    did = loaded.record?.did,
-                    pdsUrl = loaded.record?.pdsUrl,
-                    notice = loaded.notice,
+                    did = persisted?.did,
+                    pdsUrl = persisted?.pdsUrl,
+                    session = persisted,
+                    notice = notice,
                 )
+            }
+        }
+        // Observe app-wide session events so background WorkManager reauth or
+        // SessionCoordinator token rotations update foreground UI immediately.
+        viewModelScope.launch {
+            repo.events.collect { event ->
+                when (event) {
+                    is AuthSessionEvent.Rotated -> onSessionRotated(event.record)
+                    is AuthSessionEvent.Invalidated -> {
+                        val current = _state.value.session
+                        val matchesCurrent = current?.did == event.did &&
+                            current.keyAlias == event.keyAlias
+                        val startupPending = !_state.value.loaded && current == null
+                        if (!matchesCurrent && !startupPending) return@collect
+                        if (!matchesCurrent && startupPending) {
+                            val persisted = repo.currentSession()
+                            if (persisted != null &&
+                                (persisted.did != event.did || persisted.keyAlias != event.keyAlias)
+                            ) {
+                                return@collect
+                            }
+                        }
+                        authEpoch++
+                        val app = getApplication<Application>() as? WaffleApplication
+                        app?.uploadQueueCoordinator?.onSignedOutIfMatching(event.did, event.keyAlias)
+                        app?.sessionCoordinatorHolder?.closeIfMatching(event.did, event.keyAlias)
+                        _state.update { state ->
+                            val session = state.session
+                            if (session == null ||
+                                (session.did == event.did && session.keyAlias == event.keyAlias)
+                            ) {
+                                AuthUiState(loaded = true, notice = event.notice)
+                            } else {
+                                state
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -67,9 +119,43 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val record = repo.completeLogin(callbackUrl)
-                _state.update { it.copy(busy = false, did = record.did, pdsUrl = record.pdsUrl, notice = null) }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        did = record.did,
+                        pdsUrl = record.pdsUrl,
+                        session = record,
+                        notice = null,
+                    )
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, notice = failure(e)) }
+            }
+        }
+    }
+
+    fun onSessionRotated(record: SessionRecord) {
+        _state.update { current ->
+            if (current.did != record.did) current
+            else current.copy(pdsUrl = record.pdsUrl, session = record)
+        }
+    }
+
+    fun onReauthRequired(did: String, keyAlias: String) {
+        viewModelScope.launch {
+            val signedOut = repo.signOutIfMatching(did, keyAlias)
+            val current = _state.value.session
+            if (signedOut || (current?.did == did && current.keyAlias == keyAlias)) {
+                authEpoch++
+                val app = getApplication<Application>() as? WaffleApplication
+                app?.uploadQueueCoordinator?.onSignedOutIfMatching(did, keyAlias)
+                app?.sessionCoordinatorHolder?.closeIfMatching(did, keyAlias)
+                _state.update {
+                    AuthUiState(
+                        loaded = true,
+                        notice = "That session has ended. Sign in again.",
+                    )
+                }
             }
         }
     }
@@ -77,6 +163,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         _state.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
+            authEpoch++
+            val app = getApplication<Application>() as? WaffleApplication
+            app?.uploadQueueCoordinator?.onSignedOut()
+            app?.sessionCoordinatorHolder?.closeAll()
             repo.signOut()
             _state.update { AuthUiState(loaded = true) }
         }
