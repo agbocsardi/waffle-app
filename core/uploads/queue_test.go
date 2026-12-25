@@ -507,6 +507,13 @@ func TestCompleteStepReceiptMismatchDoesNotAdvance(t *testing.T) {
 		if done {
 			t.Fatalf("mismatch %d marked job done", i)
 		}
+		got, _ := q.Get(job.ID)
+		if got.State != StateFailed || got.LastError == "" {
+			t.Fatalf("mismatch %d state=%q lastError=%q, want failed with error", i, got.State, got.LastError)
+		}
+		if err := q.Retry(job.ID); err != nil {
+			t.Fatalf("Retry after mismatch %d: %v", i, err)
+		}
 		again, ok, err := q.NextStep(job.ID)
 		if err != nil || !ok {
 			t.Fatalf("NextStep after mismatch %d = (%+v, %v, %v)", i, again, ok, err)
@@ -517,6 +524,12 @@ func TestCompleteStepReceiptMismatchDoesNotAdvance(t *testing.T) {
 	}
 	if done, err := q.CompleteStep(job.ID, 200, []byte("not json")); err == nil || done {
 		t.Fatalf("malformed receipt = (%v, %v), want error", done, err)
+	}
+	if got, _ := q.Get(job.ID); got.State != StateFailed || got.LastError == "" {
+		t.Fatalf("malformed receipt state=%q lastError=%q, want failed", got.State, got.LastError)
+	}
+	if err := q.Retry(job.ID); err != nil {
+		t.Fatalf("Retry after malformed receipt: %v", err)
 	}
 	again, ok, err := q.NextStep(job.ID)
 	if err != nil || !ok || again.ExpectedRef != step.ExpectedRef {
@@ -682,5 +695,189 @@ func TestCancelRemovesJobAndStagedFiles(t *testing.T) {
 	}
 	if err := q.Cancel("missing"); err == nil {
 		t.Fatal("Cancel accepted an unknown job ID")
+	}
+}
+
+func TestCompleteStepAtIdempotentDuplicateAndOutOfOrder(t *testing.T) {
+	dir := t.TempDir()
+	q, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/stepat"
+	recipient, _ := testRecipient(t, "did:plc:alice")
+	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
+	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	step0, ok, err := q.NextStep(job.ID)
+	if err != nil || !ok || step0.Index != 0 {
+		t.Fatalf("NextStep 0 = (%+v, %v, %v)", step0, ok, err)
+	}
+	// Out-of-order completion for step 1 before step 0 is rejected without mutating state.
+	if done, err := q.CompleteStepAt(job.ID, 1, 200, blobReceipt(t, job.Steps[1].ExpectedRef)); err == nil || done {
+		t.Fatalf("out-of-order CompleteStepAt(1) = (%v, %v), want error", done, err)
+	}
+	// Complete step 0 legitimately.
+	if done, err := q.CompleteStepAt(job.ID, 0, 200, blobReceipt(t, step0.ExpectedRef)); err != nil || done {
+		t.Fatalf("CompleteStepAt(0) = (%v, %v)", done, err)
+	}
+	// Duplicate completion for step 0 is ignored idempotently and does NOT advance step 1.
+	if done, err := q.CompleteStepAt(job.ID, 0, 200, blobReceipt(t, step0.ExpectedRef)); err != nil || done {
+		t.Fatalf("duplicate CompleteStepAt(0) = (%v, %v), want (false, nil)", done, err)
+	}
+	step1, ok, err := q.NextStep(job.ID)
+	if err != nil || !ok || step1.Index != 1 {
+		t.Fatalf("NextStep after duplicate 0 = (%+v, %v, %v), want step 1", step1, ok, err)
+	}
+
+	// Complete remaining blob steps until the final record step.
+	for step1.Kind == StepKindBlob {
+		if done, err := q.CompleteStepAt(job.ID, step1.Index, 200, blobReceipt(t, step1.ExpectedRef)); err != nil || done {
+			t.Fatalf("CompleteStepAt(%d) = (%v, %v)", step1.Index, done, err)
+		}
+		step1, ok, err = q.NextStep(job.ID)
+		if err != nil || !ok {
+			t.Fatalf("NextStep = (%+v, %v, %v)", step1, ok, err)
+		}
+	}
+	if step1.Kind != StepKindRecord {
+		t.Fatalf("expected record step, got %+v", step1)
+	}
+	// A stray uploadBlob 200 body sent to the record step MUST NOT mark the job done.
+	if done, err := q.CompleteStepAt(job.ID, step1.Index, 200, blobReceipt(t, job.Steps[0].ExpectedRef)); err == nil || done {
+		t.Fatalf("blob receipt on record step = (%v, %v), want error", done, err)
+	}
+	got, _ := q.Get(job.ID)
+	if got.State != StateFailed {
+		t.Fatalf("state after bad record receipt = %q, want failed", got.State)
+	}
+	// Explicit Retry restores publishing state; valid record receipt finishes the job.
+	if err := q.Retry(job.ID); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	got, _ = q.Get(job.ID)
+	if got.State != StatePublishing || got.LastError != "" {
+		t.Fatalf("state after Retry = %+v, want publishing", got)
+	}
+	if done, err := q.CompleteStepAt(job.ID, step1.Index, 200, []byte(`{"uri":"at:space/rec","cid":"bafyreirecord"}`)); err != nil || !done {
+		t.Fatalf("valid record receipt = (%v, %v), want (true, nil)", done, err)
+	}
+}
+
+func TestRetryFailedJobAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	q, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/retry"
+	recipient, _ := testRecipient(t, "did:plc:alice")
+	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{4000})
+	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, _, err := q.NextStep(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CompleteStepAt(job.ID, step.Index, 400, []byte(`{"error":"InvalidRequest"}`)); err == nil {
+		t.Fatal("400 did not fail job")
+	}
+	if got, _ := q.Get(job.ID); got.State != StateFailed {
+		t.Fatalf("state = %q, want failed", got.State)
+	}
+	if err := q.Retry(job.ID); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	// Simulate process restart by opening a fresh Queue over dir.
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s, ok, err := reopened.NextStep(job.ID)
+		if err != nil {
+			t.Fatalf("NextStep after restart: %v", err)
+		}
+		if !ok {
+			break
+		}
+		var body []byte
+		if s.Kind == StepKindBlob {
+			body = blobReceipt(t, s.ExpectedRef)
+		} else {
+			body = []byte(`{"uri":"at:space/rec","cid":"bafyreirecord"}`)
+		}
+		done, err := reopened.CompleteStepAt(job.ID, s.Index, 200, body)
+		if err != nil {
+			t.Fatalf("CompleteStepAt(%d): %v", s.Index, err)
+		}
+		if done {
+			break
+		}
+	}
+	if got, _ := reopened.Get(job.ID); got.State != StateDone {
+		t.Fatalf("final state = %q, want done", got.State)
+	}
+}
+
+func TestTwoQueueInstancesOverSameDirCoherence(t *testing.T) {
+	dir := t.TempDir()
+	fg, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/twoinst"
+	recipient, _ := testRecipient(t, "did:plc:alice")
+	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{4000})
+
+	jobA, err := fg.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Worker sees jobA without reopening.
+	if len(worker.Pending()) != 1 || worker.Pending()[0].ID != jobA.ID {
+		t.Fatalf("worker.Pending() = %+v, want jobA", worker.Pending())
+	}
+	// Foreground prepares jobB while worker completes jobA step-by-step.
+	jobB, err := fg.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s, ok, err := worker.NextStep(jobA.ID)
+		if err != nil || !ok {
+			t.Fatalf("worker NextStep: %v, %v", ok, err)
+		}
+		body := []byte(`{"uri":"at:space/rec","cid":"bafyreirecord"}`)
+		if s.Kind == StepKindBlob {
+			body = blobReceipt(t, s.ExpectedRef)
+		}
+		done, err := worker.CompleteStepAt(jobA.ID, s.Index, 200, body)
+		if err != nil {
+			t.Fatalf("worker CompleteStepAt: %v", err)
+		}
+		if done {
+			break
+		}
+	}
+	// Worker completing jobA must NOT overwrite/lose jobB, and fg must NOT resurrect jobA.
+	pendingFG := fg.Pending()
+	if len(pendingFG) != 1 || pendingFG[0].ID != jobB.ID {
+		t.Fatalf("fg.Pending() = %+v, want only jobB", pendingFG)
+	}
+	if err := fg.Cancel(jobB.ID); err != nil {
+		t.Fatalf("fg.Cancel(jobB): %v", err)
+	}
+	if len(worker.Pending()) != 0 {
+		t.Fatalf("worker.Pending() after fg.Cancel(jobB) = %+v, want empty", worker.Pending())
 	}
 }
