@@ -118,6 +118,7 @@ actor KeyMaterialManager {
     /// explicit restore; a genuinely missing backup permits creating the first
     /// keyring. Damaged local state and lookup failures never create new keys.
     func bootstrap() async -> BootstrapOutcome {
+        let initialGeneration = keyGeneration
         let local: MobileKeyring?
         do {
             local = try KeyringStore.load(forDID: did)
@@ -132,16 +133,25 @@ actor KeyMaterialManager {
         do {
             switch try await backend.lookupKeyBackup() {
             case .found:
+                guard initialGeneration == keyGeneration else {
+                    return keyring != nil ? .ready : .failed(message: "Key state changed during discovery.")
+                }
                 return .restoreRequired(
                     reason: "This account already has encryption keys. Restore them with your backup passphrase before adding a new key."
                 )
             case .missing:
+                guard initialGeneration == keyGeneration else {
+                    return keyring != nil ? .ready : .failed(message: "Key state changed during discovery.")
+                }
                 let created = try KeyringStore.createAndSave(forDID: did)
                 keyring = KeyringHandle(raw: created)
                 remoteBackupState = .missing
                 return .ready
             }
         } catch {
+            guard initialGeneration == keyGeneration else {
+                return keyring != nil ? .ready : .failed(message: error.localizedDescription)
+            }
             return .failed(message: error.localizedDescription)
         }
     }
@@ -150,15 +160,22 @@ actor KeyMaterialManager {
     /// is never overwritten during restore; declaration/member-key publication
     /// may then proceed.
     func restoreRemote(passphrase: String) async throws -> KeyringHandle {
+        let initialGeneration = keyGeneration
         switch try await backend.lookupKeyBackup() {
         case .missing:
             throw ManagerError.noRemoteBackup
         case .found(let backupJSON):
+            guard initialGeneration == keyGeneration else {
+                throw CancellationError()
+            }
             let restored = try KeyringStore.restore(
                 forDID: did,
                 passphrase: passphrase,
                 backupJSON: backupJSON
             )
+            guard initialGeneration == keyGeneration else {
+                throw CancellationError()
+            }
             let handle = KeyringHandle(raw: restored)
             adopt(handle, remoteBackupWasPresent: true)
             return handle
