@@ -6,7 +6,6 @@ import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeyringStore
 import app.waffle.android.auth.SessionCoordinatorHolder
-import app.waffle.android.auth.isUnauthorizedFailure
 import app.waffle.android.auth.SessionRecord
 import app.waffle.android.data.AccountScope
 import app.waffle.android.data.PendingUpload
@@ -265,7 +264,6 @@ class UploadQueueCoordinator internal constructor(
     private val httpExecutor: UploadHttpExecutor = DefaultUploadHttpExecutor,
     private val errorClassifier: UploadErrorClassifier = CoreUploadErrorClassifier,
     private val inFlightStore: InFlightStepStore = MemoryInFlightStepStore,
-    private val refreshCoordinatorSession: suspend (did: String, keyAlias: String, rejectedAccessToken: String?) -> Boolean = { _, _, _ -> false },
 ) {
     constructor(
         context: Context,
@@ -311,9 +309,6 @@ class UploadQueueCoordinator internal constructor(
             CoreUploadBackend(manager)
         },
         inFlightStore = FileInFlightStepStore(context.applicationContext.filesDir),
-        refreshCoordinatorSession = { did, keyAlias, rejectedAccessToken ->
-            sessionCoordinatorHolder.refreshRejectedTokenFor(did, keyAlias, rejectedAccessToken)
-        },
     )
 
     enum class DrainOutcome { Completed, Retry, ReauthRequired, Skipped }
@@ -416,36 +411,13 @@ class UploadQueueCoordinator internal constructor(
                 ?: return@withLock Result.failure<String>(
                     IllegalStateException("Upload manager is not ready."),
                 )
-            val attemptPrepare: () -> Result<String> = {
-                runCatching {
-                    active.prepareSend(
-                        conversationId = conversationId,
-                        stagingDir = stagingDir.absolutePath,
-                        aspectWidth = aspectWidth,
-                        aspectHeight = aspectHeight,
-                    )
-                }
-            }
-            var prepared = attemptPrepare()
-            if (prepared.isFailure) {
-                val err = prepared.exceptionOrNull()
-                if (err is Exception && isUnauthorizedFailure(err) &&
-                    !errorClassifier.isReauthRequired(err)
-                ) {
-                    val refreshed = try {
-                        refreshCoordinatorSession(current.did, current.keyAlias, null)
-                    } catch (refreshErr: Exception) {
-                        return@withLock Result.failure(refreshErr)
-                    }
-                    if (refreshed) {
-                        if (!matchesSession(sessionProvider(), current)) {
-                            return@withLock Result.failure(
-                                IllegalStateException("Session is no longer active. Sign in again."),
-                            )
-                        }
-                        prepared = attemptPrepare()
-                    }
-                }
+            val prepared = runCatching {
+                active.prepareSend(
+                    conversationId = conversationId,
+                    stagingDir = stagingDir.absolutePath,
+                    aspectWidth = aspectWidth,
+                    aspectHeight = aspectHeight,
+                )
             }
             if (prepared.isSuccess && !matchesSession(sessionProvider(), current)) {
                 prepared.getOrNull()?.let { id -> runCatching { active.cancelUpload(id) } }
@@ -531,8 +503,7 @@ class UploadQueueCoordinator internal constructor(
     suspend fun drainAccount(targetDid: String, targetKeyAlias: String): DrainOutcome =
         withContext(Dispatchers.IO) {
             var anyCompleted = false
-            val nonceRetriesByJob = mutableMapOf<String, Int>()
-            val invalidTokenRetriesByJob = mutableMapOf<String, Int>()
+            val retryableAttemptsByJob = mutableMapOf<String, Int>()
             // Defensive spin guard: if a non-retryable completion error leaves
             // a job non-failed at the same step, stop retrying it in this run.
             val abortedJobsThisRun = mutableSetOf<String>()
@@ -637,8 +608,7 @@ class UploadQueueCoordinator internal constructor(
                                 )
                                 inFlightStore.clear(targetDid)
                                 refreshPendingLocked()
-                                nonceRetriesByJob.remove(stepPrep.jobId)
-                                invalidTokenRetriesByJob.remove(stepPrep.jobId)
+                                retryableAttemptsByJob.remove(stepPrep.jobId)
                                 if (done) {
                                     anyCompleted = true
                                 }
@@ -649,37 +619,23 @@ class UploadQueueCoordinator internal constructor(
                                 when {
                                     errorClassifier.isReauthRequired(e) -> StepCommit.ReauthRequired
                                     errorClassifier.isRetryable(e) -> {
-                                        val nonceChallenge = isDpopNonceChallenge(resp.body)
-                                        val errorName = xrpcErrorName(resp.body)
-                                        val explicitTokenFailure = resp.status == 401 &&
-                                            !nonceChallenge &&
-                                            (errorName != null || resp.dpopNonce.isBlank() || resp.body.isNotEmpty())
-                                        if (explicitTokenFailure) {
-                                            // Explicit invalid_token wins even when the
-                                            // response also carries a DPoP-Nonce header.
-                                            val count = invalidTokenRetriesByJob[stepPrep.jobId] ?: 0
-                                            if (count == 0) {
-                                                invalidTokenRetriesByJob[stepPrep.jobId] = 1
-                                                StepCommit.RefreshAndRetry
-                                            } else {
-                                                StepCommit.ReauthRequired
-                                            }
-                                        } else if (nonceChallenge || resp.dpopNonce.isNotBlank()) {
-                                            val retries = nonceRetriesByJob[stepPrep.jobId] ?: 0
-                                            if (retries < 2) {
-                                                nonceRetriesByJob[stepPrep.jobId] = retries + 1
-                                                StepCommit.Continue
-                                            } else {
-                                                StepCommit.Retry
-                                            }
+                                        // Core signals a bounded auth retry (the next
+                                        // UploadRequest claims and performs the forced refresh),
+                                        // a DPoP nonce retry, or a transient failure through
+                                        // IsUploadRetryable. Retry this step a bounded number
+                                        // of times so refresh/nonce recovery happens now,
+                                        // then let WorkManager back off.
+                                        val attempts = retryableAttemptsByJob[stepPrep.jobId] ?: 0
+                                        if (attempts < MAX_SAME_STEP_RETRYABLE_ATTEMPTS) {
+                                            retryableAttemptsByJob[stepPrep.jobId] = attempts + 1
+                                            StepCommit.Continue
                                         } else {
                                             StepCommit.Retry
                                         }
                                     }
                                     else -> {
                                         logWarn("upload ${stepPrep.jobId} failed permanently", e)
-                                        nonceRetriesByJob.remove(stepPrep.jobId)
-                                        invalidTokenRetriesByJob.remove(stepPrep.jobId)
+                                        retryableAttemptsByJob.remove(stepPrep.jobId)
                                         // Spin guard: even if backend did not mark state=="failed",
                                         // do not loop on this job in this drain run.
                                         abortedJobsThisRun.add(stepPrep.jobId)
@@ -692,32 +648,6 @@ class UploadQueueCoordinator internal constructor(
                         when (stepOutcome) {
                             StepCommit.Aborted -> return@withContext DrainOutcome.Skipped
                             StepCommit.Retry -> return@withContext DrainOutcome.Retry
-                            StepCommit.RefreshAndRetry -> {
-                                val refreshResult = runCatching {
-                                    refreshCoordinatorSession(
-                                        targetDid,
-                                        targetKeyAlias,
-                                        accessTokenFromAuthorization(stepPrep.request.authorization),
-                                    )
-                                }
-                                val refreshErr = refreshResult.exceptionOrNull()
-                                if (refreshErr != null) {
-                                    if (refreshErr is Exception && errorClassifier.isReauthRequired(refreshErr)) {
-                                        val signedOut = signOutMatching(targetDid, targetKeyAlias)
-                                        if (signedOut) onSignedOutIfMatching(targetDid, targetKeyAlias)
-                                        return@withContext DrainOutcome.ReauthRequired
-                                    }
-                                    return@withContext DrainOutcome.Retry
-                                }
-                                if (refreshResult.getOrDefault(false)) {
-                                    // Coordinator rotated the session; retry the same step once.
-                                } else {
-                                    // Token was rejected as invalid and no refresh happened.
-                                    val signedOut = signOutMatching(targetDid, targetKeyAlias)
-                                    if (signedOut) onSignedOutIfMatching(targetDid, targetKeyAlias)
-                                    return@withContext DrainOutcome.ReauthRequired
-                                }
-                            }
                             StepCommit.ReauthRequired -> {
                                 val signedOut = signOutMatching(targetDid, targetKeyAlias)
                                 if (signedOut) onSignedOutIfMatching(targetDid, targetKeyAlias)
@@ -743,7 +673,7 @@ class UploadQueueCoordinator internal constructor(
         ) : StepPrep()
     }
 
-    private enum class StepCommit { Continue, Retry, RefreshAndRetry, ReauthRequired, Aborted }
+    private enum class StepCommit { Continue, Retry, ReauthRequired, Aborted }
 
     private data class BackendOpenResult(
         val backend: UploadQueueBackend?,
@@ -807,30 +737,6 @@ class UploadQueueCoordinator internal constructor(
         }
     }
 
-    private fun isDpopNonceChallenge(body: ByteArray): Boolean {
-        if (body.isEmpty()) return false
-        val text = runCatching { body.toString(Charsets.UTF_8) }.getOrDefault("")
-        return text.contains("use_dpop_nonce")
-    }
-
-    private fun xrpcErrorName(body: ByteArray): String? {
-        if (body.isEmpty()) return null
-        return runCatching {
-            val text = body.toString(Charsets.UTF_8)
-            val json = JSONObject(text)
-            json.optString("error").takeIf { it.isNotBlank() }
-        }.getOrNull()
-    }
-
-    private fun accessTokenFromAuthorization(header: String): String? {
-        val trimmed = header.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("DPoP ", ignoreCase = true)) {
-            return trimmed.substring(5).trim().takeIf { it.isNotBlank() }
-        }
-        return trimmed.split(' ', limit = 2).getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
-    }
-
     private fun logWarn(message: String, error: Throwable) {
         try {
             Log.w(TAG, message, error)
@@ -841,5 +747,6 @@ class UploadQueueCoordinator internal constructor(
 
     private companion object {
         const val TAG = "UploadQueueCoordinator"
+        const val MAX_SAME_STEP_RETRYABLE_ATTEMPTS = 2
     }
 }

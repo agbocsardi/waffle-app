@@ -7,7 +7,6 @@ import androidx.compose.runtime.Immutable
 import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.SessionCoordinatorHolder
 import app.waffle.android.auth.SessionRecord
-import app.waffle.android.auth.isUnauthorizedFailure
 import app.waffle.core.mobile.Mobile
 import app.waffle.core.mobile.Profile
 import app.waffle.core.mobile.ProfileClient
@@ -141,17 +140,7 @@ class ProfileRepository(
                     removeAvatar,
                 )
             }
-            try {
-                save().toData()
-            } catch (e: Exception) {
-                if (isUnauthorizedFailure(e) && !Mobile.isReauthRequired(e) &&
-                    holder.refreshRejectedTokenFor(session.did, session.keyAlias)
-                ) {
-                    save().toData()
-                } else {
-                    throw e
-                }
-            }
+            save().toData()
         }
     }
 

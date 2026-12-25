@@ -22,7 +22,6 @@ class SessionCoordinatorHolder(
     private val authRepository: AuthRepository,
 ) {
     private val mutex = Mutex()
-    private val refreshMutex = Mutex()
     @Volatile
     private var activeDid: String? = null
     @Volatile
@@ -64,9 +63,6 @@ class SessionCoordinatorHolder(
             val listener = object : Listener {
                 override fun sessionChanged(updated: CoreSession?) {
                     if (updated == null) return
-                    // A synthetic expiresAt=-1 copy used only to force a refresh
-                    // is never a real rotation and must never be persisted.
-                    if (updated.getExpiresAtUnix() < 0L) return
                     val expected = activeRefreshToken
                     val saved = runCatching {
                         runBlocking {
@@ -105,71 +101,6 @@ class SessionCoordinatorHolder(
                 if (activeDid == did && activeKeyAlias == keyAlias) coordinator else null
             }
         }
-
-    /// Refreshes the active coordinator's session after the PDS rejected its
-    /// access token as invalid_token. If the token was not near expiry,
-    /// RefreshIfNeeded alone is a no-op, so temporarily mark the coordinator's
-    /// in-memory session copy expired (CAS UpdateSession, without persisting the
-    /// synthetic value) and let the coordinator's single OAuth path refresh it.
-    /// Returns true only when the coordinator actually adopted a newer session.
-    suspend fun refreshRejectedTokenFor(
-        did: String,
-        keyAlias: String,
-        rejectedAccessToken: String? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        refreshMutex.withLock {
-            refreshRejectedLocked(did, keyAlias, rejectedAccessToken)
-        }
-    }
-
-    private suspend fun refreshRejectedLocked(
-        did: String,
-        keyAlias: String,
-        rejectedAccessToken: String?,
-    ): Boolean {
-        val coord = mutex.withLock {
-            if (activeDid == did && activeKeyAlias == keyAlias) coordinator else null
-        } ?: return false
-        val beforeGeneration = coord.generation()
-        coord.refreshIfNeeded()
-        if (coord.generation() != beforeGeneration) return true
-        val current = coord.session() ?: return false
-        if (rejectedAccessToken != null && current.getAccessToken() != rejectedAccessToken) {
-            // Another operation already refreshed away from the rejected token.
-            return true
-        }
-        if (current.getRefreshToken().isBlank()) return false
-        val expired = expiredCopy(current)
-        val updated = coord.updateSession(current.getRefreshToken(), expired)
-        val latest = coord.session()
-        if (!updated) {
-            return latest != null &&
-                (latest.getRefreshToken() != current.getRefreshToken() ||
-                    latest.getAccessToken() != current.getAccessToken())
-        }
-        coord.refreshIfNeeded()
-        val after = coord.session() ?: return false
-        return after.getExpiresAtUnix() >= 0L && (
-            after.getRefreshToken() != current.getRefreshToken() ||
-                after.getAccessToken() != current.getAccessToken() ||
-                after.getExpiresAtUnix() != current.getExpiresAtUnix()
-            )
-    }
-
-    private fun expiredCopy(source: CoreSession): CoreSession {
-        val original = source
-        return CoreSession().apply {
-            setDID(original.getDID())
-            setPDSURL(original.getPDSURL())
-            setIssuer(original.getIssuer())
-            setClientID(original.getClientID())
-            setScope(original.getScope())
-            setAccessToken(original.getAccessToken())
-            setRefreshToken(original.getRefreshToken())
-            setExpiresAtUnix(-1L)
-            setDPoPNonce(original.getDPoPNonce())
-        }
-    }
 
     /// Closes the active SessionCoordinator unconditionally (sign-out).
     suspend fun closeAll() = withContext(Dispatchers.IO) {

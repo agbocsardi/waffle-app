@@ -11,7 +11,6 @@ import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeyringStore
 import app.waffle.android.auth.SessionCoordinatorHolder
-import app.waffle.android.auth.isUnauthorizedFailure
 import app.waffle.android.auth.SessionRecord
 import app.waffle.android.upload.UploadQueueCoordinator
 import app.waffle.core.mobile.Keyring
@@ -413,21 +412,6 @@ class WaffleStore(
         triggerSync(mode)
     }
 
-    private suspend fun <T> retryUnauthorized(mode: ActiveMode.Live, block: suspend () -> T): T {
-        val holder = sessionCoordinatorHolder
-        return try {
-            block()
-        } catch (e: Exception) {
-            if (isUnauthorizedFailure(e) && !Mobile.isReauthRequired(e) &&
-                holder?.refreshRejectedTokenFor(mode.session.did, mode.session.keyAlias) == true
-            ) {
-                block()
-            } else {
-                throw e
-            }
-        }
-    }
-
     private fun triggerSync(mode: ActiveMode.Live) {
         if (syncJob?.isActive == true) return
         syncJob = scope.launch {
@@ -438,7 +422,7 @@ class WaffleStore(
                 val activeClient = mutex.withLock {
                     if (activeMode !== mode) null else client
                 } ?: return@withContext Result.failure<Unit>(IllegalStateException("Client not open"))
-                runCatching { retryUnauthorized(mode) { activeClient.sync() } }
+                runCatching { activeClient.sync() }
             }
             if (activeMode !== mode) return@launch
             syncing = false
@@ -606,7 +590,7 @@ class WaffleStore(
             if (activeMode !== mode) return@withContext
             val did = mode.session.did
             val fetched = runCatching {
-                retryUnauthorized(mode) { activeClient.fetchKeyBackup() }
+                activeClient.fetchKeyBackup()
             }
             if (activeMode !== mode) return@withContext
             fetched.onSuccess { backup ->
@@ -681,9 +665,7 @@ class WaffleStore(
                     IllegalStateException("Your account is still opening. Try again."),
                 )
             try {
-                val backup = mode.recoveryBackupJson ?: retryUnauthorized(mode) {
-                    activeClient.fetchKeyBackup()
-                }.also {
+                val backup = mode.recoveryBackupJson ?: activeClient.fetchKeyBackup().also {
                     mode.recoveryBackupJson = it
                 }
                 val kr = block(mode.session.did, backup)
@@ -801,10 +783,10 @@ class WaffleStore(
                 val did = mode.session.did
                 try {
                     if (declarationPublishedFor !== mode) {
-                        retryUnauthorized(mode) { activeClient.publishDeclaration() }
+                        activeClient.publishDeclaration()
                         val backup = keyringStore.backupJsonForPublish(did)
                             ?: throw IllegalStateException("Local key backup is missing.")
-                        retryUnauthorized(mode) { activeClient.publishKeyBackup(backup) }
+                        activeClient.publishKeyBackup(backup)
                         if (activeMode === mode) declarationPublishedFor = mode
                     }
                     val convs = runCatching { activeClient.conversations() }.getOrNull()
@@ -813,7 +795,7 @@ class WaffleStore(
                             if (activeMode !== mode) return@withLock
                             val id = convs.get(i.toLong())?.getID().orEmpty()
                             if (id.isBlank() || id in memberKeysPublished) continue
-                            retryUnauthorized(mode) { activeClient.publishMemberKey(id) }
+                            activeClient.publishMemberKey(id)
                             memberKeysPublished.add(id)
                         }
                     }
@@ -900,7 +882,7 @@ class WaffleStore(
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     if (mode is ActiveMode.Live) {
-                        retryUnauthorized(mode) { activeClient.markSeenAndSync(watched) }
+                        activeClient.markSeenAndSync(watched)
                     } else {
                         activeClient.markSeen(watched)
                     }
@@ -929,7 +911,7 @@ class WaffleStore(
                 )
             runCatching {
                 if (mode is ActiveMode.Live) {
-                    retryUnauthorized(mode) { activeClient.openRemoteMedia(waffleID) }
+                    activeClient.openRemoteMedia(waffleID)
                 } else {
                     activeClient.openRemoteMedia(waffleID)
                 }

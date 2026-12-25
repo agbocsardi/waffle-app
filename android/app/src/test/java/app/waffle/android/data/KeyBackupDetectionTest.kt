@@ -1,6 +1,5 @@
 package app.waffle.android.data
 
-import app.waffle.android.auth.isUnauthorizedFailure
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,18 +21,5 @@ class KeyBackupDetectionTest {
         )
         assertFalse(isKeyBackupNotFoundError(Exception("network: host not found")))
         assertFalse(isKeyBackupNotFoundError(Exception("waffle: personal space credential: not found")))
-    }
-
-    @Test
-    fun unauthorizedFailureClassificationCoversTokenErrors() {
-        assertTrue(isUnauthorizedFailure(Exception("spaces: xrpc request failed with status 401")))
-        assertTrue(
-            isUnauthorizedFailure(
-                Exception("spaces: xrpc request failed with status 401 (AuthenticationRequired)"),
-            ),
-        )
-        assertTrue(isUnauthorizedFailure(Exception("oauth: invalid_token")))
-        assertFalse(isUnauthorizedFailure(Exception("spaces: xrpc request failed with status 500")))
-        assertFalse(isUnauthorizedFailure(Exception("network timeout")))
     }
 }
