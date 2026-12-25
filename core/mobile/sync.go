@@ -370,11 +370,27 @@ func (c *WaffleClient) Sync() error {
 	return nil
 }
 
+// IsPermissionDenied reports whether err failed because the caller's role or
+// conversation kind does not allow the requested lifecycle operation.
+func IsPermissionDenied(err error) bool {
+	return errors.Is(err, waffle.ErrPermissionDenied)
+}
+
 func daysFromMask(daysMask int64) []int {
 	var days []int
 	for day := int64(0); day <= 6; day++ {
 		if daysMask&(int64(1)<<uint(day)) != 0 {
 			days = append(days, int(day))
+		}
+	}
+	return days
+}
+
+func weekdaysFromMask(daysMask int64) []time.Weekday {
+	var days []time.Weekday
+	for day := int64(0); day <= 6; day++ {
+		if daysMask&(int64(1)<<uint(day)) != 0 {
+			days = append(days, time.Weekday(day))
 		}
 	}
 	return days
@@ -387,8 +403,59 @@ func settingsDays(rec waffle.SettingsRecord) []int {
 	return append([]int(nil), rec.Days...)
 }
 
+func resolveMemberDID(ctx context.Context, r *remoteClient, handleOrDID, op string) (did, handle string, err error) {
+	input := strings.TrimSpace(handleOrDID)
+	if input == "" {
+		return "", "", fmt.Errorf("mobile: %s needs a handle or DID", op)
+	}
+	if strings.HasPrefix(strings.ToLower(input), "did:") {
+		return input, "", nil
+	}
+	resolved, _, err := r.oauth.ResolveHandle(ctx, input)
+	if err != nil {
+		return "", "", err
+	}
+	if !strings.HasPrefix(strings.ToLower(resolved), "did:") {
+		return "", "", fmt.Errorf("mobile: %s did not resolve to a DID", op)
+	}
+	return resolved, input, nil
+}
+
+func (c *WaffleClient) conversationViewByID(id string) *Conversation {
+	view := c.snapshotView()
+	conv, ok := view.convs[id]
+	if !ok {
+		return nil
+	}
+	return view.conversation(conv)
+}
+
+func (c *WaffleClient) findCachedDirect(viewerDID, peerDID string) (store.Conversation, bool) {
+	want := waffle.DirectPairKey(viewerDID, peerDID)
+	snap := c.store.Snapshot()
+	for _, conv := range snap.Conversations {
+		if conv.Kind != waffle.KindDirect {
+			continue
+		}
+		var other string
+		hasViewer := false
+		for _, did := range conv.MemberDIDs {
+			if did == viewerDID {
+				hasViewer = true
+			} else if other == "" {
+				other = did
+			}
+		}
+		if hasViewer && other != "" && waffle.DirectPairKey(viewerDID, other) == want {
+			return conv, true
+		}
+	}
+	return store.Conversation{}, false
+}
+
 // CreateGroup creates a conversation space with shared settings and a
-// personal-space bookmark, returning its space URI.
+// personal-space bookmark, updates the local cache, notifies Listener, and
+// returns its space URI.
 func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
@@ -396,9 +463,123 @@ func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 	err := c.runOp(ctx, func(r *remoteClient) error {
 		var err error
 		id, err = r.engine(nil).CreateConversationSpace(ctx, r.account, title, daysFromMask(int64(daysMask)))
-		return err
+		if err != nil {
+			return err
+		}
+		conv := snapshot.Conversation{
+			ID:         id,
+			Kind:       waffle.KindGroup,
+			Title:      waffle.CreateTitle(title),
+			OwnerDID:   r.account.DID,
+			MemberDIDs: []string{r.account.DID},
+			Days:       weekdaysFromMask(int64(daysMask)),
+			Since:      time.Now().UTC(),
+		}
+		return c.store.UpsertConversation(r.account.DID, conv, snapshot.Person{DID: r.account.DID})
 	})
-	return id, err
+	if err != nil {
+		return "", err
+	}
+	c.notifyData(id)
+	return id, nil
+}
+
+// StartDirect opens or creates a 1:1 conversation with handleOrDID, enforcing
+// one direct conversation per DID pair. If the viewer already owns a 1:1 with
+// the peer, it re-issues space access; if the peer owns it and withdrew access,
+// it is refused with permission denied.
+func (c *WaffleClient) StartDirect(handleOrDID string) (*Conversation, error) {
+	if strings.TrimSpace(handleOrDID) == "" {
+		return nil, errors.New("mobile: StartDirect needs a handle or DID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	var convID string
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		peerDID, peerHandle, err := resolveMemberDID(ctx, r, handleOrDID, "StartDirect")
+		if err != nil {
+			return err
+		}
+		if peerDID == r.account.DID {
+			return errors.New("mobile: cannot start a direct conversation with yourself")
+		}
+		if existing, ok := c.findCachedDirect(r.account.DID, peerDID); ok {
+			if existing.OwnerDID == r.account.DID {
+				if err := r.pds.PutMember(ctx, r.account, existing.ID, peerDID, true, true); err != nil {
+					return err
+				}
+				if err := c.store.UpsertConversation(r.account.DID, existing,
+					snapshot.Person{DID: r.account.DID},
+					snapshot.Person{DID: peerDID, Handle: peerHandle},
+				); err != nil {
+					return err
+				}
+				convID = existing.ID
+				return nil
+			}
+			// Peer owns the 1:1: verify viewer still holds space access.
+			if _, err := r.pds.GetSpaceCredential(ctx, r.account, existing.ID, r.spaceSigner); err != nil {
+				if errors.Is(err, spaces.ErrForbidden) || errors.Is(err, spaces.ErrNotFound) {
+					return fmt.Errorf("mobile: direct conversation was withdrawn; owner must re-invite: %w", waffle.ErrPermissionDenied)
+				}
+				return err
+			}
+			convID = existing.ID
+			return nil
+		}
+		conv, err := r.engine(nil).CreateDirectSpace(ctx, r.account, peerDID, nil)
+		if err != nil {
+			return err
+		}
+		if err := c.store.UpsertConversation(r.account.DID, conv,
+			snapshot.Person{DID: r.account.DID},
+			snapshot.Person{DID: peerDID, Handle: peerHandle},
+		); err != nil {
+			return err
+		}
+		convID = conv.ID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.notifyData(convID)
+	conv := c.conversationViewByID(convID)
+	if conv == nil {
+		return nil, errors.New("mobile: direct conversation is missing from the cache")
+	}
+	return conv, nil
+}
+
+// Accept joins a conversation space by URI after verifying real access on the
+// owner's PDS, bookmarks it in the viewer's personal space, updates the local
+// cache, notifies Listener, and returns the conversation.
+func (c *WaffleClient) Accept(conversationID string) (*Conversation, error) {
+	if strings.TrimSpace(conversationID) == "" {
+		return nil, errors.New("mobile: Accept needs a conversation space URI")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		conv, err := r.engine(nil).AcceptInvitation(ctx, r.account, conversationID)
+		if err != nil {
+			return err
+		}
+		people := make([]snapshot.Person, 0, len(conv.MemberDIDs))
+		for _, did := range conv.MemberDIDs {
+			people = append(people, snapshot.Person{DID: did})
+		}
+		return c.store.UpsertConversation(r.account.DID, conv, people...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.notifyData(conversationID)
+	conv := c.conversationViewByID(conversationID)
+	if conv == nil {
+		return nil, errors.New("mobile: accepted conversation is missing from the cache")
+	}
+	return conv, nil
 }
 
 func (c *WaffleClient) updateConversation(conversationID string, mutate func(waffle.SettingsRecord, bool) (string, []int)) error {
@@ -416,57 +597,189 @@ func (c *WaffleClient) updateConversation(conversationID string, mutate func(waf
 	})
 }
 
-// Rename changes a conversation's shared title while preserving its days.
+// Rename changes a group conversation's shared title while preserving its
+// days. Only the owner of a group may rename it.
 func (c *WaffleClient) Rename(conversationID, title string) error {
-	newTitle, ok := waffle.RenameTitle(title)
-	if !ok {
+	if _, ok := waffle.RenameTitle(title); !ok {
 		return errors.New("mobile: Rename needs a non-blank title of at most 100 characters")
 	}
-	return c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
-		return newTitle, settingsDays(current)
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		rec, err := r.engine(nil).RenameConversation(ctx, r.account, conversationID, title, c.memberHints(conversationID))
+		if err != nil {
+			return err
+		}
+		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+			conv.Title = rec.Title
+			return true
+		})
 	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
 }
 
 // SetDays changes a conversation's shared weekday schedule while preserving
 // its title. daysMask uses bit 0 Sunday through bit 6 Saturday.
 func (c *WaffleClient) SetDays(conversationID string, daysMask int) error {
-	return c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
-		return current.Title, daysFromMask(int64(daysMask))
-	})
+	days := daysFromMask(int64(daysMask))
+	if err := c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
+		return current.Title, days
+	}); err != nil {
+		return err
+	}
+	weekdays := weekdaysFromMask(int64(daysMask))
+	if err := c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+		conv.Days = weekdays
+		return true
+	}); err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
 }
 
 // Invite adds a member by DID or resolves a handle first, then grants read
-// and write space access.
+// and write space access. Only the owner of a group may invite.
 func (c *WaffleClient) Invite(conversationID, handleOrDID string) error {
-	input := strings.TrimSpace(handleOrDID)
-	if input == "" {
+	if strings.TrimSpace(handleOrDID) == "" {
 		return errors.New("mobile: Invite needs a handle or DID")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
-	return c.runOp(ctx, func(r *remoteClient) error {
-		did := input
-		if !strings.HasPrefix(strings.ToLower(did), "did:") {
-			resolved, _, err := r.oauth.ResolveHandle(ctx, input)
-			if err != nil {
-				return err
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		did, handle, err := resolveMemberDID(ctx, r, handleOrDID, "Invite")
+		if err != nil {
+			return err
+		}
+		if err := r.engine(nil).InviteMember(ctx, r.account, conversationID, did); err != nil {
+			return err
+		}
+		snap := c.store.Snapshot()
+		for _, conv := range snap.Conversations {
+			if conv.ID != conversationID {
+				continue
 			}
-			did = resolved
+			has := false
+			for _, existing := range conv.MemberDIDs {
+				if existing == did {
+					has = true
+					break
+				}
+			}
+			if !has {
+				conv.MemberDIDs = append(conv.MemberDIDs, did)
+			}
+			return c.store.UpsertConversation(r.account.DID, conv, snapshot.Person{DID: did, Handle: handle})
 		}
-		if !strings.HasPrefix(strings.ToLower(did), "did:") {
-			return errors.New("mobile: Invite did not resolve to a DID")
-		}
-		return r.engine(nil).InviteMember(ctx, r.account, conversationID, did)
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
 }
 
-// Leave removes the viewer's bookmark and read state for a conversation.
+// Remove revokes another member's access to a group conversation. Only the
+// owner of a group may remove another member; a 1:1 owner cannot remove the peer.
+func (c *WaffleClient) Remove(conversationID, handleOrDID string) error {
+	if strings.TrimSpace(handleOrDID) == "" {
+		return errors.New("mobile: Remove needs a handle or DID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		did, _, err := resolveMemberDID(ctx, r, handleOrDID, "Remove")
+		if err != nil {
+			return err
+		}
+		if err := r.engine(nil).RemoveMember(ctx, r.account, conversationID, did); err != nil {
+			return err
+		}
+		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+			filtered := make([]string, 0, len(conv.MemberDIDs))
+			removed := false
+			for _, m := range conv.MemberDIDs {
+				if m == did {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			if !removed {
+				return false
+			}
+			conv.MemberDIDs = filtered
+			return true
+		})
+	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
+}
+
+// Withdraw cancels an invitation by revoking the invitee's space access on
+// either a group or a 1:1 conversation owned by the viewer.
+func (c *WaffleClient) Withdraw(conversationID, handleOrDID string) error {
+	if strings.TrimSpace(handleOrDID) == "" {
+		return errors.New("mobile: Withdraw needs a handle or DID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		did, _, err := resolveMemberDID(ctx, r, handleOrDID, "Withdraw")
+		if err != nil {
+			return err
+		}
+		if err := r.engine(nil).WithdrawInvitation(ctx, r.account, conversationID, did); err != nil {
+			return err
+		}
+		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+			filtered := make([]string, 0, len(conv.MemberDIDs))
+			removed := false
+			for _, m := range conv.MemberDIDs {
+				if m == did {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			if !removed {
+				return false
+			}
+			conv.MemberDIDs = filtered
+			return true
+		})
+	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
+}
+
+// Leave removes the viewer's bookmark and read state for a conversation and
+// drops it from the local cache. Only non-owner members may leave.
 func (c *WaffleClient) Leave(conversationID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
-	return c.runOp(ctx, func(r *remoteClient) error {
-		return r.engine(nil).LeaveConversation(ctx, r.account, conversationID, "")
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		if err := r.engine(nil).LeaveConversation(ctx, r.account, conversationID, ""); err != nil {
+			return err
+		}
+		return c.store.RemoveConversation(conversationID)
 	})
+	if err != nil {
+		return err
+	}
+	c.notifyData("all")
+	return nil
 }
 
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {

@@ -48,6 +48,7 @@ type syncTestPDS struct {
 
 	didByPath map[string]string
 	members   map[string][]spaces.Member
+	forbidden map[string]bool
 
 	personalURI       string
 	personalReady     bool
@@ -72,6 +73,7 @@ func newSyncTestPDS(t *testing.T) (*syncTestPDS, *httptest.Server) {
 		uploads:       make(map[string][]byte),
 		didByPath:     make(map[string]string),
 		members:       make(map[string][]spaces.Member),
+		forbidden:     make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	f.serverURL = srv.URL
@@ -311,7 +313,12 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
 		ready := req.Space != f.personalURI || f.personalReady
+		denied := f.forbidden[req.Space]
 		f.mu.Unlock()
+		if denied {
+			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden", "message": "not a member"})
+			return
+		}
 		if !ready {
 			writeJSONResp(http.StatusNotFound, map[string]any{"error": "SpaceNotFound"})
 			return
@@ -741,13 +748,23 @@ func TestConversationManagementMethods(t *testing.T) {
 	if !sawPutMember {
 		t.Fatal("Invite did not putMember(read=true,write=true)")
 	}
-
-	// Leave removes the bookmark (looked up from the personal space).
-	if err := client.Leave(conv); err != nil {
-		t.Fatalf("Leave: %v", err)
+	// Cache should reflect the created group, rename, set days, and invited peer.
+	convs := client.Conversations()
+	if convs.Len() != 1 || convs.Get(0).DisplayName != "Renamed crew" || convs.Get(0).DaysMask != int64(sundayMask) || convs.Get(0).Members.Len() != 1 {
+		t.Fatalf("cached conversation after lifecycle mutations = %+v", convs.Get(0))
 	}
-	if recs := f.recordsCopy(personal, viewer, waffle.CollectionBookmark); len(recs) != 0 {
-		t.Fatalf("bookmarks after Leave = %+v", recs)
+
+	// Remove removes peer from the group and updates the cache.
+	if err := client.Remove(conv, peer); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if got := client.Conversations().Get(0); got.Members.Len() != 0 {
+		t.Fatalf("cached members after Remove = %d, want 0", got.Members.Len())
+	}
+
+	// Owner cannot leave their own conversation.
+	if err := client.Leave(conv); !IsPermissionDenied(err) {
+		t.Fatalf("owner Leave err = %v, want IsPermissionDenied", err)
 	}
 }
 
@@ -928,3 +945,191 @@ func TestReadStagingMediaRejectsSymlinksAndOversizedFiles(t *testing.T) {
 
 var _ = context.Background
 var _ = oauth.ErrReauthRequired
+
+func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
+	f, srv := newSyncTestPDS(t)
+	owner := f.registerDID("viewer")
+	peer := f.registerDID("peer")
+	third := f.registerDID("third")
+	dmConv := "at:space/" + owner + "/" + waffle.SpaceType + "/3k7xdm7654321"
+	f.conversationURI = dmConv
+	f.personalURI = waffle.PersonalSpaceURI(owner)
+	f.personalReady = false
+	f.members[dmConv] = []spaces.Member{{DID: owner, Read: true, Write: true}, {DID: peer, Read: true, Write: true}}
+
+	ownerSession := &Session{
+		DID: owner, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
+		AccessToken: "access", RefreshToken: "refresh", ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}
+	ownerListener := &syncRecordingListener{}
+	ownerClient := newSyncWaffleClient(t, srv, ownerSession, newPlatformSigner(t), ownerListener)
+	defer ownerClient.Close()
+
+	// StartDirect creates a 1:1, updates local cache, and notifies listener.
+	dm, err := ownerClient.StartDirect(peer)
+	if err != nil {
+		t.Fatalf("StartDirect: %v", err)
+	}
+	if dm == nil || dm.ID != dmConv || dm.Kind != string(waffle.KindDirect) || dm.OwnerDID != owner {
+		t.Fatalf("StartDirect = %+v", dm)
+	}
+	if dm.Members.Len() != 1 || dm.Members.Get(0).DID != peer {
+		t.Fatalf("StartDirect members = %d", dm.Members.Len())
+	}
+	_, scopes := ownerListener.snapshot()
+	if len(scopes) == 0 || scopes[len(scopes)-1] != dmConv {
+		t.Fatalf("owner DataChanged = %v, want %q", scopes, dmConv)
+	}
+
+	// Second StartDirect reuses the existing 1:1 (DirectPairKey deduplication).
+	createSpaceBefore := 0
+	for _, req := range f.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.simplespace.createSpace" {
+			createSpaceBefore++
+		}
+	}
+	dmAgain, err := ownerClient.StartDirect(peer)
+	if err != nil {
+		t.Fatalf("StartDirect second: %v", err)
+	}
+	if dmAgain.ID != dmConv {
+		t.Fatalf("StartDirect second ID = %q, want %q", dmAgain.ID, dmConv)
+	}
+	createSpaceAfter := 0
+	for _, req := range f.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.simplespace.createSpace" {
+			createSpaceAfter++
+		}
+	}
+	if createSpaceAfter != createSpaceBefore {
+		t.Fatalf("StartDirect created a duplicate space (%d -> %d)", createSpaceBefore, createSpaceAfter)
+	}
+
+	// 1:1 permission enforcement: Rename, Invite, and Remove are rejected; Withdraw is allowed.
+	if err := ownerClient.Rename(dmConv, "Cannot name DM"); !IsPermissionDenied(err) {
+		t.Fatalf("1:1 Rename err = %v, want IsPermissionDenied", err)
+	}
+	if err := ownerClient.Invite(dmConv, third); !IsPermissionDenied(err) {
+		t.Fatalf("1:1 Invite err = %v, want IsPermissionDenied", err)
+	}
+	if err := ownerClient.Remove(dmConv, peer); !IsPermissionDenied(err) {
+		t.Fatalf("1:1 Remove err = %v, want IsPermissionDenied", err)
+	}
+
+	// Peer accepts the 1:1 invitation and sees it in cache immediately.
+	f.personalURI = waffle.PersonalSpaceURI(peer)
+	f.personalReady = false
+	peerSession := &Session{
+		DID: peer, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
+		AccessToken: "access-peer", RefreshToken: "refresh-peer", ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}
+	peerListener := &syncRecordingListener{}
+	peerClient := newSyncWaffleClient(t, srv, peerSession, newPlatformSigner(t), peerListener)
+	defer peerClient.Close()
+
+	accepted, err := peerClient.Accept(dmConv)
+	if err != nil {
+		t.Fatalf("peer Accept: %v", err)
+	}
+	if accepted == nil || accepted.ID != dmConv || accepted.Kind != string(waffle.KindDirect) || accepted.OwnerDID != owner {
+		t.Fatalf("peer Accept = %+v", accepted)
+	}
+	if peerClient.Conversations().Len() != 1 {
+		t.Fatalf("peer cached conversations = %d, want 1", peerClient.Conversations().Len())
+	}
+
+	// Peer calling Leave removes personal bookmark and local cache entry.
+	if err := peerClient.Leave(dmConv); err != nil {
+		t.Fatalf("peer Leave: %v", err)
+	}
+	if peerClient.Conversations().Len() != 0 {
+		t.Fatalf("peer cached conversations after Leave = %d, want 0", peerClient.Conversations().Len())
+	}
+	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 0 {
+		t.Fatalf("peer bookmarks after Leave = %+v", recs)
+	}
+
+	// Owner withdraws peer's invitation from the 1:1.
+	if err := ownerClient.Withdraw(dmConv, peer); err != nil {
+		t.Fatalf("owner Withdraw: %v", err)
+	}
+	if got := ownerClient.Conversations().Get(0); got.Members.Len() != 0 {
+		t.Fatalf("owner cached members after Withdraw = %d, want 0", got.Members.Len())
+	}
+
+	// Once withdrawn (PDS denies space credential), peer Accept fails without bookmarking
+	// or firing DataChanged, and peer StartDirect on an existing cached 1:1 is refused.
+	f.mu.Lock()
+	f.forbidden[dmConv] = true
+	f.mu.Unlock()
+	_, peerScopesBefore := peerListener.snapshot()
+	if _, err := peerClient.Accept(dmConv); err == nil {
+		t.Fatal("peer Accept succeeded when space credential is forbidden")
+	}
+	if peerClient.Conversations().Len() != 0 {
+		t.Fatalf("forbidden Accept mutated cache: %d", peerClient.Conversations().Len())
+	}
+	if _, peerScopesAfter := peerListener.snapshot(); len(peerScopesAfter) != len(peerScopesBefore) {
+		t.Fatalf("forbidden Accept fired DataChanged: %v -> %v", peerScopesBefore, peerScopesAfter)
+	}
+	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 0 {
+		t.Fatalf("forbidden Accept wrote bookmark: %+v", recs)
+	}
+
+	// Seed peer's cache with the peer-owned 1:1 to verify StartDirect refuses after withdrawal.
+	f.mu.Lock()
+	f.forbidden[dmConv] = false
+	f.mu.Unlock()
+	if _, err := peerClient.Accept(dmConv); err != nil {
+		t.Fatalf("peer re-accept before withdrawal check: %v", err)
+	}
+	// Peer StartDirect while access is valid returns the existing 1:1.
+	gotExisting, err := peerClient.StartDirect(owner)
+	if err != nil || gotExisting.ID != dmConv {
+		t.Fatalf("peer StartDirect while active = %+v, %v", gotExisting, err)
+	}
+	// Now revoke access on PDS: peer StartDirect must be refused with IsPermissionDenied.
+	f.mu.Lock()
+	f.forbidden[dmConv] = true
+	f.mu.Unlock()
+	if _, err := peerClient.StartDirect(owner); !IsPermissionDenied(err) {
+		t.Fatalf("peer StartDirect after withdrawal err = %v, want IsPermissionDenied", err)
+	}
+}
+
+func TestStartDirectRefreshesExpiredSessionAndNotifiesListener(t *testing.T) {
+	f, srv := newSyncTestPDS(t)
+	owner := f.registerDID("viewer")
+	peer := f.registerDID("peer")
+	dmConv := "at:space/" + owner + "/" + waffle.SpaceType + "/3k7xdmrefresh"
+	f.conversationURI = dmConv
+	f.personalURI = waffle.PersonalSpaceURI(owner)
+	f.personalReady = true
+
+	session := &Session{
+		DID: owner, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
+		AccessToken: "access-old", RefreshToken: "refresh-old",
+		ExpiresAtUnix: time.Now().Add(10 * time.Second).Unix(),
+	}
+	listener := &syncRecordingListener{}
+	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)
+	defer client.Close()
+
+	dm, err := client.StartDirect(peer)
+	if err != nil {
+		t.Fatalf("StartDirect with near-expiry session: %v", err)
+	}
+	if dm == nil || dm.ID != dmConv {
+		t.Fatalf("StartDirect = %+v", dm)
+	}
+	sessions, scopes := listener.snapshot()
+	if len(sessions) != 1 || sessions[0].AccessToken != "access-new" {
+		t.Fatalf("SessionChanged = %+v, want 1 refreshed session", sessions)
+	}
+	if len(scopes) != 1 || scopes[0] != dmConv {
+		t.Fatalf("DataChanged = %v, want [%s]", scopes, dmConv)
+	}
+}

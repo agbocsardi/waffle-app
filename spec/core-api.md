@@ -71,10 +71,19 @@ DemoMediaKey() []byte                 // TEMPORARY: the committed demo fixture's
 (c) ResolveHandle(handle string) (*Person, error)
 (c) MyProfile() / SaveProfile(name, tz, photoPath) / BlueskyProfile()
 
-// Conversation management (rules in core/waffle; wave 2b implements the listed subset)
-(c) StartDirect(handle) / CreateGroup(title, daysMask) / Rename / SetDays
-(c) Invite / Withdraw / Remove / Leave
-(c) Invitations() / Accept(id) / Decline(id)
+// Conversation management (rules in core/waffle)
+(c) StartDirect(handleOrDID string) (*Conversation, error)
+(c) CreateGroup(title string, daysMask int) (string, error)
+(c) Accept(conversationID string) (*Conversation, error) // verifies space credential + bookmarks
+(c) Rename(conversationID, title string) error           // group owner only
+(c) SetDays(conversationID string, daysMask int) error
+(c) Invite(conversationID, handleOrDID string) error     // group owner only
+(c) Remove(conversationID, handleOrDID string) error     // group owner only
+(c) Withdraw(conversationID, handleOrDID string) error   // group or 1:1 owner
+(c) Leave(conversationID string) error                   // non-owner member only
+IsPermissionDenied(err error) bool
+// Protocol-blocked in serverless ATProto Spaces (no inbound invite inbox):
+// (c) Invitations() / Decline(id) — deferred until upstream discovery exists
 (c) PublishEncryptedMedia(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (*Waffle, error) // wave 2b
 ```
 
@@ -219,20 +228,63 @@ by the remote snapshot on sync.
 
 ### Conversation management
 
-`CreateGroup(title, daysMask)` creates a conversation space
-(`app.sippy.temp.conversation`), writes the initial shared `settings` record
-(`title` via `waffle.CreateTitle`, `days` from the weekday mask, bit 0 Sunday),
-ensures the viewer's personal space exists, and writes its `bookmark` under the
-space key. `Rename` validates through `waffle.RenameTitle` and preserves the
-resolved days; `SetDays` changes only the schedule, preserving the title; both
-write the actor's `settings` record (`rkey: self`) using latest-wins semantics.
+All conversation lifecycle mutations refresh the OAuth session when near expiry
+(firing `Listener.SessionChanged`), enforce the shared authorization rules in
+`core/waffle/conversations.go` (surfacing violations through
+`IsPermissionDenied`), update the local cache atomically so read views reflect
+the change immediately, and fire `Listener.DataChanged` (the conversation space
+URI, or `"all"` after `Leave`).
 
-`Invite(conversationID, handleOrDID)` resolves a handle through the core OAuth
-handle resolver when needed and calls `com.atproto.simplespace.putMember` with
-read and write access. `Leave` deletes the viewer's bookmark (resolved from the
-conversation URI when its bookmark rkey is unknown) and its `readState`
-sidecar from the personal space. `Sync` does not synthesize invitations; that
-app-level flow remains later work.
+- `CreateGroup(title, daysMask)` creates a conversation space
+  (`app.sippy.temp.conversation`), writes the initial shared `settings` record
+  (`title` via `waffle.CreateTitle`, `days` from the weekday mask, bit 0
+  Sunday), ensures the viewer's personal space exists, writes its `bookmark`
+  under the space key, and upserts the group in the local cache.
+- `StartDirect(handleOrDID)` resolves a handle when needed, rejects self-DMs,
+  and enforces one 1:1 per DID pair (`waffle.DirectPairKey`). If the viewer
+  already owns a cached 1:1 with the peer, it re-issues space access via
+  `putMember` and returns that conversation; if the peer owns it, access is
+  verified with `GetSpaceCredential` and refused with `IsPermissionDenied` when
+  withdrawn. Otherwise it creates a 1:1 space with an empty title, grants the
+  peer read/write access, writes the personal bookmark, and returns
+  `*Conversation`.
+- `Accept(conversationID)` accepts an out-of-band conversation space URI by
+  first verifying real space access via `GetSpaceCredential` (never faking
+  acceptance when forbidden or missing, and rejecting self-accept by the owner),
+  reads resolved settings/members, writes or unarchives the personal-space
+  bookmark idempotently, updates the local cache, and returns `*Conversation`.
+- `Rename(conversationID, title)` enforces `waffle.CanRename` (group owner
+  only; 1:1s have no title), validates through `waffle.RenameTitle`, preserves
+  resolved days, and updates the cached title.
+- `SetDays(conversationID, daysMask)` changes only the schedule, preserving the
+  title; any member may write their own `settings` (`rkey: self`) using
+  latest-wins semantics.
+- `Invite(conversationID, handleOrDID)` enforces `waffle.CanInvite` (group
+  owner only; 1:1s cannot add members), resolves a handle when needed, calls
+  `com.atproto.simplespace.putMember` with read and write access, and adds the
+  member to the local cache.
+- `Remove(conversationID, handleOrDID)` enforces `waffle.CanRemoveOthers`
+  (group owner only; never self; a 1:1 owner cannot remove the peer), calls
+  `com.atproto.simplespace.removeMember`, and removes the member from the local
+  cache.
+- `Withdraw(conversationID, handleOrDID)` enforces `waffle.CanWithdrawInvite`
+  (owner of a group or 1:1; never self), calls
+  `com.atproto.simplespace.removeMember`, and removes the invitee from the local
+  cache. Because `simplespace` `listMembers` does not distinguish pending vs
+  bookmarked members (bookmarks live in each user's private personal space),
+  withdrawing revokes the target DID's space access on the owner's PDS.
+- `Leave(conversationID)` enforces `waffle.CanLeave` (non-owner member only;
+  owners cannot leave), deletes the viewer's personal-space `bookmark` and
+  `readState` sidecar, and removes the conversation from the local cache.
+  (`simplespace` `removeMember` is owner-only, so leaving removes the
+  conversation from the viewer's account across their devices.)
+
+**Protocol-blocked operations:** Serverless ATProto Spaces (`simplespace`) has
+no inbound invitation inbox or "spaces shared with me" discovery endpoint, and
+non-owners cannot revoke their own entry on an owner's PDS. `Invitations()` and
+`Decline(id)` are therefore blocked upstream and intentionally not stubbed;
+invitations are shared out-of-band (space URI / native share sheet) and
+accepted via `Accept(conversationID)`.
 
 ### Encrypted publish
 
