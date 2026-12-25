@@ -98,6 +98,8 @@ actor KeyMaterialManager {
     private var publishedMemberKeys: Set<String> = []
     private var isPublishing = false
     private var publishWaiters: [CheckedContinuation<Void, Never>] = []
+    private var isBootstrapping = false
+    private var bootstrapWaiters: [CheckedContinuation<Void, Never>] = []
     /// Incremented whenever a different keyring identity is adopted so an
     /// in-flight publication pass for the old keyring cannot mark the new
     /// keyring's records as already published.
@@ -118,6 +120,24 @@ actor KeyMaterialManager {
     /// explicit restore; a genuinely missing backup permits creating the first
     /// keyring. Damaged local state and lookup failures never create new keys.
     func bootstrap() async -> BootstrapOutcome {
+        while isBootstrapping {
+            await withCheckedContinuation { continuation in
+                bootstrapWaiters.append(continuation)
+            }
+        }
+        if keyring != nil {
+            return .ready
+        }
+        isBootstrapping = true
+        defer {
+            isBootstrapping = false
+            let waiters = bootstrapWaiters
+            bootstrapWaiters.removeAll()
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+
         let initialGeneration = keyGeneration
         let local: MobileKeyring?
         do {
@@ -126,7 +146,7 @@ actor KeyMaterialManager {
             return .restoreRequired(reason: "Local encryption keys are damaged. Restore them from your backup.")
         }
         if let local {
-            keyring = KeyringHandle(raw: local)
+            adopt(KeyringHandle(raw: local), remoteBackupWasPresent: nil)
             return .ready
         }
 
@@ -144,8 +164,9 @@ actor KeyMaterialManager {
                     return keyring != nil ? .ready : .failed(message: "Key state changed during discovery.")
                 }
                 let created = try KeyringStore.createAndSave(forDID: did)
-                keyring = KeyringHandle(raw: created)
-                remoteBackupState = .missing
+                // Installing a newly created keyring is an identity change:
+                // increment generation/reset publication state just like adopt.
+                adopt(KeyringHandle(raw: created), remoteBackupWasPresent: false)
                 return .ready
             }
         } catch {

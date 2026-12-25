@@ -610,6 +610,8 @@ actor UploadCoordinator {
     ) throws -> any UploadManaging
     typealias SessionDriverFactory = @Sendable (String, URLSessionConfiguration?, BackgroundUploadRegistry) -> any UploadSessionDriving
 
+    private static let terminalFailuresFileName = "upload-terminal-failures.json"
+
     private enum CompletionAction {
         case none
         case drive(String)
@@ -717,6 +719,9 @@ actor UploadCoordinator {
             sessionConfiguration,
             registry
         )
+        let persisted = Self.loadTerminalFailures(cacheDir: cacheDir)
+        self.terminalFailedUploadIDs = Set(persisted.keys)
+        self.localErrors = persisted
     }
 
     /// Initializes `MobileUploadManager`, attaches to the background `URLSession`,
@@ -897,9 +902,10 @@ actor UploadCoordinator {
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = nil
         retryAttempts[uploadID] = 0
-        terminalFailedUploadIDs.remove(uploadID)
+        let hadTerminal = terminalFailedUploadIDs.remove(uploadID) != nil
         localErrors.removeValue(forKey: uploadID)
         finishedUploadIDs.remove(uploadID)
+        if hadTerminal { persistTerminalFailures() }
         publishPending()
         await driveNextStep(uploadID: uploadID)
     }
@@ -911,10 +917,11 @@ actor UploadCoordinator {
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = nil
         retryAttempts.removeValue(forKey: uploadID)
-        terminalFailedUploadIDs.remove(uploadID)
+        let hadTerminal = terminalFailedUploadIDs.remove(uploadID) != nil
         inFlightSteps.removeValue(forKey: uploadID)
         activeTaskIDs.removeValue(forKey: uploadID)
         localErrors.removeValue(forKey: uploadID)
+        if hadTerminal { persistTerminalFailures() }
         publishPending()
 
         await driver.cancel(uploadID: uploadID)
@@ -1185,9 +1192,7 @@ actor UploadCoordinator {
                 return
             }
             guard let url = URL(string: requestSpec.url) else {
-                inFlightSteps.removeValue(forKey: uploadID)
-                localErrors[uploadID] = "Invalid upload URL."
-                publishPending()
+                markTerminalFailure(uploadID, message: "Invalid upload URL.")
                 return
             }
             var headers: [String: String] = [:]
@@ -1282,7 +1287,35 @@ actor UploadCoordinator {
         retryAttempts.removeValue(forKey: uploadID)
         inFlightSteps.removeValue(forKey: uploadID)
         activeTaskIDs.removeValue(forKey: uploadID)
+        persistTerminalFailures()
         publishPending()
+    }
+
+    private static func terminalFailuresURL(cacheDir: URL) -> URL {
+        cacheDir.appending(path: terminalFailuresFileName)
+    }
+
+    private static func loadTerminalFailures(cacheDir: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: terminalFailuresURL(cacheDir: cacheDir)),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func persistTerminalFailures() {
+        let url = Self.terminalFailuresURL(cacheDir: cacheDir)
+        guard !terminalFailedUploadIDs.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        var persisted: [String: String] = [:]
+        for uploadID in terminalFailedUploadIDs {
+            persisted[uploadID] = localErrors[uploadID].flatMap { $0.isEmpty ? nil : $0 } ?? "Upload failed."
+        }
+        guard let data = try? JSONEncoder().encode(persisted) else { return }
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
     }
 
     // MARK: - Session/registry attachment

@@ -94,7 +94,7 @@ final class AuthModel {
 
     private let service = AuthService()
     private let browser = OAuthBrowser()
-    private let authority: SessionAuthority
+    let authority: SessionAuthority
     private var isSigningOut = false
 
     /// True once a launch has looked for a stored session, so the sign-in screen
@@ -118,12 +118,12 @@ final class AuthModel {
 
     private func readStored() async {
         do {
-            if let loaded = try await authority.loadAndActivate() {
+            if let loaded = try authority.loadAndActivate() {
                 session = loaded.session
                 sessionGeneration = loaded.generation
             } else {
                 session = nil
-                sessionGeneration = await authority.generation
+                sessionGeneration = authority.generation
             }
         } catch {
             session = nil
@@ -152,7 +152,7 @@ final class AuthModel {
             let completed = try await service.completeLogin(callbackURL: callbackURL.absoluteString)
             let gen: UInt64
             do {
-                gen = try await authority.activateNewSignIn(completed)
+                gen = try authority.activateNewSignIn(completed)
             } catch {
                 try? KeychainSigner.delete(keyID: completed.dpopKeyID)
                 throw AuthError.failed(error.localizedDescription)
@@ -188,8 +188,8 @@ final class AuthModel {
 
         await beforeCleanup()
         guard sessionGeneration == expectedGen else { return }
-        try? await authority.deactivate()
-        sessionGeneration = await authority.generation
+        try? authority.deactivate()
+        sessionGeneration = authority.generation
         await service.signOut(current)
         if let did = current?.did {
             AccountStorage.clearCache(forDID: did)
@@ -199,14 +199,13 @@ final class AuthModel {
         BackgroundUploadRegistry.shared.resolveActiveAccount(nil)
     }
 
-    /// Applies a token rotation reported by a core `Listener.sessionChanged`
-    /// callback. Persists through the serialized `SessionAuthority` actor with
-    /// generation + DID checks so stale rotations are dropped safely.
+    /// Applies a token rotation whose durable Keychain write already happened
+    /// synchronously in the Go listener callback (serialized by SessionAuthority
+    /// against sign-out/account switch). Only refresh in-memory state here.
     func applyRotatedSession(_ updated: StoredSession, generation: UInt64) async {
         guard sessionGeneration == generation, session?.did == updated.did else { return }
         guard session != updated else { return }
         session = updated
-        _ = try? await authority.persistRotation(updated, expectedGeneration: generation)
     }
 
     /// Handles a definitive session rejection reported by sync, playback,
@@ -226,8 +225,8 @@ final class AuthModel {
 
         await beforeCleanup()
         guard sessionGeneration == targetGen, session?.did == current.did else { return }
-        try? await authority.deactivate()
-        sessionGeneration = await authority.generation
+        try? authority.deactivate()
+        sessionGeneration = authority.generation
         await service.signOut(current)
         AccountStorage.clearCache(forDID: current.did)
         session = nil

@@ -712,6 +712,7 @@ final class WaffleStore {
     private var loadedZone: String?
 
     var activeAccountDID: String { viewerDID }
+    func activeSessionCoordinator() -> CoordinatorHandle? { sessionCoordinator }
 
     init(
         preferences: Preferences,
@@ -741,6 +742,9 @@ final class WaffleStore {
     func startLive(
         session: StoredSession,
         sessionGeneration: UInt64 = 0,
+        persistRotation: @escaping @Sendable (StoredSession, UInt64) throws -> Bool = { rotated, expectedGeneration in
+            try SessionAuthority.shared.persistRotation(rotated, expectedGeneration: expectedGeneration)
+        },
         onSessionRotated: @escaping @MainActor (StoredSession, UInt64) async -> Void,
         onReauthRequired: @escaping @MainActor (String) async -> Void
     ) async {
@@ -796,6 +800,16 @@ final class WaffleStore {
         let listener = CoreListenerBridge(
             dpopKeyID: session.dpopKeyID,
             onSessionChanged: { [weak self] rotated in
+                guard rotated.did == did else { return }
+                // Persist synchronously on the Go callback thread before the
+                // coordinator continues: a single-use refresh token must reach
+                // Keychain atomically or a crash could leave the spent one.
+                var persistenceError: Error?
+                do {
+                    guard try persistRotation(rotated, capturedSessionGen) else { return }
+                } catch {
+                    persistenceError = error
+                }
                 Task { @MainActor [weak self] in
                     guard let self,
                           self.lifecycleGeneration == myGen,
@@ -808,6 +822,9 @@ final class WaffleStore {
                           current.accessToken == rotated.accessToken else { return }
                     guard rotated != self.activeSession else { return }
                     self.activeSession = rotated
+                    if let persistenceError {
+                        self.syncError = "Couldn't save the refreshed sign-in; you may need to sign in again after restarting."
+                    }
                     await self.onSessionRotated?(rotated, capturedSessionGen)
                 }
             },

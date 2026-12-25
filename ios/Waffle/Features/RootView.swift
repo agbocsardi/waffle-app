@@ -97,9 +97,13 @@ struct RootView: View {
 
     private func startLive(_ session: StoredSession) async {
         let gen = model.sessionGeneration
+        let authority = model.authority
         await store.startLive(
             session: session,
             sessionGeneration: gen,
+            persistRotation: { rotated, expectedGeneration in
+                try authority.persistRotation(rotated, expectedGeneration: expectedGeneration)
+            },
             onSessionRotated: { rotated, generation in
                 await model.applyRotatedSession(rotated, generation: generation)
             },
