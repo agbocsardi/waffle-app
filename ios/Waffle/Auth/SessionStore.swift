@@ -119,3 +119,60 @@ enum PendingLoginStore {
         try Keychain.delete(service: service, account: account)
     }
 }
+
+/// Serializes all Keychain session reads, rotations and deletions behind a
+/// monotonic account generation so a slow or out-of-order rotation can never
+/// overwrite a newer token, resurrect a signed-out session, or clobber a newly
+/// signed-in account.
+actor SessionAuthority {
+    static let shared = SessionAuthority()
+
+    private(set) var generation: UInt64 = 0
+    private(set) var activeDID: String?
+
+    /// Loads the stored session at launch and assigns it a fresh generation.
+    func loadAndActivate() throws -> (session: StoredSession, generation: UInt64)? {
+        guard let stored = try SessionStore.load() else {
+            generation &+= 1
+            activeDID = nil
+            return nil
+        }
+        generation &+= 1
+        activeDID = stored.did
+        return (stored, generation)
+    }
+
+    /// Saves a newly signed-in or explicitly refreshed session, advancing the
+    /// generation if the account changed (or keeping the current generation for
+    /// same-account refresh).
+    @discardableResult
+    func activate(_ session: StoredSession) throws -> UInt64 {
+        if activeDID != session.did {
+            generation &+= 1
+            activeDID = session.did
+        } else if generation == 0 {
+            generation = 1
+            activeDID = session.did
+        }
+        try SessionStore.save(session)
+        return generation
+    }
+
+    /// Persists a token rotation only if `expectedGeneration` and `session.did`
+    /// still match the active account. Returns false when stale/superseded.
+    @discardableResult
+    func persistRotation(_ session: StoredSession, expectedGeneration: UInt64) throws -> Bool {
+        guard expectedGeneration == generation, activeDID == session.did else {
+            return false
+        }
+        try SessionStore.save(session)
+        return true
+    }
+
+    /// Invalidates the current generation and deletes the stored session record.
+    func deactivate() throws {
+        generation &+= 1
+        activeDID = nil
+        try SessionStore.delete()
+    }
+}

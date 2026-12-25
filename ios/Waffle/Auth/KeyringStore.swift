@@ -7,39 +7,84 @@ struct KeyringHandle: @unchecked Sendable {
     let raw: MobileKeyring
 }
 
-/// Persists a user's post-quantum `MobileKeyring` locally in the device-only
-/// Keychain using the core's recovery-backup APIs (`SealBackupWithRecovery` /
-/// `OpenKeyringWithRecovery`). Private key bytes never leave Go in plaintext.
+/// Persists a user's post-quantum `MobileKeyring` atomically in a single
+/// device-only Keychain item using the core's recovery-backup APIs
+/// (`SealBackupWithRecovery` / `OpenKeyringWithRecovery`). Private key bytes
+/// never leave Go in plaintext.
 enum KeyringStore {
-    static let recoveryService = "app.waffle.keyring.recovery"
-    static let backupService = "app.waffle.keyring.backup"
+    /// Atomic single-item Keychain service holding both recoveryKey and backupJSON.
+    static let bundleService = "app.waffle.keyring.bundle"
+    /// Legacy two-item services kept only for one-time read migration & cleanup.
+    static let legacyRecoveryService = "app.waffle.keyring.recovery"
+    static let legacyBackupService = "app.waffle.keyring.backup"
 
-    enum StoreError: Error, LocalizedError {
+    private struct StoredBundle: Codable {
+        let version: Int
+        let recoveryKey: Data
+        let backupJSON: Data
+    }
+
+    enum StoreError: Error, LocalizedError, Equatable {
         case invalidDID
-        case incompleteBackup
+        case corruptedBackup
+        case incompleteLegacyBackup
         case core(String)
 
         var errorDescription: String? {
             switch self {
             case .invalidDID:
                 "Missing account DID for encryption keyring."
-            case .incompleteBackup:
-                "Local encryption keyring backup is incomplete."
+            case .corruptedBackup:
+                "Local encryption keyring data is corrupted. Restore from your passphrase backup."
+            case .incompleteLegacyBackup:
+                "Local encryption keyring backup is incomplete. Restore from your passphrase backup."
             case let .core(message):
                 message
             }
         }
     }
 
-    /// Loads the stored keyring for `did`, or generates and persists a fresh one
-    /// on first use. Items are keyed by `did` so accounts never share keys.
-    static func loadOrCreate(forDID did: String) throws -> MobileKeyring {
+    /// Loads an existing keyring for `did`, or returns nil when none is stored.
+    /// Throws on corrupt or partial Keychain state instead of silently replacing it.
+    static func load(forDID did: String) throws -> MobileKeyring? {
         let trimmed = did.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw StoreError.invalidDID }
 
-        if let existing = try load(forDID: trimmed) {
-            return existing
+        if let bundleData = try Keychain.data(service: bundleService, account: trimmed) {
+            let bundle: StoredBundle
+            do {
+                bundle = try JSONDecoder().decode(StoredBundle.self, from: bundleData)
+            } catch {
+                throw StoreError.corruptedBackup
+            }
+            guard bundle.version == 1, !bundle.recoveryKey.isEmpty, !bundle.backupJSON.isEmpty else {
+                throw StoreError.corruptedBackup
+            }
+            return try openRecovery(did: trimmed, recoveryKey: bundle.recoveryKey, backupJSON: bundle.backupJSON)
         }
+
+        // One-time migration from legacy two-item layout if present.
+        let legacyKey = try Keychain.data(service: legacyRecoveryService, account: trimmed)
+        let legacyBackup = try Keychain.data(service: legacyBackupService, account: trimmed)
+        switch (legacyKey, legacyBackup) {
+        case (nil, nil):
+            return nil
+        case let (key?, backup?):
+            let opened = try openRecovery(did: trimmed, recoveryKey: key, backupJSON: backup)
+            let bundle = StoredBundle(version: 1, recoveryKey: key, backupJSON: backup)
+            try Keychain.set(try JSONEncoder().encode(bundle), service: bundleService, account: trimmed)
+            try? Keychain.delete(service: legacyRecoveryService, account: trimmed)
+            try? Keychain.delete(service: legacyBackupService, account: trimmed)
+            return opened
+        default:
+            throw StoreError.incompleteLegacyBackup
+        }
+    }
+
+    /// Generates a fresh keyring and persists it atomically for `did`.
+    static func createAndSave(forDID did: String) throws -> MobileKeyring {
+        let trimmed = did.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw StoreError.invalidDID }
 
         var error: NSError?
         guard let created = MobileGenerateKeyring(&error) else {
@@ -49,27 +94,18 @@ enum KeyringStore {
         return created
     }
 
-    /// Loads an existing keyring for `did`, or returns nil when none is stored.
-    static func load(forDID did: String) throws -> MobileKeyring? {
-        let recoveryKey = try Keychain.data(service: recoveryService, account: did)
-        let backupJSON = try Keychain.data(service: backupService, account: did)
-
-        switch (recoveryKey, backupJSON) {
-        case (nil, nil):
-            return nil
-        case let (key?, backup?):
-            var error: NSError?
-            guard let opened = MobileOpenKeyringWithRecovery(did, key, backup, &error) else {
-                throw StoreError.core(error?.localizedDescription ?? "Could not unlock local encryption keyring.")
-            }
-            return opened
-        default:
-            throw StoreError.incompleteBackup
+    /// Loads the stored keyring for `did`, or generates and persists a fresh one
+    /// when no keyring exists locally. Throws (never overwrites) if stored data
+    /// is corrupt.
+    static func loadOrCreate(forDID did: String) throws -> MobileKeyring {
+        if let existing = try load(forDID: did) {
+            return existing
         }
+        return try createAndSave(forDID: did)
     }
 
-    /// Seals `keyring` with a fresh recovery key and stores both halves in the
-    /// device-only Keychain for `did`.
+    /// Seals `keyring` with a fresh recovery key and writes both halves
+    /// atomically as a single Keychain item for `did`.
     static func save(_ keyring: MobileKeyring, forDID did: String) throws {
         let trimmed = did.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw StoreError.invalidDID }
@@ -78,12 +114,13 @@ enum KeyringStore {
         guard let backupJSON = sealed.backupJSON, let recoveryKey = sealed.recoveryKey else {
             throw StoreError.core("Core returned an empty keyring backup.")
         }
-        try Keychain.set(backupJSON, service: backupService, account: trimmed)
-        try Keychain.set(recoveryKey, service: recoveryService, account: trimmed)
+        let bundle = StoredBundle(version: 1, recoveryKey: recoveryKey, backupJSON: backupJSON)
+        let encoded = try JSONEncoder().encode(bundle)
+        try Keychain.set(encoded, service: bundleService, account: trimmed)
     }
 
-    /// Restores a keyring from a passphrase-protected backup JSON and persists
-    /// it locally under a fresh device-only recovery key.
+    /// Restores a keyring from a passphrase-protected backup JSON and atomically
+    /// replaces the local Keychain bundle for `did`.
     static func restore(forDID did: String, passphrase: String, backupJSON: Data) throws -> MobileKeyring {
         let trimmed = did.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw StoreError.invalidDID }
@@ -99,12 +136,23 @@ enum KeyringStore {
     /// Produces a passphrase-protected backup record JSON for `did` using the
     /// core's Argon2id backup format.
     static func sealPassphraseBackup(forDID did: String, passphrase: String) throws -> Data {
-        let keyring = try loadOrCreate(forDID: did)
+        guard let keyring = try load(forDID: did) else {
+            throw StoreError.core("No local encryption keyring found for this account.")
+        }
         return try keyring.sealBackup(withPassphrase: did, passphrase: passphrase)
     }
 
     static func delete(forDID did: String) throws {
-        try Keychain.delete(service: recoveryService, account: did)
-        try Keychain.delete(service: backupService, account: did)
+        try Keychain.delete(service: bundleService, account: did)
+        try Keychain.delete(service: legacyRecoveryService, account: did)
+        try Keychain.delete(service: legacyBackupService, account: did)
+    }
+
+    private static func openRecovery(did: String, recoveryKey: Data, backupJSON: Data) throws -> MobileKeyring {
+        var error: NSError?
+        guard let opened = MobileOpenKeyringWithRecovery(did, recoveryKey, backupJSON, &error) else {
+            throw StoreError.core(error?.localizedDescription ?? "Could not unlock local encryption keyring.")
+        }
+        return opened
     }
 }

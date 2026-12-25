@@ -73,9 +73,16 @@ struct SettingsView: View {
 
                 Section("Account") {
                     LabeledContent("Signed in", value: providerHost)
+                    if !store.isDemoMode, model.session != nil {
+                        NavigationLink("Encryption key backup") {
+                            KeyringBackupView(model: model)
+                        }
+                    }
                     Button("Sign out", role: .destructive) {
                         Task {
-                            await model.signOut()
+                            await model.signOut(beforeCleanup: {
+                                await store.stop()
+                            })
                             dismiss()
                         }
                     }

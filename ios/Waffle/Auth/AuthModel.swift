@@ -18,8 +18,6 @@ final class OAuthBrowser: NSObject, ASWebAuthenticationPresentationContextProvid
                 url: url,
                 callbackURLScheme: OAuthConfig.callbackScheme
             ) { [weak self] callbackURL, error in
-                // The completion handler is documented to run on the main
-                // thread; the compiler cannot see that.
                 MainActor.assumeIsolated {
                     self?.session = nil
                     if let error {
@@ -32,8 +30,6 @@ final class OAuthBrowser: NSObject, ASWebAuthenticationPresentationContextProvid
                 }
             }
             session.presentationContextProvider = self
-            // Off, so an existing PDS login session in the browser is reused
-            // (spec/oauth.md §3).
             session.prefersEphemeralWebBrowserSession = false
             self.session = session
 
@@ -83,44 +79,52 @@ enum OAuthBrowserError: Error, LocalizedError, Equatable {
     }
 }
 
-/// The app's sign-in state: which account is signed in, what the user typed,
-/// and the one inline status line that replaces alerts.
+/// The app's sign-in state: which account is signed in, its monotonic session
+/// generation, what the user typed, and the inline status line.
 @MainActor
 @Observable
 final class AuthModel {
     private(set) var session: StoredSession?
+    /// Monotonic generation from `SessionAuthority`; guards all async rotations
+    /// and sign-out transitions so stale tasks can never resurrect an old account.
+    private(set) var sessionGeneration: UInt64 = 0
     private(set) var isBusy = false
     private(set) var status: String?
     var input = ""
 
     private let service = AuthService()
     private let browser = OAuthBrowser()
+    private let authority: SessionAuthority
 
     /// True once a launch has looked for a stored session, so the sign-in screen
     /// does not flash while the Keychain is read.
     private(set) var hasLoaded = false
 
-    /// Runs on launch: loads the stored session and refreshes it when it is near
-    /// expiry, so the first real request does not fail on an expired token (§7).
-    /// `onStored` runs as soon as the Keychain has answered, before any
-    /// refresh, so the screens can start loading without waiting on the network.
+    init(authority: SessionAuthority = .shared) {
+        self.authority = authority
+    }
+
+    /// Runs on launch: loads the stored session and refreshes it BEFORE starting
+    /// live Go clients (`onStored`) when near expiry, so `AuthService.refresh`
+    /// never races with `WaffleClient.sync` on a single-use refresh token.
     func load(onStored: @escaping @MainActor () async -> Void = {}) async {
         defer { hasLoaded = true }
         await readStored()
-        let stored = Task { await onStored() }
         if let current = session, current.needsRefresh {
             await refresh(current)
         }
-        await stored.value
+        await onStored()
     }
 
     private func readStored() async {
         do {
-            // A Keychain read is a round trip to securityd: off the main
-            // thread, so the first frames are not held up by it.
-            session = try await Task.detached(priority: .userInitiated) {
-                try SessionStore.load()
-            }.value
+            if let loaded = try await authority.loadAndActivate() {
+                session = loaded.session
+                sessionGeneration = loaded.generation
+            } else {
+                session = nil
+                sessionGeneration = await authority.generation
+            }
         } catch {
             session = nil
             status = error.localizedDescription
@@ -145,7 +149,10 @@ final class AuthModel {
             let callbackURL = try await browser.authenticate(url: authorizeURL)
 
             status = "Finishing sign-in…"
-            session = try await service.completeLogin(callbackURL: callbackURL.absoluteString)
+            let completed = try await service.completeLogin(callbackURL: callbackURL.absoluteString)
+            let gen = try await authority.activate(completed)
+            session = completed
+            sessionGeneration = gen
             status = nil
             input = ""
         } catch OAuthBrowserError.cancelled {
@@ -157,10 +164,17 @@ final class AuthModel {
         }
     }
 
-    func signOut() async {
+    /// Signs out in strict order: `beforeCleanup` (e.g. `store.stop()`) stops
+    /// live Go clients, background uploads and reminders FIRST; only then are
+    /// Keychain credentials and the account's cache directory removed.
+    func signOut(beforeCleanup: @MainActor () async -> Void = {}) async {
         let current = session
         isBusy = true
         defer { isBusy = false }
+
+        await beforeCleanup()
+        try? await authority.deactivate()
+        sessionGeneration = await authority.generation
         await service.signOut(current)
         if let did = current?.did {
             AccountStorage.clearCache(forDID: did)
@@ -169,21 +183,46 @@ final class AuthModel {
         status = nil
     }
 
-    /// Applies a token rotation reported by a core `Listener.sessionChanged`
-    /// callback. Persists to Keychain off the main actor only if the account is
-    /// still active.
-    func applyRotatedSession(_ updated: StoredSession) {
-        guard session?.did == updated.did, session != updated else { return }
-        session = updated
-        Task.detached(priority: .utility) {
-            try? SessionStore.save(updated)
+    /// Returns a fresh session for one-shot PDS calls (such as `ProfileClient.SaveProfile`),
+    /// refreshing through `AuthService` if near expiry.
+    func freshSessionForRequest() async throws -> StoredSession {
+        guard let current = session else {
+            throw AuthError.reauthRequired
         }
+        if !current.needsRefresh {
+            return current
+        }
+        let refreshed = try await service.refresh(current)
+        let gen = try await authority.activate(refreshed)
+        if session?.did == refreshed.did {
+            session = refreshed
+            sessionGeneration = gen
+        }
+        return refreshed
+    }
+
+    /// Applies a token rotation reported by a core `Listener.sessionChanged`
+    /// callback. Persists through the serialized `SessionAuthority` actor with
+    /// generation + DID checks so stale rotations are dropped safely.
+    func applyRotatedSession(_ updated: StoredSession, generation: UInt64) async {
+        guard sessionGeneration == generation, session?.did == updated.did else { return }
+        if session != updated {
+            session = updated
+        }
+        _ = try? await authority.persistRotation(updated, expectedGeneration: generation)
     }
 
     /// Handles a definitive session rejection reported by sync, playback,
-    /// profile or upload calls: drops the dead session and returns to sign-in.
-    func handleReauthRequired(message: String = AuthError.reauthRequired.localizedDescription) async {
+    /// profile or upload calls: stops live clients first, then drops the dead
+    /// session and clears the account cache.
+    func handleReauthRequired(
+        message: String = AuthError.reauthRequired.localizedDescription,
+        beforeCleanup: @MainActor () async -> Void = {}
+    ) async {
         guard let current = session else { return }
+        await beforeCleanup()
+        try? await authority.deactivate()
+        sessionGeneration = await authority.generation
         await service.signOut(current)
         AccountStorage.clearCache(forDID: current.did)
         session = nil
@@ -191,20 +230,23 @@ final class AuthModel {
     }
 
     /// Rotates the tokens of `current`. A rejected session signs out; anything
-    /// else keeps the session and says so inline, because only a definitively
-    /// dead grant may cost the user their tokens (§7).
+    /// else keeps the session and says so inline (§7).
     private func refresh(_ current: StoredSession) async {
         isBusy = true
         defer { isBusy = false }
 
         do {
-            session = try await service.refresh(current)
+            let refreshed = try await service.refresh(current)
+            let gen = try await authority.activate(refreshed)
+            session = refreshed
+            sessionGeneration = gen
             status = nil
         } catch {
-            // A rejected grant, or a session whose key is gone, cannot be
-            // repaired: sign out and show the sign-in screen.
             if let failure = error as? AuthError, failure == .reauthRequired || failure == .keyUnavailable {
+                try? await authority.deactivate()
+                sessionGeneration = await authority.generation
                 await service.signOut(current)
+                AccountStorage.clearCache(forDID: current.did)
                 session = nil
                 status = failure.localizedDescription
             } else {
