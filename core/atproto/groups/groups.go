@@ -248,10 +248,11 @@ func (c *Client) CreateSpace(ctx context.Context, user spaces.Account, groupDID,
 	if err := c.Spaces.XRPC(ctx, acct, http.MethodPost, nsidCreateSpace, nil, body, &out); err != nil {
 		return "", err
 	}
-	if out.Space != expected {
+	got, ok := canonicalGroupSpaceURI(out.Space)
+	if !ok || got != expected {
 		return "", fmt.Errorf("groups: createSpace returned space %q, want %q", out.Space, expected)
 	}
-	return out.Space, nil
+	return expected, nil
 }
 
 // DeleteSpace deletes a group-owned space.
@@ -606,6 +607,26 @@ func hostOrigin(raw string) (string, error) {
 // spaceURI builds at:space/<owner>/<type>/<key>.
 func spaceURI(ownerDID, spaceType, key string) string {
 	return spaceURIPrefix + ownerDID + "/" + spaceType + "/" + key
+}
+
+// canonicalGroupSpaceURI accepts both at:space/<owner>/<type>/<key> and
+// at://<owner>/space/<type>/<key> spellings and returns the canonical form.
+func canonicalGroupSpaceURI(raw string) (string, bool) {
+	if strings.HasPrefix(raw, spaceURIPrefix) {
+		parts := strings.Split(strings.TrimPrefix(raw, spaceURIPrefix), "/")
+		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+			return "", false
+		}
+		return spaceURI(parts[0], parts[1], parts[2]), true
+	}
+	if strings.HasPrefix(raw, "at://") {
+		parts := strings.Split(strings.TrimPrefix(raw, "at://"), "/")
+		if len(parts) != 4 || parts[0] == "" || parts[1] != "space" || parts[2] == "" || parts[3] == "" {
+			return "", false
+		}
+		return spaceURI(parts[0], parts[2], parts[3]), true
+	}
+	return "", false
 }
 
 const (

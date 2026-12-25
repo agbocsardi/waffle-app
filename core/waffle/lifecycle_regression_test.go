@@ -28,44 +28,49 @@ import (
 type statefulTestServer struct {
 	t *testing.T
 
-	mu                 sync.Mutex
-	spaceSeq           int
-	groupSeq           int
-	records            map[string][]spaces.Record
-	publicRecords      map[string]json.RawMessage
-	blobs              map[string][]byte
-	members            map[string]map[string]spaces.Member // space -> did -> member
-	spaceDeleted       map[string]bool
-	personalSpaces     map[string]bool
-	atgrpRoles         map[string]map[string][]string // groupDID -> userDID -> roles
-	atgrpSpaces        map[string][]string            // groupDID -> space URIs
-	createSpaceCount   int
-	deleteSpaceCount   int
-	failListMembers    bool
-	failDeleteReadOnce bool
-	failPutBookmark    bool
-	failListBookmarks  bool
-	bookmarkListCount  int
-	failBookmarkListOn int
-	failPublicRecord   map[string]bool
-	createSpaceAtURI   bool
-	getGroupForbidden  bool
-	beforePutReadState func()
+	mu                  sync.Mutex
+	spaceSeq            int
+	groupSeq            int
+	records             map[string][]spaces.Record
+	publicRecords       map[string]json.RawMessage
+	blobs               map[string][]byte
+	members             map[string]map[string]spaces.Member // space -> did -> member
+	spaceDeleted        map[string]bool
+	personalSpaces      map[string]bool
+	atgrpRoles          map[string]map[string][]string // groupDID -> userDID -> roles
+	atgrpSpaces         map[string][]string            // groupDID -> space URIs
+	createSpaceCount    int
+	deleteSpaceCount    int
+	failListMembers     bool
+	failDeleteReadOnce  bool
+	failPutBookmark     bool
+	failListBookmarks   bool
+	bookmarkListCount   int
+	failBookmarkListOn  int
+	failPublicRecord    map[string]bool
+	createSpaceAtURI    bool
+	getGroupForbidden   bool
+	getGroup500         bool
+	groupNotFoundName   string
+	denySpaceCredential map[string]bool
+	atgrpCreateSpaceAlt bool
+	beforePutReadState  func()
 }
 
 func newStatefulTestServer(t *testing.T) (*statefulTestServer, *httptest.Server) {
 	t.Helper()
 	s := &statefulTestServer{
-		t:                t,
-		records:          make(map[string][]spaces.Record),
-		publicRecords:    make(map[string]json.RawMessage),
-		blobs:            make(map[string][]byte),
-		members:          make(map[string]map[string]spaces.Member),
-		spaceDeleted:     make(map[string]bool),
-		personalSpaces:   make(map[string]bool),
-		atgrpRoles:       make(map[string]map[string][]string),
-		atgrpSpaces:      make(map[string][]string),
-		failPublicRecord: make(map[string]bool),
+		t:                   t,
+		records:             make(map[string][]spaces.Record),
+		publicRecords:       make(map[string]json.RawMessage),
+		blobs:               make(map[string][]byte),
+		members:             make(map[string]map[string]spaces.Member),
+		spaceDeleted:        make(map[string]bool),
+		personalSpaces:      make(map[string]bool),
+		atgrpRoles:          make(map[string]map[string][]string),
+		atgrpSpaces:         make(map[string][]string),
+		failPublicRecord:    make(map[string]bool),
+		denySpaceCredential: make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(s.serveHTTP))
 	t.Cleanup(srv.Close)
@@ -155,6 +160,8 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		gid := r.URL.Query().Get("group")
 		s.mu.Lock()
 		forbidden := s.getGroupForbidden
+		fail500 := s.getGroup500
+		notFoundName := s.groupNotFoundName
 		rolesByUser, ok := s.atgrpRoles[gid]
 		var viewerRoles []string
 		if ok {
@@ -166,8 +173,15 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			write(http.StatusForbidden, map[string]any{"error": "Forbidden"})
 			return
 		}
+		if fail500 {
+			write(http.StatusInternalServerError, map[string]any{"error": "InternalServerError"})
+			return
+		}
 		if !ok {
-			write(http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
+			if notFoundName == "" {
+				notFoundName = "GroupNotFound"
+			}
+			write(http.StatusNotFound, map[string]any{"error": notFoundName})
 			return
 		}
 		write(http.StatusOK, map[string]any{
@@ -229,7 +243,15 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			s.atgrpSpaces[caller] = append(s.atgrpSpaces[caller], uri)
 		}
+		altForm := s.atgrpCreateSpaceAlt && req.SpaceType == SpaceType
 		s.mu.Unlock()
+		if altForm {
+			write(http.StatusOK, map[string]any{
+				"space": "at://" + caller + "/space/" + req.SpaceType + "/" + req.SKey,
+				"uri":   "at://" + caller + "/space/" + req.SpaceType + "/" + req.SKey,
+			})
+			return
+		}
 		write(http.StatusOK, map[string]any{"space": uri, "uri": uri})
 	case "/xrpc/com.atproto.simplespace.deleteSpace", "/xrpc/com.atproto.space.deleteSpace":
 		var req struct {
@@ -293,7 +315,13 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &req)
 		s.mu.Lock()
+		denied := s.denySpaceCredential[req.Space]
 		deleted := s.spaceDeleted[req.Space]
+		if denied {
+			s.mu.Unlock()
+			write(http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
 		if deleted {
 			s.mu.Unlock()
 			write(http.StatusNotFound, map[string]any{"error": "SpaceNotFound"})

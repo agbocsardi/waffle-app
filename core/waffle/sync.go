@@ -472,16 +472,14 @@ func isGroupNotFound(err error) bool {
 	if !errors.As(err, &xerr) {
 		return false
 	}
-	if xerr.Status == http.StatusNotFound && xerr.Name == "GroupNotFound" {
+	// Any 404 from the authoritative host means the owner is not a group
+	// (GroupNotFound) or is a plain PDS that does not implement the atgrp
+	// endpoints (e.g. XRPCNotSupported / NotFound). 501 is the generic
+	// not-implemented shape. Other failures are host authority errors.
+	if xerr.Status == http.StatusNotFound || xerr.Status == http.StatusNotImplemented {
 		return true
 	}
-	// A plain PDS that does not implement the atgrp probe answers a generic
-	// unknown-method/not-found shape; that means the owner is not an atgrp
-	// group, not that an authoritative group host failed.
-	if xerr.Status == http.StatusNotFound && (xerr.Name == "NotFound" || xerr.Name == "InvalidRequest") {
-		return true
-	}
-	return xerr.Status == http.StatusNotImplemented
+	return false
 }
 
 func (e *SyncEngine) lookupAtgrp(ctx context.Context, actor spaces.Account, ownerDID string) (*groups.Client, groups.GroupInfo, bool, error) {
@@ -496,7 +494,7 @@ func (e *SyncEngine) lookupAtgrp(ctx context.Context, actor spaces.Account, owne
 		if errors.Is(err, spaces.ErrForbidden) {
 			return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: get group %s: %w", ErrPermissionDenied, ownerDID, err)
 		}
-		return nil, groups.GroupInfo{}, false, fmt.Errorf("waffle: get group %s: %w", ownerDID, err)
+		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: get group %s: %w", ErrGroupHostRequired, ownerDID, err)
 	}
 	if e.PDS == nil || e.PDS.Resolve == nil {
 		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: cannot resolve group host for %s", ErrGroupHostRequired, ownerDID)
@@ -597,6 +595,9 @@ func (e *SyncEngine) Sync(ctx context.Context, viewer spaces.Account) (*SyncResu
 		if owner != viewer.DID && bm.rec.Kind != KindDirect {
 			_, _, isGroup, gerr := e.lookupAtgrp(ctx, viewer, owner)
 			if gerr != nil {
+				if errors.Is(gerr, ErrPermissionDenied) || errors.Is(gerr, spaces.ErrForbidden) {
+					continue
+				}
 				return nil, gerr
 			}
 			if isGroup {
@@ -1014,12 +1015,19 @@ func (e *SyncEngine) resolveSpaceAuthority(ctx context.Context, actor spaces.Acc
 				members = filterValidDIDs(append([]string{actor.DID}, memberHints...))
 			}
 			auth.members = members
-			if cred, cerr := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer); cerr == nil {
-				if settings, found, serr := e.readSettingsForMembers(ctx, cred, members); serr == nil {
-					auth.settings = settings
-					auth.hasSettings = found
+			cred, cerr := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer)
+			if cerr != nil {
+				if errors.Is(cerr, spaces.ErrForbidden) {
+					return spaceAuthority{}, fmt.Errorf("waffle: conversation credential: %w", permissionDeniedWrap(cerr))
 				}
+				return spaceAuthority{}, fmt.Errorf("waffle: conversation credential: %w", cerr)
 			}
+			settings, found, serr := e.readSettingsForMembers(ctx, cred, members)
+			if serr != nil {
+				return spaceAuthority{}, serr
+			}
+			auth.settings = settings
+			auth.hasSettings = found
 			return auth, nil
 		}
 	}
@@ -2058,6 +2066,9 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 		if isGroup {
 			gm, merr := e.listAtgrpMembersStrict(ctx, viewer, owner)
 			if merr != nil {
+				if errors.Is(merr, spaces.ErrForbidden) {
+					return nil, fmt.Errorf("%w: %w", ErrPermissionDenied, merr)
+				}
 				return nil, merr
 			}
 			members = gm
