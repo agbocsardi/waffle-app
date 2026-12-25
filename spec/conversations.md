@@ -21,7 +21,11 @@ implemented once in `core/waffle` (`conversations.go`, `days.go`, `feed.go`,
 A 1:1 has exactly one owner and one peer; the peer is `invited` until they
 accept, then `member`, and `invited` again if they left, declined or were
 withdrawn. Only the owner starting the 1:1 again re-issues the invitation; the
-peer starting it is refused until the owner invites them back.
+peer starting it is refused until the owner invites them back. When a peer
+leaves a 1:1, the peer's personal bookmark is archived as a durable
+non-visible tombstone rather than deleted, so the pair keeps one identity
+across cache clears and peer-initiated `StartDirect` remains refused until the
+owner re-invites.
 
 ## 1:1 identity
 

@@ -9,6 +9,10 @@ import (
 // not allow the requested lifecycle operation.
 var ErrPermissionDenied = errors.New("waffle: permission denied")
 
+// ErrGroupHostRequired reports that an atgrp group operation cannot be
+// authorized or resolved because no group host client is configured.
+var ErrGroupHostRequired = errors.New("waffle: group host not configured")
+
 // IsValidDID reports whether did conforms to strict AT Protocol DID syntax:
 // "did:<method>:<id>" with lowercase ASCII method, non-empty ASCII printable
 // identifier characters, no whitespace/control/slash/query/fragment, max 2048 bytes.

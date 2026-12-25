@@ -160,6 +160,15 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.URL.Path {
+	case "/xrpc/com.atproto.server.describeServer":
+		write(http.StatusOK, map[string]any{
+			"did":                  "did:web:groups.example",
+			"availableUserDomains": []string{".groups.example"},
+		})
+	case "/xrpc/com.atproto.server.getServiceAuth":
+		write(http.StatusOK, map[string]any{"token": "svc-token"})
+	case "/xrpc/org.atgrp.internal.getGroup":
+		write(http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
 	case "/xrpc/com.atproto.repo.getRecord":
 		q := r.URL.Query()
 		key := q.Get("repo") + "\n" + q.Get("collection") + "\n" + q.Get("rkey")

@@ -75,7 +75,9 @@ author themselves so their other devices and alt clients can play it):
    (`1216` bytes).
 3. If a current member has no usable public key yet (e.g. pending invitee),
    skip them for this video; once they publish a key, subsequent videos wrap
-   for them.
+   for them. Fetch or validation failures other than an explicit not-found are
+   errors that fail key resolution closed rather than silently omitting an
+   intended member.
 
 ## 3. Wrapping and unwrapping a video CEK
 

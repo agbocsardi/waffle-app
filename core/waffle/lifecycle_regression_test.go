@@ -15,6 +15,7 @@ import (
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
 	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
 )
 
@@ -32,6 +33,7 @@ type statefulTestServer struct {
 	groupSeq           int
 	records            map[string][]spaces.Record
 	publicRecords      map[string]json.RawMessage
+	blobs              map[string][]byte
 	members            map[string]map[string]spaces.Member // space -> did -> member
 	spaceDeleted       map[string]bool
 	personalSpaces     map[string]bool
@@ -42,19 +44,28 @@ type statefulTestServer struct {
 	failListMembers    bool
 	failDeleteReadOnce bool
 	failPutBookmark    bool
+	failListBookmarks  bool
+	bookmarkListCount  int
+	failBookmarkListOn int
+	failPublicRecord   map[string]bool
+	createSpaceAtURI   bool
+	getGroupForbidden  bool
+	beforePutReadState func()
 }
 
 func newStatefulTestServer(t *testing.T) (*statefulTestServer, *httptest.Server) {
 	t.Helper()
 	s := &statefulTestServer{
-		t:              t,
-		records:        make(map[string][]spaces.Record),
-		publicRecords:  make(map[string]json.RawMessage),
-		members:        make(map[string]map[string]spaces.Member),
-		spaceDeleted:   make(map[string]bool),
-		personalSpaces: make(map[string]bool),
-		atgrpRoles:     make(map[string]map[string][]string),
-		atgrpSpaces:    make(map[string][]string),
+		t:                t,
+		records:          make(map[string][]spaces.Record),
+		publicRecords:    make(map[string]json.RawMessage),
+		blobs:            make(map[string][]byte),
+		members:          make(map[string]map[string]spaces.Member),
+		spaceDeleted:     make(map[string]bool),
+		personalSpaces:   make(map[string]bool),
+		atgrpRoles:       make(map[string]map[string][]string),
+		atgrpSpaces:      make(map[string][]string),
+		failPublicRecord: make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(s.serveHTTP))
 	t.Cleanup(srv.Close)
@@ -143,6 +154,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		caller := s.tokenDID(r)
 		gid := r.URL.Query().Get("group")
 		s.mu.Lock()
+		forbidden := s.getGroupForbidden
 		rolesByUser, ok := s.atgrpRoles[gid]
 		var viewerRoles []string
 		if ok {
@@ -150,6 +162,10 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		sp := append([]string(nil), s.atgrpSpaces[gid]...)
 		s.mu.Unlock()
+		if forbidden {
+			write(http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
 		if !ok {
 			write(http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
 			return
@@ -188,9 +204,16 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.spaceSeq++
 		s.createSpaceCount++
-		uri := fmt.Sprintf("at:space/%s/%s/3k7xseq%06d", owner, SpaceType, s.spaceSeq)
+		key := fmt.Sprintf("3k7xseq%06d", s.spaceSeq)
+		uri := "at:space/" + owner + "/" + SpaceType + "/" + key
 		s.members[uri] = map[string]spaces.Member{owner: {DID: owner, Read: true, Write: true}}
+		alt := "at://" + owner + "/space/" + SpaceType + "/" + key
+		atForm := s.createSpaceAtURI
 		s.mu.Unlock()
+		if atForm {
+			write(http.StatusOK, map[string]any{"uri": alt})
+			return
+		}
 		write(http.StatusOK, map[string]any{"uri": uri})
 	case "/xrpc/com.atproto.space.createSpace":
 		caller := s.tokenDID(r)
@@ -310,6 +333,50 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		write(http.StatusOK, map[string]any{"credential": "cred:" + caller})
+	case "/xrpc/com.atproto.repo.uploadBlob":
+		caller := s.tokenDID(r)
+		cid, cerr := blob.CIDForRaw(strings.NewReader(string(body)))
+		if cerr != nil {
+			write(http.StatusInternalServerError, map[string]any{"error": "InternalServerError"})
+			return
+		}
+		s.mu.Lock()
+		s.blobs[caller+"\n"+cid] = append([]byte(nil), body...)
+		s.mu.Unlock()
+		write(http.StatusOK, map[string]any{"blob": map[string]any{
+			"$type":    "blob",
+			"ref":      map[string]any{"$link": cid},
+			"mimeType": r.Header.Get("Content-Type"),
+			"size":     len(body),
+		}})
+	case "/xrpc/com.atproto.space.createRecord":
+		var req struct {
+			Space      string          `json:"space"`
+			Repo       string          `json:"repo"`
+			Collection string          `json:"collection"`
+			RKey       string          `json:"rkey"`
+			Record     json.RawMessage `json:"record"`
+		}
+		_ = json.Unmarshal(body, &req)
+		s.mu.Lock()
+		s.putRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
+		s.mu.Unlock()
+		write(http.StatusOK, map[string]any{
+			"uri": "at:space/" + req.Space + "/" + req.Repo + "/" + req.Collection + "/" + req.RKey,
+			"cid": "cid-" + req.RKey,
+		})
+	case "/xrpc/com.atproto.space.getBlob":
+		q := r.URL.Query()
+		s.mu.Lock()
+		data, ok := s.blobs[q.Get("repo")+"\n"+q.Get("cid")]
+		s.mu.Unlock()
+		if !ok {
+			write(http.StatusNotFound, map[string]any{"error": "BlobNotFound"})
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	case "/xrpc/com.atproto.space.putRecord":
 		var req struct {
 			Space      string          `json:"space"`
@@ -319,6 +386,12 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			Record     json.RawMessage `json:"record"`
 		}
 		_ = json.Unmarshal(body, &req)
+		s.mu.Lock()
+		hook := s.beforePutReadState
+		s.mu.Unlock()
+		if req.Collection == CollectionReadState && hook != nil {
+			hook()
+		}
 		s.mu.Lock()
 		if req.Collection == CollectionBookmark && s.failPutBookmark {
 			s.mu.Unlock()
@@ -365,8 +438,17 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/xrpc/com.atproto.space.listRecords":
 		q := r.URL.Query()
 		s.mu.Lock()
+		failBookmarks := false
+		if q.Get("collection") == CollectionBookmark {
+			s.bookmarkListCount++
+			failBookmarks = s.failListBookmarks || (s.failBookmarkListOn > 0 && s.bookmarkListCount == s.failBookmarkListOn)
+		}
 		recs := append([]spaces.Record(nil), s.records[recKey(q.Get("space"), q.Get("repo"), q.Get("collection"))]...)
 		s.mu.Unlock()
+		if failBookmarks {
+			write(http.StatusInternalServerError, map[string]any{"error": "InternalServerError"})
+			return
+		}
 		out := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			out = append(out, map[string]any{
@@ -402,8 +484,13 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/xrpc/com.atproto.repo.getRecord":
 		q := r.URL.Query()
 		s.mu.Lock()
+		failPublic := s.failPublicRecord[q.Get("repo")+"\n"+q.Get("collection")]
 		raw, ok := s.publicRecords[q.Get("repo")+"\n"+q.Get("collection")+"\n"+q.Get("rkey")]
 		s.mu.Unlock()
+		if failPublic {
+			write(http.StatusInternalServerError, map[string]any{"error": "InternalServerError"})
+			return
+		}
 		if !ok {
 			write(http.StatusNotFound, map[string]any{"error": "RecordNotFound"})
 			return
@@ -653,12 +740,24 @@ func TestBookmarkPrefsIdempotentLeaveCleanupAndStrictValidation(t *testing.T) {
 	if err := engine.LeaveConversation(ctx, s.account(bob, srv), dm.ID, ""); err == nil {
 		t.Fatal("LeaveConversation succeeded when readState delete failed")
 	}
-	// Retry succeeds and leaves neither bookmark nor readState.
+	// Retry succeeds and leaves no readState; the peer's 1:1 bookmark remains as
+	// an archived durable pair tombstone until the owner re-invites.
 	if err := engine.LeaveConversation(ctx, s.account(bob, srv), dm.ID, ""); err != nil {
 		t.Fatalf("LeaveConversation retry: %v", err)
 	}
-	if len(s.records[recKey(bobPersonal, bob, CollectionBookmark)]) != 0 || len(s.records[recKey(bobPersonal, bob, CollectionReadState)]) != 0 {
-		t.Fatalf("Leave retry left records behind")
+	if len(s.records[recKey(bobPersonal, bob, CollectionReadState)]) != 0 {
+		t.Fatalf("Leave retry left readState behind")
+	}
+	bmRecs := s.records[recKey(bobPersonal, bob, CollectionBookmark)]
+	if len(bmRecs) != 1 {
+		t.Fatalf("Leave retry bookmark count = %d, want 1 archived tombstone", len(bmRecs))
+	}
+	var tombstone BookmarkRecord
+	if err := json.Unmarshal(bmRecs[0].Value, &tombstone); err != nil {
+		t.Fatal(err)
+	}
+	if !tombstone.Archived || tombstone.Kind != KindDirect || tombstone.PeerDID != alice {
+		t.Fatalf("peer leave tombstone = %+v", tombstone)
 	}
 }
 
