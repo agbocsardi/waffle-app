@@ -17,6 +17,7 @@ struct ProfileView: View {
 
     @State private var photoItem: PhotosPickerItem?
     @State private var photoPickSequence = 0
+    @State private var profileLoadSequence = 0
     @State private var blueskyPreview: ProfileSnapshot?
     @State private var fetchedHandle = ""
     @State private var existingAvatarCID = ""
@@ -176,6 +177,8 @@ struct ProfileView: View {
         }
         let targetDID = session.did
         let targetGen = model.sessionGeneration
+        profileLoadSequence += 1
+        let loadSeq = profileLoadSequence
         hasLoadedProfile = false
         isLoadingProfile = true
         avatarChange = .unchanged
@@ -184,8 +187,9 @@ struct ProfileView: View {
 
         do {
             let profile = try await ProfileService.shared.fetchProfile(did: targetDID)
-            guard !Task.isCancelled, isStillActiveAccount(did: targetDID, generation: targetGen) else {
-                isLoadingProfile = false
+            guard !Task.isCancelled,
+                  loadSeq == profileLoadSequence,
+                  isStillActiveAccount(did: targetDID, generation: targetGen) else {
                 return
             }
 
@@ -211,8 +215,9 @@ struct ProfileView: View {
                         did: targetDID,
                         cid: profile.avatarCID
                     )
-                    guard !Task.isCancelled, isStillActiveAccount(did: targetDID, generation: targetGen) else {
-                        isLoadingProfile = false
+                    guard !Task.isCancelled,
+                          loadSeq == profileLoadSequence,
+                          isStillActiveAccount(did: targetDID, generation: targetGen) else {
                         return
                     }
                     if let blob {
@@ -224,8 +229,10 @@ struct ProfileView: View {
             hasLoadedProfile = true
             isLoadingProfile = false
         } catch {
+            guard !Task.isCancelled,
+                  loadSeq == profileLoadSequence,
+                  isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
             isLoadingProfile = false
-            guard !Task.isCancelled, isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
             statusMessage = "Couldn't load your profile: \(error.localizedDescription)"
             return
         }

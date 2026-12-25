@@ -607,6 +607,7 @@ final class WaffleStore {
     @ObservationIgnored private var appliedSequence = 0
     @ObservationIgnored private var detailSequence: [Conversation.ID: Int] = [:]
     @ObservationIgnored private var lifecycleGeneration: UInt64 = 0
+    @ObservationIgnored private var reminderGeneration: UInt64 = 0
     @ObservationIgnored private var isLiveOpen = false
     @ObservationIgnored private var needsResync = false
     @ObservationIgnored private var activeSession: StoredSession?
@@ -859,6 +860,9 @@ final class WaffleStore {
     /// clears all in-memory account state. Idempotent so duplicate sign-out /
     /// view-lifecycle calls cannot clobber a newly started account.
     func stop() async {
+        // Release any launch-created background URLSession entries that never
+        // attached a coordinator (e.g. launch-time reauth or signed-out launch).
+        BackgroundUploadRegistry.shared.detachAllOrphans()
         guard !viewerDID.isEmpty || isLiveOpen || isDemoMode || uploadCoordinator != nil else {
             return
         }
@@ -1044,6 +1048,8 @@ final class WaffleStore {
         guard !viewerDID.isEmpty else { return }
         let did = viewerDID
         let myGen = lifecycleGeneration
+        reminderGeneration &+= 1
+        let myReminderGen = reminderGeneration
         let scheduler = resolvedReminderScheduler()
         guard preferences.reminderOn else {
             await scheduler.clearPending()
@@ -1058,7 +1064,12 @@ final class WaffleStore {
             tz: currentZone.identifier,
             count: 15
         ) else { return }
-        guard myGen == lifecycleGeneration, did == viewerDID else { return }
+        guard myGen == lifecycleGeneration,
+              myReminderGen == reminderGeneration,
+              did == viewerDID,
+              preferences.reminderOn,
+              preferences.reminderMinutes == minutes,
+              zone.identifier == currentZone.identifier else { return }
         await scheduler.schedule(
             dueDayMidnights: dates,
             minutesFromMidnight: minutes,
@@ -1067,6 +1078,7 @@ final class WaffleStore {
     }
 
     private func clearReminders() async {
+        reminderGeneration &+= 1
         let scheduler = resolvedReminderScheduler()
         await scheduler.clearPending()
     }

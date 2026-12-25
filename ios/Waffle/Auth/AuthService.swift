@@ -68,9 +68,9 @@ private func offPool<T>(_ work: CoreHandoff<() throws -> T>) async throws -> T {
 /// refresh may be in flight per session (spec/oauth.md §7).
 actor AuthService {
     private var client: MobileOAuthClient?
-    /// The refresh in flight. The actor is reentrant across the awaits below,
-    /// so this is what keeps a single-use refresh token from being spent twice.
-    private var refreshing: Task<StoredSession, Error>?
+    /// The refresh in flight and its unique token so a stale unwinding refresh
+    /// can never clear a newer session's in-flight refresh task.
+    private var refreshing: (id: UUID, task: Task<StoredSession, Error>)?
 
     private func oauthClient() async throws -> MobileOAuthClient {
         if let client {
@@ -127,8 +127,9 @@ actor AuthService {
         return url
     }
 
-    /// Finishes the sign-in the browser just completed, and stores the session
-    /// before returning so the tokens survive a crash right after sign-in.
+    /// Finishes the sign-in the browser just completed and returns the session
+    /// for `SessionAuthority.activateNewSignIn` to persist under a fresh
+    /// monotonic generation.
     func completeLogin(callbackURL: String) async throws -> StoredSession {
         let client = try await oauthClient()
         let pending: PendingLogin?
@@ -163,12 +164,17 @@ actor AuthService {
     /// caller persists through `SessionAuthority` with its generation guard so
     /// a stale refresh can never resurrect a signed-out session.
     func refresh(_ session: StoredSession) async throws -> StoredSession {
-        if let refreshing {
-            return try await refreshing.value
+        if let current = refreshing {
+            return try await current.task.value
         }
+        let id = UUID()
         let task = Task { try await self.performRefresh(session) }
-        refreshing = task
-        defer { refreshing = nil }
+        refreshing = (id, task)
+        defer {
+            if refreshing?.id == id {
+                refreshing = nil
+            }
+        }
         return try await task.value
     }
 
@@ -192,7 +198,7 @@ actor AuthService {
     /// Sign-out in the order §8 requires: cancel any in-flight refresh, then
     /// remove the session record, DPoP key and pending login.
     func signOut(_ session: StoredSession?) {
-        refreshing?.cancel()
+        refreshing?.task.cancel()
         refreshing = nil
         try? SessionStore.delete()
         if let keyID = session?.dpopKeyID {

@@ -109,13 +109,14 @@ final class BackgroundUploadRegistry: Sendable {
     }
 
     /// Attaches an active `UploadCoordinator` consumer to `identifier`, returning
-    /// the live `URLSession` and any events buffered before attachment.
+    /// the live `URLSession`, its `sessionToken`, and any events buffered before
+    /// attachment.
     func attach(
         identifier: String,
         customConfiguration: URLSessionConfiguration?,
         consumer: @escaping @Sendable (UploadTaskCompletion) -> Void
-    ) -> (session: URLSession, buffered: [UploadTaskCompletion]) {
-        let result: (URLSession, [UploadTaskCompletion], (@Sendable () -> Void)?) = entries.withLock { table in
+    ) -> (session: URLSession, sessionToken: UUID, buffered: [UploadTaskCompletion]) {
+        let result: (URLSession, UUID, [UploadTaskCompletion], (@Sendable () -> Void)?) = entries.withLock { table in
             var entry = table[identifier] ?? Entry()
             entry.consumer = consumer
             if entry.session == nil {
@@ -142,10 +143,10 @@ final class BackgroundUploadRegistry: Sendable {
             entry.bufferedEvents.removeAll()
             let readyHandler = Self.takeHandlerIfReady(&entry)
             table[identifier] = entry
-            return (entry.session!, buffered, readyHandler)
+            return (entry.session!, entry.sessionToken, buffered, readyHandler)
         }
-        result.2?()
-        return (result.0, result.1)
+        result.3?()
+        return (result.0, result.1, result.2)
     }
 
     /// Detaches the coordinator and invalidates the session on sign-out/close.
@@ -158,11 +159,30 @@ final class BackgroundUploadRegistry: Sendable {
         removed?.completionHandler?()
     }
 
+    /// Invalidates any background-launched session entries that never received
+    /// an active `UploadCoordinator` consumer (e.g. launch-time reauth or
+    /// signed-out app launch), invoking their stored completion handlers so iOS
+    /// is never hung waiting for completion.
+    func detachAllOrphans() {
+        let orphans: [Entry] = entries.withLock { table in
+            let orphanKeys = table.compactMap { key, entry in
+                entry.consumer == nil ? key : nil
+            }
+            return orphanKeys.compactMap { table.removeValue(forKey: $0) }
+        }
+        for entry in orphans {
+            entry.session?.invalidateAndCancel()
+            entry.completionHandler?()
+        }
+    }
+
     /// Marks one delivered/buffered event as fully processed by `UploadCoordinator`,
-    /// invoking the system background completion handler once all events finish.
-    func markEventProcessed(for identifier: String) {
+    /// ignoring stale `sessionToken`s from previously closed coordinators.
+    func markEventProcessed(for identifier: String, sessionToken: UUID) {
         let handler: (@Sendable () -> Void)? = entries.withLock { table in
-            guard var entry = table[identifier] else { return nil }
+            guard var entry = table[identifier], entry.sessionToken == sessionToken else {
+                return nil
+            }
             entry.pendingEventsToProcess = max(0, entry.pendingEventsToProcess - 1)
             let ready = Self.takeHandlerIfReady(&entry)
             table[identifier] = entry
@@ -253,6 +273,7 @@ actor UploadCoordinator {
 
     private var manager: MobileUploadManager?
     private var urlSession: URLSession?
+    private var attachedSessionToken: UUID?
     /// Tracks active step index per upload ID so duplicate tasks are never started.
     private var inFlightSteps: [String: Int] = [:]
     /// Synchronous cancel fence: set BEFORE any await in `cancelUpload`.
@@ -337,10 +358,11 @@ actor UploadCoordinator {
         inFlightSteps.removeAll()
         cancelledUploadIDs.removeAll()
         localErrors.removeAll()
-        if urlSession != nil {
-            registry.detachAndInvalidate(identifier: sessionIdentifier)
-            urlSession = nil
-        }
+        // Always detach unconditionally so a coordinator closing after a
+        // pre-attach failure never leaks a launch-registered background session.
+        registry.detachAndInvalidate(identifier: sessionIdentifier)
+        urlSession = nil
+        attachedSessionToken = nil
         manager?.close()
         manager = nil
     }
@@ -359,7 +381,10 @@ actor UploadCoordinator {
         guard !isClosed else { throw CancellationError() }
         let manager = try await ensureManager()
         guard !isClosed else { throw CancellationError() }
-        _ = attachSession()
+        let buffered = attachSession()
+        for event in buffered {
+            await handleCompletion(event)
+        }
 
         let stagingPath = stagingDir.path(percentEncoded: false)
         let uploadID = try await runUploadBlocking(UploadBox {
@@ -502,7 +527,13 @@ actor UploadCoordinator {
             return
         }
         guard let manager = try? await ensureManager() else { return }
-        _ = attachSession()
+        let buffered = attachSession()
+        for event in buffered {
+            await handleCompletion(event)
+        }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID), inFlightSteps[uploadID] == nil else {
+            return
+        }
         guard let urlSession else { return }
 
         // Reserve slot before awaiting UploadRequest so concurrent drives cannot duplicate.
@@ -574,7 +605,12 @@ actor UploadCoordinator {
     }
 
     func handleCompletion(_ event: UploadTaskCompletion) async {
-        defer { registry.markEventProcessed(for: sessionIdentifier) }
+        let token = attachedSessionToken
+        defer {
+            if let token {
+                registry.markEventProcessed(for: sessionIdentifier, sessionToken: token)
+            }
+        }
 
         let uploadID = event.metadata.uploadID
         let completedStep = event.metadata.stepIndex
@@ -608,6 +644,9 @@ actor UploadCoordinator {
 
         guard let manager = try? await ensureManager() else {
             releaseSlot()
+            localErrors[uploadID] = "Upload queue unavailable; retrying…"
+            publishPending()
+            scheduleRetry(uploadID: uploadID, immediate: false)
             return
         }
 
@@ -744,6 +783,7 @@ actor UploadCoordinator {
             }
         )
         urlSession = attached.session
+        attachedSessionToken = attached.sessionToken
         return attached.buffered
     }
 

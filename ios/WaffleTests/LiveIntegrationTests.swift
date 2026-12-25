@@ -383,8 +383,12 @@ struct LiveIntegrationTests {
         try? await Task.sleep(for: .milliseconds(30))
         #expect(handlerCalls.withLock { $0 } == 0)
 
-        // Marking processed invokes the system completion handler exactly once.
-        registry.markEventProcessed(for: id)
+        // Marking processed with wrong token is ignored; right token invokes handler once.
+        registry.markEventProcessed(for: id, sessionToken: UUID())
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(handlerCalls.withLock { $0 } == 0)
+
+        registry.markEventProcessed(for: id, sessionToken: token)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(handlerCalls.withLock { $0 } == 1)
 
@@ -392,6 +396,17 @@ struct LiveIntegrationTests {
         registry.detachAndInvalidate(identifier: id)
         registry.recordCompletion(event, for: id, sessionToken: token)
         #expect(registry.activeSessionToken(for: id) == nil)
+
+        // Orphan background entry (no consumer) is cleaned up by detachAllOrphans().
+        let orphanID = "app.waffle.tests.orphan.\(UUID().uuidString)"
+        let orphanCalls = Mutex(0)
+        registry.handleBackgroundEvents(identifier: orphanID) {
+            orphanCalls.withLock { $0 += 1 }
+        }
+        registry.detachAllOrphans()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(orphanCalls.withLock { $0 } == 1)
+        #expect(registry.activeSessionToken(for: orphanID) == nil)
     }
 
     // MARK: - Atomic keyring corruption & legacy migration
