@@ -1,5 +1,13 @@
 # Native stack (core + iOS + Android) TODO
 
+## 2026-12-25 · Live integration merge status
+
+- [x] Merge independently reviewed lifecycle, shared session, upload retry/completion, key publication and cache reconciliation core (`186294d`). Core vet/tests and targeted race tests passed again on the merged source.
+- [x] Merge reviewed iOS live-account integration (`620bdc5`), built against core `186294d`. The source branch passed 68 tests on iPhone 17 / iOS 27.3, a device build and a simulator launch smoke check; final independent review found no blocking defects.
+- [ ] Integrate Android with final core `186294d`, rebuild bindings, rerun unit/instrumentation tests and get a fresh independent review before merging. Prior Android snapshot `6a854f8` passed 63 JVM and 21 emulator tests against older core `7756999`; those results do not validate the final integration.
+- [ ] Validate the merged native live-account flows against real PDS/Snowglobe accounts, including two-account send/playback and restart recovery. Physical-device checks remain open. No push or deployment performed in this merge wave.
+
+
 - [x] Restructure repo: Go core in `core/`, SwiftUI app in `ios/`, Compose app in `android/`, `spec/`, `scripts/`
 - [x] Remove the Go web server and PWA (tagged `web-prototype`)
 - [x] gomobile spike (Android): `core/mobile` facade, `scripts/build-core-mobile`, `.aar` called from the Compose app
