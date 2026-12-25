@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -386,6 +388,94 @@ func TestPushReadStateIsMonotonicUnderConcurrency(t *testing.T) {
 	_ = json.Unmarshal(recs[0].Value, &rs)
 	if rs.LastSeenAt != t2.Format(time.RFC3339Nano) {
 		t.Fatalf("lastSeenAt = %q, want %q", rs.LastSeenAt, t2.Format(time.RFC3339Nano))
+	}
+}
+
+// Review findings 8 & 9:
+// - NewWaffleClient resets a cache with empty ViewerDID containing stale data
+// - UploadManager rejects resuming another account's queued upload job
+func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
+	f, srv := newSyncTestPDS(t)
+	alice := f.registerDID("alice")
+	bob := f.registerDID("bob")
+	cacheDir := t.TempDir()
+
+	// Seed an unbound cache (ViewerDID == "") with stale conversation data.
+	cacheOnly, err := OpenWaffleClient(cacheDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cacheOnly.store.Replace(snapshot.Snapshot{
+		Version: snapshot.SnapshotVersion, ViewerDID: "",
+		Conversations: []snapshot.Conversation{{
+			ID: "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xstale0001", Kind: waffle.KindGroup, Title: "Stale",
+			OwnerDID: alice, MemberDIDs: []string{alice}, Since: time.Now().UTC(),
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	prev := syncHTTPClientBuilder
+	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { syncHTTPClientBuilder = prev })
+
+	bobClient, err := NewWaffleClient(&Session{
+		DID: bob, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-b",
+		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}, newPlatformSigner(t), cacheDir, nil)
+	defer bobClient.Close()
+	if err != nil {
+		t.Fatalf("bob NewWaffleClient: %v", err)
+	}
+	if bobClient.Conversations().Len() != 0 {
+		t.Fatalf("bob saw %d stale conversations from unbound cache", bobClient.Conversations().Len())
+	}
+
+	// UploadManager account binding: Bob cannot see or request Alice's queued upload.
+	prevUp := uploadHTTPClientBuilder
+	uploadHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { uploadHTTPClientBuilder = prevUp })
+
+	aliceMgr, err := NewUploadManager(&Session{
+		DID: alice, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-a",
+		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}, newPlatformSigner(t), cacheDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aliceMgr.Close()
+	kr, err := GenerateKeyring()
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliceMgr.AttachKeyring(kr)
+	conv := "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xup0000001"
+	staging := t.TempDir()
+	_ = os.WriteFile(filepath.Join(staging, "init.mp4"), []byte("init"), 0o600)
+	_ = os.WriteFile(filepath.Join(staging, "durations.json"), []byte("[4000]"), 0o600)
+	_ = os.WriteFile(filepath.Join(staging, "seg-0.m4s"), []byte("seg0"), 0o600)
+	jobID, err := aliceMgr.PrepareSend(conv, staging, 720, 1280, nil)
+	if err != nil {
+		t.Fatalf("alice PrepareSend: %v", err)
+	}
+
+	bobMgr, err := NewUploadManager(&Session{
+		DID: bob, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-b",
+		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}, newPlatformSigner(t), cacheDir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bobMgr.Close()
+
+	if bobMgr.PendingUploads().Len() != 0 {
+		t.Fatalf("bob PendingUploads = %d, want 0", bobMgr.PendingUploads().Len())
+	}
+	if _, err := bobMgr.UploadRequest(jobID); err == nil {
+		t.Fatal("bob UploadRequest succeeded on alice's queued job")
 	}
 }
 

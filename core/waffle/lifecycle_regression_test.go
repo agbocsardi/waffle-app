@@ -720,3 +720,108 @@ func TestActiveMemberKeysDeclarationFallbackAndKeyBackup(t *testing.T) {
 		t.Fatalf("OpenKeyBackupRecovery = (%+v, %v)", opened, err)
 	}
 }
+
+// Review findings 2, 3, 4, 5, 10:
+// - atgrp LeaveConversation retry succeeds after LeaveGroup succeeded and readState delete failed
+// - PushReadState never regresses an existing newer remote readState (survives restart/eviction)
+// - Accept accepts at://.../space/... URI and canonicalizes to at:space/...
+// - Re-Accept without hints preserves merged group MemberDIDs
+// - Non-owner Accept on 2-member group where peer wrote blank title preserves KindGroup via owner settings
+func TestReviewRound2Regressions(t *testing.T) {
+	s, srv := newStatefulTestServer(t)
+	ctx := context.Background()
+	const alice, bob, carol = "did:plc:alice", "did:plc:bob", "did:plc:carol"
+	pds := testPDSClient(srv)
+	grpClient := &groups.Client{HTTP: srv.Client(), Spaces: pds, Host: srv.URL}
+	engine := NewSyncEngine(pds, grpClient, testSpaceSigner(t))
+
+	// 1. atgrp LeaveConversation retry after partial failure (LeaveGroup succeeded, readState delete failed).
+	atgrpSpace, err := engine.CreateConversationSpace(ctx, s.account(alice, srv), "Atgrp Retry", []int{3})
+	if err != nil {
+		t.Fatalf("CreateConversationSpace atgrp: %v", err)
+	}
+	if err := engine.InviteMember(ctx, s.account(alice, srv), atgrpSpace, bob); err != nil {
+		t.Fatalf("atgrp InviteMember bob: %v", err)
+	}
+	if _, err := engine.AcceptInvitation(ctx, s.account(bob, srv), atgrpSpace); err != nil {
+		t.Fatalf("bob AcceptInvitation: %v", err)
+	}
+	_, atgrpKey, _ := ParseConversationSpace(atgrpSpace)
+	bobPersonal := PersonalSpaceURI(bob)
+	rawRS, _ := json.Marshal(ReadStateRecord{Type: CollectionReadState, LastSeenAt: "2026-12-20T12:00:00Z"})
+	s.mu.Lock()
+	s.putRecord(bobPersonal, bob, CollectionReadState, atgrpKey, rawRS)
+	s.failDeleteReadOnce = true
+	s.mu.Unlock()
+	if err := engine.LeaveConversation(ctx, s.account(bob, srv), atgrpSpace, ""); err == nil {
+		t.Fatal("atgrp LeaveConversation succeeded despite readState delete failure")
+	}
+	// Retry MUST succeed even though LeaveGroup already removed Bob's ViewerRoles!
+	if err := engine.LeaveConversation(ctx, s.account(bob, srv), atgrpSpace, ""); err != nil {
+		t.Fatalf("atgrp LeaveConversation retry failed: %v", err)
+	}
+	if len(s.records[recKey(bobPersonal, bob, CollectionBookmark)]) != 0 || len(s.records[recKey(bobPersonal, bob, CollectionReadState)]) != 0 {
+		t.Fatal("atgrp LeaveConversation retry left personal records behind")
+	}
+
+	// 2. PushReadState never regresses an existing newer remote readState.
+	simpleEngine := NewSyncEngine(pds, nil, testSpaceSigner(t))
+	dm, err := simpleEngine.StartDirectSpace(ctx, s.account(alice, srv), bob, nil)
+	if err != nil {
+		t.Fatalf("StartDirectSpace: %v", err)
+	}
+	tNewer := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	tOlder := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	if err := simpleEngine.PushReadState(ctx, s.account(alice, srv), dm.ID, "", tNewer); err != nil {
+		t.Fatalf("PushReadState newer: %v", err)
+	}
+	if err := simpleEngine.PushReadState(ctx, s.account(alice, srv), dm.ID, "", tOlder); err != nil {
+		t.Fatalf("PushReadState older: %v", err)
+	}
+	_, dmKey, _ := ParseConversationSpace(dm.ID)
+	aliceRS := s.records[recKey(PersonalSpaceURI(alice), alice, CollectionReadState)]
+	var gotRS ReadStateRecord
+	_ = json.Unmarshal(aliceRS[0].Value, &gotRS)
+	if gotRS.LastSeenAt != tNewer.Format(time.RFC3339Nano) {
+		t.Fatalf("PushReadState regressed remote readState to %q, want %q", gotRS.LastSeenAt, tNewer.Format(time.RFC3339Nano))
+	}
+
+	// 3. Accept accepts at://<owner>/space/... form and canonicalizes to at:space/...
+	atForm := "at://" + alice + "/space/" + SpaceType + "/" + dmKey
+	acceptedAt, err := simpleEngine.AcceptInvitation(ctx, s.account(bob, srv), atForm)
+	if err != nil {
+		t.Fatalf("AcceptInvitation at:// form: %v", err)
+	}
+	if acceptedAt.ID != dm.ID {
+		t.Fatalf("AcceptInvitation canonical ID = %q, want %q", acceptedAt.ID, dm.ID)
+	}
+
+	// 4. Re-Accept without hints preserves merged group MemberDIDs, AND non-owner
+	// Accept on 2-member group where peer wrote blank title preserves KindGroup.
+	grpSpace, err := simpleEngine.CreateConversationSpace(ctx, s.account(alice, srv), "Small Group", []int{3})
+	if err != nil {
+		t.Fatalf("CreateConversationSpace: %v", err)
+	}
+	if err := simpleEngine.InviteMember(ctx, s.account(alice, srv), grpSpace, bob); err != nil {
+		t.Fatalf("InviteMember bob: %v", err)
+	}
+	// Peer writes blank title override; owner's own settings still has "Small Group".
+	if err := simpleEngine.UpdateConversationSettings(ctx, s.account(bob, srv), grpSpace, "", []int{3}); err != nil {
+		t.Fatalf("peer blank settings: %v", err)
+	}
+	firstJoin, err := simpleEngine.AcceptInvitationWithHints(ctx, s.account(bob, srv), grpSpace, []string{alice, bob, carol})
+	if err != nil {
+		t.Fatalf("AcceptInvitationWithHints: %v", err)
+	}
+	if firstJoin.Kind != KindGroup || len(firstJoin.MemberDIDs) != 3 {
+		t.Fatalf("firstJoin = %+v, want KindGroup with 3 members", firstJoin)
+	}
+	// Re-Accept WITHOUT hints must preserve all 3 members in returned Conversation.
+	reJoin, err := simpleEngine.AcceptInvitation(ctx, s.account(bob, srv), grpSpace)
+	if err != nil {
+		t.Fatalf("re-AcceptInvitation without hints: %v", err)
+	}
+	if len(reJoin.MemberDIDs) != 3 {
+		t.Fatalf("reJoin.MemberDIDs = %v, want 3 preserved members", reJoin.MemberDIDs)
+	}
+}

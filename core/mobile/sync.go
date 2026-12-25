@@ -136,7 +136,8 @@ func newWaffleClientWithCoordinator(coord *SessionCoordinator, ownsCoord bool, c
 	if err != nil {
 		return nil, err
 	}
-	if snap := cache.Snapshot(); snap.ViewerDID != "" && snap.ViewerDID != sess.DID {
+	if snap := cache.Snapshot(); snap.ViewerDID != sess.DID &&
+		(snap.ViewerDID != "" || len(snap.Conversations) > 0 || len(snap.Videos) > 0 || len(snap.People) > 0) {
 		if err := cache.ResetForViewer(sess.DID); err != nil {
 			return nil, fmt.Errorf("mobile: reset cache for account switch: %w", err)
 		}
@@ -420,11 +421,15 @@ func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 		if err != nil {
 			return err
 		}
+		ownerDID, _, ok := waffle.ParseConversationSpace(id)
+		if !ok {
+			ownerDID = r.account.DID
+		}
 		conv := snapshot.Conversation{
 			ID:         id,
 			Kind:       waffle.KindGroup,
 			Title:      waffle.CreateTitle(title),
-			OwnerDID:   r.account.DID,
+			OwnerDID:   ownerDID,
 			MemberDIDs: []string{r.account.DID},
 			Days:       weekdaysFromMask(int64(daysMask)),
 			Since:      time.Now().UTC(),
@@ -492,6 +497,7 @@ func (c *WaffleClient) AcceptWithHints(conversationID string, memberDIDs *String
 		return nil, errors.New("mobile: Accept needs a conversation space URI")
 	}
 	var hints []string
+	hints = append(hints, c.memberHints(conversationID)...)
 	if memberDIDs != nil {
 		for i := 0; i < memberDIDs.Len(); i++ {
 			hints = append(hints, memberDIDs.Get(i))
@@ -499,11 +505,13 @@ func (c *WaffleClient) AcceptWithHints(conversationID string, memberDIDs *String
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
+	var canonicalID string
 	err := c.runOp(ctx, func(r *remoteClient) error {
 		conv, err := r.engine(nil).AcceptInvitationWithHints(ctx, r.account, conversationID, hints)
 		if err != nil {
 			return err
 		}
+		canonicalID = conv.ID
 		people := make([]snapshot.Person, 0, len(conv.MemberDIDs))
 		for _, did := range conv.MemberDIDs {
 			people = append(people, snapshot.Person{DID: did})
@@ -513,8 +521,8 @@ func (c *WaffleClient) AcceptWithHints(conversationID string, memberDIDs *String
 	if err != nil {
 		return nil, err
 	}
-	c.notifyData(conversationID)
-	conv := c.conversationViewByID(conversationID)
+	c.notifyData(canonicalID)
+	conv := c.conversationViewByID(canonicalID)
 	if conv == nil {
 		return nil, errors.New("mobile: accepted conversation is missing from the cache")
 	}

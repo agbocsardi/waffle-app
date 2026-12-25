@@ -392,6 +392,7 @@ survive app suspension and process restarts without holding a whole clip in RAM:
 NewUploadManager(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*UploadManager, error)
 NewUploadManagerWithCoordinator(coord *SessionCoordinator, cacheDir string, listener Listener) (*UploadManager, error)
 (m) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
+(m) SetGroupHost(hostURL string) error
 (m) AttachKeyring(kr *Keyring)
 (m) PrepareSend(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (string, error)
 (m) UploadRequest(uploadID string) (*HTTPRequest, error)

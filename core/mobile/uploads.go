@@ -13,11 +13,13 @@ import (
 	"sync"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
 	"tangled.org/agbocsardi.com/sippy/core/media"
+	"tangled.org/agbocsardi.com/sippy/core/store"
 	"tangled.org/agbocsardi.com/sippy/core/uploads"
 	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
@@ -88,7 +90,9 @@ type UploadManager struct {
 	listener    Listener
 	spaceSigner spaces.RequestSigner
 	queue       *uploads.Queue
+	cacheDir    string
 	uploadsDir  string
+	groupHost   string
 	keyringMu   sync.RWMutex
 	keyring     *Keyring
 	closeOnce   sync.Once
@@ -153,8 +157,64 @@ func newUploadManagerWithCoordinator(coord *SessionCoordinator, ownsCoord bool, 
 		listener:    listener,
 		spaceSigner: spaceSigner,
 		queue:       queue,
+		cacheDir:    cacheDir,
 		uploadsDir:  uploadsDir,
 	}, nil
+}
+
+// SetGroupHost configures the atgrp group host origin (https://...) so
+// PrepareSend discovers authoritative group members for CEK wrapping.
+func (m *UploadManager) SetGroupHost(hostURL string) error {
+	if m == nil {
+		return errors.New("mobile: upload manager is not initialized")
+	}
+	trimmed := strings.TrimSpace(hostURL)
+	if trimmed != "" {
+		origin, err := uploadPDSOrigin(trimmed)
+		if err != nil {
+			return fmt.Errorf("mobile: invalid group host: %w", err)
+		}
+		trimmed = origin
+	}
+	m.mu.Lock()
+	m.groupHost = trimmed
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *UploadManager) cachedMemberHints(conversationID, viewerDID string) []string {
+	if m == nil || m.cacheDir == "" {
+		return nil
+	}
+	s, err := store.Open(m.cacheDir)
+	if err != nil {
+		return nil
+	}
+	snap := s.Snapshot()
+	if snap.ViewerDID != "" && snap.ViewerDID != viewerDID {
+		return nil
+	}
+	for _, conv := range snap.Conversations {
+		if conv.ID == conversationID {
+			return append([]string(nil), conv.MemberDIDs...)
+		}
+	}
+	return nil
+}
+
+func (m *UploadManager) verifyJobOwner(uploadID string) (uploads.Job, error) {
+	sess := m.coord.Session()
+	if sess == nil {
+		return uploads.Job{}, errors.New("mobile: upload manager has no session")
+	}
+	job, ok := m.queue.Get(uploadID)
+	if !ok {
+		return uploads.Job{}, fmt.Errorf("mobile: unknown upload %q", uploadID)
+	}
+	if job.AuthorDID != "" && job.AuthorDID != sess.DID {
+		return uploads.Job{}, fmt.Errorf("mobile: upload %q belongs to %s, not active session %s", uploadID, job.AuthorDID, sess.DID)
+	}
+	return job, nil
 }
 
 // Close releases idle HTTP connections. It is safe to call repeatedly.
@@ -234,8 +294,19 @@ func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, 
 		return "", err
 	}
 
-	engine := waffle.NewSyncEngine(m.coord.pds, nil, m.spaceSigner)
-	recipients, err := engine.ActiveMemberKeys(ctx, acct, conversationID, nil)
+	m.mu.Lock()
+	groupHost := m.groupHost
+	m.mu.Unlock()
+	var grpClient *groups.Client
+	if groupHost != "" {
+		grpClient = &groups.Client{
+			HTTP:   m.coord.httpClient,
+			Spaces: m.coord.pds,
+			Host:   groupHost,
+		}
+	}
+	engine := waffle.NewSyncEngine(m.coord.pds, grpClient, m.spaceSigner)
+	recipients, err := engine.ActiveMemberKeys(ctx, acct, conversationID, m.cachedMemberHints(conversationID, acct.DID))
 	if err != nil {
 		return "", err
 	}
@@ -313,6 +384,10 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("mobile: session PDS URL: %w", err)
 	}
+	job, err := m.verifyJobOwner(uploadID)
+	if err != nil {
+		return nil, err
+	}
 	step, ok, err := m.queue.NextStep(uploadID)
 	if err != nil {
 		return nil, err
@@ -320,7 +395,6 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	if !ok {
 		return nil, fmt.Errorf("mobile: upload %q has no remaining steps", uploadID)
 	}
-	job, _ := m.queue.Get(uploadID)
 	totalSteps := len(job.Steps)
 
 	var (
@@ -390,6 +464,9 @@ func (m *UploadManager) CompleteUpload(uploadID string, status int, body []byte,
 	if m == nil || m.queue == nil || m.coord == nil {
 		return false, errors.New("mobile: upload manager is not initialized")
 	}
+	if _, err := m.verifyJobOwner(uploadID); err != nil {
+		return false, err
+	}
 	m.coord.setPDSNonce(dpopNonce)
 	done, err := m.queue.CompleteStep(uploadID, status, body)
 	if done || (err != nil && !IsUploadRetryable(err)) {
@@ -405,6 +482,9 @@ func (m *UploadManager) CompleteUploadStep(uploadID string, stepIndex int, statu
 	if m == nil || m.queue == nil || m.coord == nil {
 		return false, errors.New("mobile: upload manager is not initialized")
 	}
+	if _, err := m.verifyJobOwner(uploadID); err != nil {
+		return false, err
+	}
 	m.coord.setPDSNonce(dpopNonce)
 	done, err := m.queue.CompleteStepAt(uploadID, stepIndex, status, body)
 	if done || (err != nil && !IsUploadRetryable(err)) {
@@ -416,8 +496,11 @@ func (m *UploadManager) CompleteUploadStep(uploadID string, stepIndex int, statu
 // RetryUpload resets a permanently failed upload job back to a runnable state
 // so the native uploader can resume from the first incomplete step.
 func (m *UploadManager) RetryUpload(uploadID string) error {
-	if m == nil || m.queue == nil {
+	if m == nil || m.queue == nil || m.coord == nil {
 		return errors.New("mobile: upload manager is not initialized")
+	}
+	if _, err := m.verifyJobOwner(uploadID); err != nil {
+		return err
 	}
 	if err := m.queue.Retry(uploadID); err != nil {
 		return err
@@ -426,13 +509,21 @@ func (m *UploadManager) RetryUpload(uploadID string) error {
 	return nil
 }
 
-// PendingUploads returns every unfinished upload job. The list is never nil.
+// PendingUploads returns every unfinished upload job belonging to the active
+// session DID. The list is never nil.
 func (m *UploadManager) PendingUploads() *UploadList {
 	out := &UploadList{items: []*UploadJob{}}
-	if m == nil || m.queue == nil {
+	if m == nil || m.queue == nil || m.coord == nil {
+		return out
+	}
+	sess := m.coord.Session()
+	if sess == nil {
 		return out
 	}
 	for _, job := range m.queue.Pending() {
+		if job.AuthorDID != "" && job.AuthorDID != sess.DID {
+			continue
+		}
 		completed := 0
 		for _, step := range job.Steps {
 			if step.Done {
@@ -454,8 +545,11 @@ func (m *UploadManager) PendingUploads() *UploadList {
 
 // CancelUpload removes a queued upload and deletes its staged ciphertext blobs.
 func (m *UploadManager) CancelUpload(uploadID string) error {
-	if m == nil || m.queue == nil {
+	if m == nil || m.queue == nil || m.coord == nil {
 		return errors.New("mobile: upload manager is not initialized")
+	}
+	if _, err := m.verifyJobOwner(uploadID); err != nil {
+		return err
 	}
 	if err := m.queue.Cancel(uploadID); err != nil {
 		return err

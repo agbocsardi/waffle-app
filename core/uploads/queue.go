@@ -193,7 +193,7 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 	if _, _, ok := waffle.ParseConversationSpace(convID); !ok {
 		return Job{}, fmt.Errorf("uploads: invalid conversation space URI %q", convID)
 	}
-	if strings.TrimSpace(authorDID) == "" || !strings.HasPrefix(authorDID, "did:") || strings.TrimSpace(authorDID) != authorDID {
+	if !waffle.IsValidDID(authorDID) {
 		return Job{}, fmt.Errorf("uploads: invalid author DID %q", authorDID)
 	}
 	if len(recipients) == 0 {
