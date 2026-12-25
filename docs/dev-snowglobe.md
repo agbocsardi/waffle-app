@@ -31,7 +31,10 @@ disposable accounts with Snowglobe's own `snowglobe account` command:
 `sippy-fixture-a` on `pds-a` (prefix `WAFFLE_SNOWGLOBE_ALICE`) and
 `sippy-fixture-b` on `pds-b` (prefix `WAFFLE_SNOWGLOBE_BOB`). Run it from the
 folder with `snowglobe.yml`, or set `SNOWGLOBE_DIR`; set `SNOWGLOBE_BIN` when
-the CLI is not on `PATH`. It writes a mode-0600 env file (default
+the CLI is not on `PATH`. A relative env-file argument and a relative
+`SNOWGLOBE_BIN` resolve against the invoking directory before changing to
+`SNOWGLOBE_DIR`; an env file inside this repository is refused. It writes a
+mode-0600 env file (default
 `${XDG_STATE_HOME:-$HOME/.local/state}/sippy/snowglobe-fixture.env`) and prints
 only its path and the account DIDs, never passwords. Load it and add the
 network settings outside it:
@@ -44,31 +47,62 @@ export WAFFLE_SNOWGLOBE_CA=/path/to/snowglobe-ca.crt
 ```
 
 The env file carries `_HANDLE`, `_IDENTIFIER`, `_DID`, `_PASSWORD` and `_PDS`
-for both prefixes. Rerunning the script finds the same accounts through
-`snowglobe account`; keep the env file, because it holds the generated
-passwords.
+for both prefixes, plus `WAFFLE_SNOWGLOBE_PDS_A` and `_PDS_B` for the fixture.
+Rerunning the script finds the same accounts through `snowglobe account`; keep
+the env file, because it holds the generated passwords.
 
 `NewSnowglobeFixture(t)` skips without `WAFFLE_SNOWGLOBE_PROXY`; otherwise it
 requires `WAFFLE_SNOWGLOBE_CA`, the Alice/Bob identifiers (or handles) and
-passwords, and honours optional `WAFFLE_PLC_URL`, `WAFFLE_SNOWGLOBE_PDS_A` and
-`_PDS_B`. It signs each account in through the mobile `OAuthClient` over a
-test-only loopback public client, because Snowglobe's spaces-alpha PDS checks
-explicit `space:` permissions that the production native client metadata does
-not declare. The returned fixture has `Alice` and `Bob` (each with `Identifier`,
-`DID`, `Session`, `Signer`, `OAuth`, `Coordinator` and a `WaffleClient` on an
-empty cache), both PDS addresses (`PDSA`, `PDSB`), `Spaces` and `HTTP`.
+passwords, and reads `WAFFLE_SNOWGLOBE_PDS_A`/`_B` (falling back to the
+script's `WAFFLE_SNOWGLOBE_ALICE_PDS`/`BOB_PDS`, then the defaults), plus
+optional `WAFFLE_PLC_URL`. It signs each account in through the mobile
+`OAuthClient` over a test-only loopback public client with a wildcard `space:`
+scope for reconciliation, because Snowglobe's spaces-alpha PDS checks explicit
+`space:` permissions the production native client metadata does not declare.
+The returned fixture has `Alice` and `Bob` (each with `Identifier`, `DID`,
+`Signer`, `OAuth`, `Coordinator`, `Client` and `Session()` returning the
+coordinator's current session copy rather than a stale login snapshot), both
+PDS addresses (`PDSA`, `PDSB`), `Spaces` and `HTTP`.
 
-Register spaces and records a test creates with `TrackSpace` and `TrackRecord`;
-`Close` (also registered with `t.Cleanup`) deletes tracked records then spaces
-best-effort, signs both accounts out through `OAuthClient.SignOut` so their
-refresh tokens are revoked, closes clients and clears `SetDevNetwork`.
+**State reconciliation.** Setup and `Close` clear all spaces/records the
+deterministic accounts hold: they list spaces with
+`com.atproto.space.listSpaces`, delete each account's records in them with
+`com.atproto.space.listRecords` + deleteRecord, delete spaces owned by the
+fixture accounts except the personal space, and delete the known Sippy public
+profile/declaration records. The fixture then calls
+`EnsurePersonalSpace(ctx, account)` (also exported for tests), which creates
+`app.sippy.temp.personal` with `skey=self` through
+`com.atproto.simplespace.createSpace` and treats `SpaceAlreadyExists` as
+success. Call `TrackSpace`/`TrackRecord` for explicit extra cleanup attempts;
+the full reconciliation also covers WaffleClient-created spaces/records.
 
-Teardown does not delete the accounts: `snowglobe account` has no delete
-command and the fixture has no Snowglobe admin credentials, so reruns reuse
-the same deterministic accounts. Removing them requires the Snowglobe admin
-API or `snowglobe down -v`; deleting the env file loses the login for those
-names. Record/space deletion is best-effort and failures are logged rather
-than failing the test. Blobs are left to the PDS's own retention (`spec/media.md`).
+**Current Snowglobe PDS compatibility.** Snowglobe's spaces-alpha PDS validates
+space-references as `at://<did>/space/<type>/<key>` while core and spec use
+`at:space/<did>/<type>/<key>`; the fixture wraps its test HTTP client to rewrite
+outgoing XRPC space-refs (query and JSON body) to the PDS form, keeping DPoP
+proofs valid because htu omits the query. Core personal-space creation also
+calls `com.atproto.space.createSpace`, which this PDS does not implement (502),
+so the fixture ensures the personal space through the simplespace endpoint
+above. Without an existing personal space, `WaffleClient.Sync` fails with PDS
+`400 InvalidRequest` rather than `spaces.ErrNotFound` because the missing-space
+`getSpaceCredential` path is not mapped; `EnsurePersonalSpace` avoids that
+precondition, and the live smoke exercises `Sync` on both accounts. Production
+core error mapping is intentionally unchanged in this slice.
+
+**Teardown guarantees and limits.** `Close` (also registered with `t.Cleanup`)
+reconciles account state, attempts OAuth sign-out for every signed-in account
+so refresh tokens are revoked, closes clients/coordinators and clears
+`SetDevNetwork`. It returns joined errors (also readable with `CloseError()`),
+and the `t.Cleanup` wrapper fails the test on a non-nil error; calling `Close`
+again retries failed state cleanup or revocation. Accounts themselves are not
+deleted (Snowglobe CLI has no account-delete command and the fixture has no
+admin credentials); deterministic accounts are reused. Public repo collections
+other than profile/declaration cannot be enumerated with the PDS API, and a
+member PDS can retain a peer-owned space's metadata row (no records) after its
+authority deletes the space; manual cleanup is `snowglobe down -v` or the
+Snowglobe admin deleteAccount endpoint. Deleting the env file loses the login
+for the deterministic names, and blobs are left to the PDS's own retention
+(`spec/media.md`). Do not use the same deterministic accounts concurrently.
 
 ## How the apps reach it
 

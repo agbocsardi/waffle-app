@@ -4,9 +4,8 @@
 // PDSes. It reads credentials from the environment (see
 // scripts/snowglobe-fixture-accounts), signs both accounts in through the
 // mobile OAuth client, and hands the caller per-account sessions, coordinators
-// and WaffleClients. Close revokes both grants and best-effort removes tracked
-// spaces and records. The Snowglobe CLI has no account-delete command and the
-// fixture has no admin credentials, so deterministic accounts are reused.
+// and WaffleClients. Setup and Close reconcile deterministic account state
+// through the PDS APIs; Close revokes both grants and returns cleanup errors.
 
 package mobile
 
@@ -14,7 +13,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -31,16 +32,19 @@ import (
 const (
 	snowglobeFixtureLoginTimeout   = 3 * time.Minute
 	snowglobeFixtureCleanupTimeout = 45 * time.Second
+	snowglobeFixtureStateTimeout   = 60 * time.Second
 	snowglobeFixtureLoopbackAddr   = "127.0.0.1:45123"
 )
 
 // snowglobeFixtureScope grants the development token the permissions the
-// spaces-alpha PDS checks. Its canonical space scope carries the concrete
-// account DID and action order the provider returns after resolving "self"
-// and normalizing, so the core's granted-scope check sees the exact token.
-func snowglobeFixtureScope(did string) string {
-	return "atproto transition:generic space:*?authority=" + did +
-		"&collection=*&action=read_self&action=read&action=create&action=update&action=delete" +
+// spaces-alpha PDS checks. The wildcard space authority is deliberate: setup
+// and teardown must list and clear every space a deterministic fixture account
+// holds data in. The token carries the canonical action/collection/manage
+// order the provider returns, so the core's granted-scope check sees the exact
+// requested token.
+func snowglobeFixtureScope() string {
+	return "atproto transition:generic space:*?authority=*&collection=*" +
+		"&action=read_self&action=read&action=create&action=update&action=delete" +
 		"&manage=create&manage=update&manage=delete"
 }
 
@@ -49,12 +53,29 @@ type SnowglobeAccount struct {
 	Name        string
 	Identifier  string
 	DID         string
-	Session     *Session
 	Signer      DPoPSigner
 	CacheDir    string
 	OAuth       *OAuthClient
 	Coordinator *SessionCoordinator
 	Client      *WaffleClient
+
+	loginSession *Session
+	signedOut    bool
+}
+
+// Session returns a copy of the account's current session from its shared
+// coordinator, so callers see refreshed tokens rather than the login-time
+// snapshot. Treat the returned value as immutable; the coordinator rotates it.
+func (a *SnowglobeAccount) Session() *Session {
+	if a == nil {
+		return nil
+	}
+	if a.Coordinator != nil {
+		if current := a.Coordinator.Session(); current != nil {
+			return current
+		}
+	}
+	return cloneSession(a.loginSession)
 }
 
 // SpacesAccount returns a fresh authenticated spaces.Account for the account,
@@ -70,6 +91,7 @@ func (a *SnowglobeAccount) SpacesAccount(ctx context.Context) (spaces.Account, e
 type snowglobeTrackedSpace struct {
 	owner *SnowglobeAccount
 	space string
+	done  bool
 }
 
 type snowglobeTrackedRecord struct {
@@ -77,32 +99,40 @@ type snowglobeTrackedRecord struct {
 	space      string
 	collection string
 	rkey       string
+	done       bool
+}
+
+type snowglobeSpaceRecord struct {
+	collection string
+	rkey       string
 }
 
 // SnowglobeFixture is a repeatable two-account setup against the local
-// Snowglobe test network: Alice on pds-a and Bob on pds-b, each with a native
+// Snowglobe test network: Alice on pds-a and Bob on pds-b, each with a mobile
 // OAuth session, session coordinator and empty WaffleClient cache.
 type SnowglobeFixture struct {
-	HTTP      *http.Client
-	Spaces    *spaces.Client
-	PDSA      string
-	PDSB      string
-	PLCURL    string
-	Alice     *SnowglobeAccount
-	Bob       *SnowglobeAccount
-	t         *testing.T
-	resolver  *identity.Resolver
-	mu        sync.Mutex
-	accounts  []*SnowglobeAccount
-	records   []snowglobeTrackedRecord
-	spaceList []snowglobeTrackedSpace
-	closeOnce sync.Once
+	HTTP           *http.Client
+	Spaces         *spaces.Client
+	PDSA           string
+	PDSB           string
+	PLCURL         string
+	Alice          *SnowglobeAccount
+	Bob            *SnowglobeAccount
+	t              *testing.T
+	mu             sync.Mutex
+	closeMu        sync.Mutex
+	accounts       []*SnowglobeAccount
+	trackedRecords []*snowglobeTrackedRecord
+	trackedSpaces  []*snowglobeTrackedSpace
+	stateClean     bool
+	closeErr       error
 }
 
 // NewSnowglobeFixture requires the Snowglobe env vars; without
 // WAFFLE_SNOWGLOBE_PROXY it skips the calling test. It installs the dev
 // network, signs in Alice on PDSA and Bob on PDSB through the mobile OAuth
-// client, and registers Close with t.Cleanup.
+// client, clears leftovers from earlier runs, ensures each personal space
+// exists, and registers Close with t.Cleanup.
 func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 	t.Helper()
 
@@ -118,13 +148,13 @@ func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 	aliceID, alicePassword := snowglobeFixtureCredentials(t, "WAFFLE_SNOWGLOBE_ALICE")
 	bobID, bobPassword := snowglobeFixtureCredentials(t, "WAFFLE_SNOWGLOBE_BOB")
 	plcURL := snowglobeEnvOr("WAFFLE_PLC_URL", defaultSnowglobePLCURL)
-	pdsA := snowglobeEnvOr("WAFFLE_SNOWGLOBE_PDS_A", defaultSnowglobePDSA)
-	pdsB := snowglobeEnvOr("WAFFLE_SNOWGLOBE_PDS_B", defaultSnowglobePDSB)
+	pdsA := snowglobeFixturePDSSetting("WAFFLE_SNOWGLOBE_PDS_A", "WAFFLE_SNOWGLOBE_ALICE_PDS", defaultSnowglobePDSA)
+	pdsB := snowglobeFixturePDSSetting("WAFFLE_SNOWGLOBE_PDS_B", "WAFFLE_SNOWGLOBE_BOB_PDS", defaultSnowglobePDSB)
 	if pdsA == pdsB {
 		t.Fatalf("Snowglobe fixture needs two different PDSes, both are %q", pdsA)
 	}
 
-	httpClient, err := transport.NewClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile})
+	httpClient, err := newSnowglobeFixtureHTTPClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile})
 	if err != nil {
 		t.Fatalf("transport.NewClient: %v", err)
 	}
@@ -139,13 +169,16 @@ func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 			HTTP:    httpClient,
 			Resolve: resolver.PDSEndpoint,
 		},
-		PDSA:     pdsA,
-		PDSB:     pdsB,
-		PLCURL:   plcURL,
-		t:        t,
-		resolver: resolver,
+		PDSA:   pdsA,
+		PDSB:   pdsB,
+		PLCURL: plcURL,
+		t:      t,
 	}
-	t.Cleanup(f.Close)
+	t.Cleanup(func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("snowglobe fixture teardown: %v", err)
+		}
+	})
 
 	if err := SetDevNetwork(proxyURL, caPEM, plcURL); err != nil {
 		t.Fatalf("SetDevNetwork: %v", err)
@@ -156,7 +189,28 @@ func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 	if f.Alice.DID == f.Bob.DID {
 		t.Fatalf("Snowglobe fixture accounts on %s and %s resolved to the same DID", pdsA, pdsB)
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), snowglobeFixtureStateTimeout)
+	defer cancel()
+	if err := f.resetAccountState(ctx); err != nil {
+		t.Fatalf("snowglobe fixture: reset account state before test: %v", err)
+	}
+	for _, account := range []*SnowglobeAccount{f.Alice, f.Bob} {
+		if err := f.EnsurePersonalSpace(ctx, account); err != nil {
+			t.Fatalf("snowglobe fixture: ensure %s personal space: %v", account.Name, err)
+		}
+	}
 	return f
+}
+
+func snowglobeFixturePDSSetting(primary, alias, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(primary)); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(os.Getenv(alias)); value != "" {
+		return value
+	}
+	return fallback
 }
 
 // newSnowglobeFixtureOAuthClient builds the same mobile OAuthClient entry
@@ -180,7 +234,7 @@ func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
 		return nil, errors.New("mobile: loopback client metadata is incomplete")
 	}
 	opts, plcURL := devNetworkConfig()
-	httpClient, err := transport.NewClient(opts)
+	httpClient, err := newSnowglobeFixtureHTTPClient(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -200,28 +254,6 @@ func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
 	}, nil
 }
 
-// resolveAccountDID resolves an env identifier (handle or DID) to the account
-// DID before the OAuth client is built, so the requested space scope names
-// this account's concrete authority.
-func (f *SnowglobeFixture) resolveAccountDID(identifier string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	client := &oauth.Client{
-		HTTP:       f.HTTP,
-		ResolveDID: f.resolver.PDSEndpoint,
-		Config:     oauth.ClientConfig{LoopbackAddr: snowglobeFixtureLoopbackAddr, Scope: oauth.ScopeDefault},
-		LookupTXT:  lookupTXT,
-	}
-	target, err := client.ResolveInput(ctx, identifier)
-	if err != nil {
-		return "", err
-	}
-	if target.ExpectedDID == "" {
-		return "", errors.New("mobile: resolved identifier has no DID")
-	}
-	return target.ExpectedDID, nil
-}
-
 func snowglobeFixtureCredentials(t *testing.T, prefix string) (identifier, password string) {
 	t.Helper()
 	identifier = strings.TrimSpace(os.Getenv(prefix + "_IDENTIFIER"))
@@ -238,11 +270,7 @@ func snowglobeFixtureCredentials(t *testing.T, prefix string) (identifier, passw
 func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pdsURL string) *SnowglobeAccount {
 	f.t.Helper()
 
-	did, err := f.resolveAccountDID(identifier)
-	if err != nil {
-		f.t.Fatalf("snowglobe fixture: %s resolve identifier: %v", name, err)
-	}
-	oauthClient, err := newSnowglobeFixtureOAuthClient(snowglobeFixtureScope(did))
+	oauthClient, err := newSnowglobeFixtureOAuthClient(snowglobeFixtureScope())
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s OAuth client: %v", name, err)
 	}
@@ -259,6 +287,21 @@ func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pds
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s CompleteLogin: %v", name, err)
 	}
+
+	// Register the account as soon as a token exists so any later setup
+	// failure still reaches the fixture's revocation path.
+	account := &SnowglobeAccount{
+		Name:         name,
+		Identifier:   identifier,
+		DID:          session.DID,
+		Signer:       signer,
+		OAuth:        oauthClient,
+		loginSession: cloneSession(session),
+	}
+	f.mu.Lock()
+	f.accounts = append(f.accounts, account)
+	f.mu.Unlock()
+
 	if session.DID == "" || session.AccessToken == "" || session.RefreshToken == "" {
 		f.t.Fatalf("snowglobe fixture: %s session is missing DID or tokens", name)
 	}
@@ -272,44 +315,60 @@ func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pds
 		f.t.Fatalf("snowglobe fixture: %s session DID = %q, want %s_DID %q", name, session.DID, prefix, want)
 	}
 
-	coord, err := NewSessionCoordinator(session, signer, nil)
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, newSnowglobeFixtureHTTPClient)
 	if err != nil {
-		_ = oauthClient.SignOut(session, signer)
 		f.t.Fatalf("snowglobe fixture: %s NewSessionCoordinator: %v", name, err)
 	}
+	account.Coordinator = coord
 	cacheDir := f.t.TempDir()
 	client, err := NewWaffleClientWithCoordinator(coord, cacheDir, nil)
 	if err != nil {
 		coord.Close()
-		_ = oauthClient.SignOut(coord.Session(), signer)
 		f.t.Fatalf("snowglobe fixture: %s NewWaffleClientWithCoordinator: %v", name, err)
 	}
-
-	account := &SnowglobeAccount{
-		Name:        name,
-		Identifier:  identifier,
-		DID:         session.DID,
-		Session:     session,
-		Signer:      signer,
-		CacheDir:    cacheDir,
-		OAuth:       oauthClient,
-		Coordinator: coord,
-		Client:      client,
-	}
-	f.mu.Lock()
-	f.accounts = append(f.accounts, account)
-	f.mu.Unlock()
+	account.CacheDir = cacheDir
+	account.Client = client
 	return account
 }
 
-// TrackSpace schedules a best-effort DeleteSpace during Close. Call it for
-// every conversation or other space a test creates, with the space's owner.
+// EnsurePersonalSpace creates the account's personal space through the PDS's
+// simplespace endpoint if it is absent; SpaceAlreadyExists is success. The
+// fixture calls this during setup and exposes it for tests that reset state.
+func (f *SnowglobeFixture) EnsurePersonalSpace(ctx context.Context, account *SnowglobeAccount) error {
+	if account == nil {
+		return errors.New("mobile: snowglobe account is required")
+	}
+	acct, err := account.SpacesAccount(ctx)
+	if err != nil {
+		return err
+	}
+	body := map[string]any{
+		"spaceType":   waffle.SpaceTypePersonal,
+		"skey":        "self",
+		"readPolicy":  map[string]any{"$type": "com.atproto.simplespace.defs#memberListPolicy"},
+		"writePolicy": map[string]any{"$type": "com.atproto.simplespace.defs#memberListPolicy"},
+		"appAccess":   map[string]any{"$type": "com.atproto.simplespace.defs#open"},
+	}
+	err = f.Spaces.XRPC(ctx, acct, http.MethodPost, "com.atproto.simplespace.createSpace", nil, body, nil)
+	if err == nil {
+		return nil
+	}
+	var xerr *spaces.XRPCError
+	if errors.As(err, &xerr) && xerr.Name == "SpaceAlreadyExists" {
+		return nil
+	}
+	return err
+}
+
+// TrackSpace schedules a best-effort DeleteSpace during Close. The fixture
+// also reconciles all fixture-account spaces at setup and teardown; this is an
+// explicit extra attempt for tests that want to name a space directly.
 func (f *SnowglobeFixture) TrackSpace(owner *SnowglobeAccount, spaceURI string) {
 	if owner == nil || strings.TrimSpace(spaceURI) == "" {
 		f.t.Fatalf("snowglobe fixture: TrackSpace needs an owner and space URI")
 	}
 	f.mu.Lock()
-	f.spaceList = append(f.spaceList, snowglobeTrackedSpace{owner: owner, space: strings.TrimSpace(spaceURI)})
+	f.trackedSpaces = append(f.trackedSpaces, &snowglobeTrackedSpace{owner: owner, space: strings.TrimSpace(spaceURI)})
 	f.mu.Unlock()
 }
 
@@ -320,7 +379,7 @@ func (f *SnowglobeFixture) TrackRecord(owner *SnowglobeAccount, spaceURI, collec
 		f.t.Fatalf("snowglobe fixture: TrackRecord needs an owner, space, collection and rkey")
 	}
 	f.mu.Lock()
-	f.records = append(f.records, snowglobeTrackedRecord{
+	f.trackedRecords = append(f.trackedRecords, &snowglobeTrackedRecord{
 		owner:      owner,
 		space:      strings.TrimSpace(spaceURI),
 		collection: strings.TrimSpace(collection),
@@ -329,85 +388,337 @@ func (f *SnowglobeFixture) TrackRecord(owner *SnowglobeAccount, spaceURI, collec
 	f.mu.Unlock()
 }
 
-// Close deletes tracked records and spaces best-effort, signs both accounts out
+// Close reconciles deterministic account state, signs both accounts out
 // through the OAuth revocation path, closes clients/coordinators, and clears
-// the dev network override. It is idempotent and registered with t.Cleanup.
-func (f *SnowglobeFixture) Close() {
+// the dev network override. It returns joined cleanup errors (also exposed by
+// CloseError) and is safe to call again to retry failed steps.
+func (f *SnowglobeFixture) Close() error {
 	if f == nil {
-		return
+		return nil
 	}
-	f.closeOnce.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), snowglobeFixtureCleanupTimeout)
-		defer cancel()
+	f.closeMu.Lock()
+	defer f.closeMu.Unlock()
 
+	f.mu.Lock()
+	stateClean := f.stateClean
+	accounts := append([]*SnowglobeAccount(nil), f.accounts...)
+	records := append([]*snowglobeTrackedRecord(nil), f.trackedRecords...)
+	spacesList := append([]*snowglobeTrackedSpace(nil), f.trackedSpaces...)
+	f.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), snowglobeFixtureCleanupTimeout)
+	defer cancel()
+
+	var errs []error
+	var trackedErrs []error
+	for i := len(records) - 1; i >= 0; i-- {
+		record := records[i]
 		f.mu.Lock()
-		records := append([]snowglobeTrackedRecord(nil), f.records...)
-		spaceList := append([]snowglobeTrackedSpace(nil), f.spaceList...)
-		accounts := append([]*SnowglobeAccount(nil), f.accounts...)
+		done := record.done
 		f.mu.Unlock()
+		if done {
+			continue
+		}
+		acct, err := record.owner.SpacesAccount(ctx)
+		if err != nil {
+			trackedErrs = append(trackedErrs, fmt.Errorf("cleanup record %s/%s for %s: %w", record.collection, record.rkey, record.owner.Name, err))
+			continue
+		}
+		if err := f.Spaces.DeleteRecord(ctx, acct, record.space, record.collection, record.rkey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+			trackedErrs = append(trackedErrs, fmt.Errorf("cleanup record %s/%s for %s: %w", record.collection, record.rkey, record.owner.Name, err))
+			continue
+		}
+		f.mu.Lock()
+		record.done = true
+		f.mu.Unlock()
+	}
+	for i := len(spacesList) - 1; i >= 0; i-- {
+		space := spacesList[i]
+		f.mu.Lock()
+		done := space.done
+		f.mu.Unlock()
+		if done {
+			continue
+		}
+		acct, err := space.owner.SpacesAccount(ctx)
+		if err != nil {
+			trackedErrs = append(trackedErrs, fmt.Errorf("cleanup space %s for %s: %w", space.space, space.owner.Name, err))
+			continue
+		}
+		if err := f.Spaces.DeleteSpace(ctx, acct, space.space); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+			trackedErrs = append(trackedErrs, fmt.Errorf("cleanup space %s for %s: %w", space.space, space.owner.Name, err))
+			continue
+		}
+		f.mu.Lock()
+		space.done = true
+		f.mu.Unlock()
+	}
 
-		for i := len(records) - 1; i >= 0; i-- {
-			record := records[i]
-			if f.Spaces == nil {
-				break
+	if !stateClean {
+		if err := f.resetAccountState(ctx); err != nil {
+			// Tracked deletion is redundant with the full reconciliation; only
+			// report its failures when the wider reset also failed.
+			errs = append(errs, trackedErrs...)
+			errs = append(errs, fmt.Errorf("reset account state: %w", err))
+		} else {
+			f.mu.Lock()
+			f.stateClean = true
+			for _, record := range f.trackedRecords {
+				record.done = true
 			}
-			acct, err := record.owner.SpacesAccount(ctx)
-			if err != nil {
-				f.t.Logf("snowglobe fixture: cleanup record %s/%s for %s: %v", record.collection, record.rkey, record.owner.Name, err)
-				continue
+			for _, space := range f.trackedSpaces {
+				space.done = true
 			}
-			if err := f.Spaces.DeleteRecord(ctx, acct, record.space, record.collection, record.rkey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
-				f.t.Logf("snowglobe fixture: cleanup record %s/%s for %s: %v", record.collection, record.rkey, record.owner.Name, err)
+			f.mu.Unlock()
+		}
+	}
+
+	for _, account := range accounts {
+		if account.Client != nil {
+			account.Client.Close()
+		}
+		f.mu.Lock()
+		signedOut := account.signedOut
+		f.mu.Unlock()
+		if !signedOut {
+			session := account.Session()
+			if session == nil || account.OAuth == nil {
+				f.mu.Lock()
+				account.signedOut = true
+				f.mu.Unlock()
+			} else if err := account.OAuth.SignOut(session, account.Signer); err != nil {
+				errs = append(errs, fmt.Errorf("sign out %s: %w", account.Name, err))
+			} else {
+				f.mu.Lock()
+				account.signedOut = true
+				f.mu.Unlock()
 			}
 		}
-		for i := len(spaceList) - 1; i >= 0; i-- {
-			space := spaceList[i]
-			if f.Spaces == nil {
-				break
-			}
-			acct, err := space.owner.SpacesAccount(ctx)
-			if err != nil {
-				f.t.Logf("snowglobe fixture: cleanup space %s for %s: %v", space.space, space.owner.Name, err)
-				continue
-			}
-			if err := f.Spaces.DeleteSpace(ctx, acct, space.space); err != nil && !errors.Is(err, spaces.ErrNotFound) {
-				f.t.Logf("snowglobe fixture: cleanup space %s for %s: %v", space.space, space.owner.Name, err)
-			}
-		}
-
-		for _, account := range accounts {
-			if account.Client != nil {
-				account.Client.Close()
-			}
-			if account.Coordinator == nil {
-				continue
-			}
-			if current := account.Coordinator.Session(); current != nil && account.OAuth != nil {
-				if err := account.OAuth.SignOut(current, account.Signer); err != nil {
-					f.t.Logf("snowglobe fixture: sign out %s: %v", account.Name, err)
-				}
-			}
+		if account.Coordinator != nil {
 			account.Coordinator.Close()
 		}
-		_ = SetDevNetwork("", nil, "")
-	})
+	}
+	if err := SetDevNetwork("", nil, ""); err != nil {
+		errs = append(errs, fmt.Errorf("clear dev network: %w", err))
+	}
+	result := errors.Join(errs...)
+	f.mu.Lock()
+	f.closeErr = result
+	f.mu.Unlock()
+	return result
+}
+
+// CloseError returns the error recorded by the most recent Close call.
+func (f *SnowglobeFixture) CloseError() error {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closeErr
+}
+
+// resetAccountState clears all spaces/records the deterministic fixture
+// accounts hold in spaces, removes owned non-personal spaces, and deletes the
+// known Sippy public records. The personal spaces themselves are kept.
+func (f *SnowglobeFixture) resetAccountState(ctx context.Context) error {
+	f.mu.Lock()
+	accounts := append([]*SnowglobeAccount(nil), f.accounts...)
+	f.mu.Unlock()
+
+	type accountState struct {
+		account *SnowglobeAccount
+		acct    spaces.Account
+		list    []string
+	}
+	var states []accountState
+	var errs []error
+	for _, account := range accounts {
+		if account.Coordinator == nil {
+			continue
+		}
+		acct, err := account.SpacesAccount(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s spaces account: %w", account.Name, err))
+			continue
+		}
+		list, err := f.listAccountSpaces(ctx, acct)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s list spaces: %w", account.Name, err))
+			continue
+		}
+		for _, space := range list {
+			records, err := f.listSpaceRecords(ctx, acct, space)
+			if err != nil {
+				if !errors.Is(err, spaces.ErrNotFound) {
+					errs = append(errs, fmt.Errorf("%s list records in %s: %w", account.Name, space, err))
+				}
+				continue
+			}
+			for _, record := range records {
+				if err := f.Spaces.DeleteRecord(ctx, acct, space, record.collection, record.rkey); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+					errs = append(errs, fmt.Errorf("%s delete record %s/%s in %s: %w", account.Name, record.collection, record.rkey, space, err))
+				}
+			}
+		}
+		for _, publicRecord := range [][2]string{
+			{waffle.ProfileCollection, "self"},
+			{waffle.CollectionDeclaration, "self"},
+		} {
+			if err := f.Spaces.DeletePublicRecord(ctx, acct, publicRecord[0], publicRecord[1]); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("%s delete public record %s/%s: %w", account.Name, publicRecord[0], publicRecord[1], err))
+			}
+		}
+		states = append(states, accountState{account: account, acct: acct, list: list})
+	}
+
+	for _, state := range states {
+		for _, space := range state.list {
+			if snowglobeFixtureCanonicalSpace(space) == waffle.PersonalSpaceURI(state.account.DID) {
+				continue
+			}
+			if snowglobeFixtureSpaceOwner(space) != state.account.DID {
+				continue
+			}
+			if err := f.Spaces.DeleteSpace(ctx, state.acct, space); err != nil && !errors.Is(err, spaces.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("%s delete space %s: %w", state.account.Name, space, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (f *SnowglobeFixture) listAccountSpaces(ctx context.Context, acct spaces.Account) ([]string, error) {
+	var (
+		list   []string
+		seen   = make(map[string]bool)
+		cursor string
+	)
+	for page := 0; page < 100; page++ {
+		query := url.Values{"limit": {"100"}}
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+		var out struct {
+			Cursor string `json:"cursor"`
+			Spaces []struct {
+				URI string `json:"uri"`
+			} `json:"spaces"`
+		}
+		if err := f.Spaces.XRPC(ctx, acct, http.MethodGet, "com.atproto.space.listSpaces", query, nil, &out); err != nil {
+			return nil, err
+		}
+		for _, item := range out.Spaces {
+			if item.URI != "" && !seen[item.URI] {
+				seen[item.URI] = true
+				list = append(list, item.URI)
+			}
+		}
+		if out.Cursor == "" || len(out.Spaces) == 0 {
+			return list, nil
+		}
+		if out.Cursor == cursor {
+			return nil, errors.New("listSpaces cursor did not advance")
+		}
+		cursor = out.Cursor
+	}
+	return nil, errors.New("listSpaces exceeded page limit")
+}
+
+func (f *SnowglobeFixture) listSpaceRecords(ctx context.Context, acct spaces.Account, space string) ([]snowglobeSpaceRecord, error) {
+	var (
+		records []snowglobeSpaceRecord
+		seen    = make(map[string]bool)
+		cursor  string
+	)
+	for page := 0; page < 100; page++ {
+		query := url.Values{
+			"space":         {space},
+			"repo":          {acct.DID},
+			"limit":         {"100"},
+			"excludeValues": {"true"},
+		}
+		if cursor != "" {
+			query.Set("cursor", cursor)
+		}
+		var out struct {
+			Cursor  string `json:"cursor"`
+			Records []struct {
+				Collection string `json:"collection"`
+				RKey       string `json:"rkey"`
+			} `json:"records"`
+		}
+		if err := f.Spaces.XRPC(ctx, acct, http.MethodGet, "com.atproto.space.listRecords", query, nil, &out); err != nil {
+			return nil, err
+		}
+		for _, item := range out.Records {
+			if item.Collection == "" || item.RKey == "" {
+				continue
+			}
+			key := item.Collection + "\x00" + item.RKey
+			if !seen[key] {
+				seen[key] = true
+				records = append(records, snowglobeSpaceRecord{collection: item.Collection, rkey: item.RKey})
+			}
+		}
+		if out.Cursor == "" || len(out.Records) == 0 {
+			return records, nil
+		}
+		if out.Cursor == cursor {
+			return nil, errors.New("listRecords cursor did not advance")
+		}
+		cursor = out.Cursor
+	}
+	return nil, errors.New("listRecords exceeded page limit")
+}
+
+func snowglobeFixtureCanonicalSpace(spaceURI string) string {
+	if rest, ok := strings.CutPrefix(spaceURI, "at://"); ok {
+		parts := strings.Split(rest, "/")
+		if len(parts) == 4 && parts[1] == "space" && parts[0] != "" && parts[2] != "" && parts[3] != "" {
+			return "at:space/" + parts[0] + "/" + parts[2] + "/" + parts[3]
+		}
+	}
+	return spaceURI
+}
+
+func snowglobeFixtureSpaceOwner(spaceURI string) string {
+	if rest, ok := strings.CutPrefix(spaceURI, "at:space/"); ok {
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 3 && strings.HasPrefix(parts[0], "did:") {
+			return parts[0]
+		}
+	}
+	if rest, ok := strings.CutPrefix(spaceURI, "at://"); ok {
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 4 && parts[1] == "space" && strings.HasPrefix(parts[0], "did:") {
+			return parts[0]
+		}
+	}
+	return ""
 }
 
 // TestSnowglobeTwoAccountFixture is the bounded live smoke for the fixture:
-// both accounts sign in on different PDSes with empty clients, tracked
-// cleanup runs, and teardown revokes the refresh grant.
+// both accounts sign in on different PDSes, their personal spaces exist, both
+// WaffleClients sync cleanly, tracked state is cleaned up, and teardown revokes
+// both refresh grants.
 func TestSnowglobeTwoAccountFixture(t *testing.T) {
 	f := NewSnowglobeFixture(t)
 
-	if got := f.Alice.Client.Conversations().Len(); got != 0 {
-		t.Fatalf("alice fixture client cache has %d conversations, want 0", got)
-	}
-	if got := f.Bob.Client.Conversations().Len(); got != 0 {
-		t.Fatalf("bob fixture client cache has %d conversations, want 0", got)
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	for _, account := range []*SnowglobeAccount{f.Alice, f.Bob} {
+		if err := f.EnsurePersonalSpace(ctx, account); err != nil {
+			t.Fatalf("%s EnsurePersonalSpace: %v", account.Name, err)
+		}
+		if got := account.Client.Conversations().Len(); got != 0 {
+			t.Fatalf("%s fixture client cache has %d conversations, want 0", account.Name, got)
+		}
+		if err := account.Client.Sync(); err != nil {
+			t.Fatalf("%s WaffleClient.Sync: %v", account.Name, err)
+		}
+	}
+
 	aliceAccount, err := f.Alice.SpacesAccount(ctx)
 	if err != nil {
 		t.Fatalf("alice SpacesAccount: %v", err)
@@ -434,10 +745,18 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 		sess   *Session
 		signer DPoPSigner
 	}{
-		{"alice", f.Alice.OAuth, cloneSession(f.Alice.Coordinator.Session()), f.Alice.Signer},
-		{"bob", f.Bob.OAuth, cloneSession(f.Bob.Coordinator.Session()), f.Bob.Signer},
+		{"alice", f.Alice.OAuth, f.Alice.Session(), f.Alice.Signer},
+		{"bob", f.Bob.OAuth, f.Bob.Session(), f.Bob.Signer},
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatalf("fixture Close: %v", err)
+	}
+	if f.CloseError() != nil {
+		t.Fatalf("CloseError after successful Close = %v", f.CloseError())
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("second fixture Close: %v", err)
+	}
 	for _, item := range revoked {
 		if _, err := item.oauth.Refresh(item.sess, item.signer); err == nil {
 			t.Errorf("%s refresh after fixture teardown succeeded; sign-out did not revoke the refresh token", item.name)
