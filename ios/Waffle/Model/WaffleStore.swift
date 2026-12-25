@@ -104,9 +104,11 @@ actor WaffleCore {
         mode = .closed
     }
 
-    /// Attaches (or detaches) a restored/rotated keyring on the active live client.
-    func attachKeyring(_ keyring: KeyringHandle?) {
-        guard case .live = mode else { return }
+    /// Attaches (or detaches) a restored/rotated keyring on the active live
+    /// client only when the requested DID is still the live viewer, so a stale
+    /// async restore can never attach an old account's keys to a new one.
+    func attachKeyring(_ keyring: KeyringHandle?, forDID did: String) {
+        guard case .live = mode, activeViewerDID == did else { return }
         client?.attach(keyring?.raw)
     }
 
@@ -156,11 +158,16 @@ actor WaffleCore {
                 ) else {
                     throw error ?? CoreError.unavailable("your account")
                 }
+                if let groupHost, !groupHost.isEmpty {
+                    do {
+                        try client.setGroupHost(groupHost)
+                    } catch {
+                        client.close()
+                        throw error
+                    }
+                }
                 if let keyring {
                     client.attach(keyring.raw)
-                }
-                if let groupHost, !groupHost.isEmpty {
-                    try client.setGroupHost(groupHost)
                 }
                 return client
             })
@@ -651,6 +658,7 @@ final class WaffleStore {
     private let rootCacheDir: URL
     private let groupHost: String?
     private let errorClassifier: CoreErrorClassifier
+    private let keyBackendFactory: @Sendable (String, WaffleCore) -> any AccountKeyBackend
 
     private(set) var isDemoMode = false
     private(set) var isSyncing = false
@@ -710,7 +718,10 @@ final class WaffleStore {
         rootCacheDir: URL = AccountStorage.defaultRootDirectory(),
         reminderScheduler: ReminderScheduler? = nil,
         groupHost: String? = CoreConfiguration.groupHost(),
-        errorClassifier: CoreErrorClassifier = .live
+        errorClassifier: CoreErrorClassifier = .live,
+        keyBackendFactory: @escaping @Sendable (String, WaffleCore) -> any AccountKeyBackend = { did, core in
+            CoreAccountKeyBackend(core: core, viewerDID: did)
+        }
     ) {
         self.preferences = preferences
         self.rootCacheDir = rootCacheDir
@@ -718,6 +729,7 @@ final class WaffleStore {
         self.reminderScheduler = reminderScheduler
         self.groupHost = groupHost
         self.errorClassifier = errorClassifier
+        self.keyBackendFactory = keyBackendFactory
     }
 
     private var zone: TimeZone { preferences.effectiveTimeZone }
@@ -831,13 +843,13 @@ final class WaffleStore {
 
             let manager = KeyMaterialManager(
                 did: did,
-                backend: CoreAccountKeyBackend(core: core, viewerDID: did),
+                backend: keyBackendFactory(did, core),
                 classifier: errorClassifier
             )
             self.keyManager = manager
             let keyOutcome = await manager.bootstrap()
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
-            await applyKeyOutcome(keyOutcome, manager: manager, loadedLocalKeyring: loadedKeyring, did: did)
+            await applyKeyOutcome(keyOutcome, manager: manager, did: did, generation: myGen)
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
 
             isLiveOpen = true
@@ -914,12 +926,15 @@ final class WaffleStore {
     private func applyKeyOutcome(
         _ outcome: KeyMaterialManager.BootstrapOutcome,
         manager: KeyMaterialManager,
-        loadedLocalKeyring: KeyringHandle?,
-        did: String
+        did: String,
+        generation: UInt64
     ) async {
+        guard lifecycleGeneration == generation, viewerDID == did else { return }
         switch outcome {
         case .ready:
-            guard let handle = await manager.currentKeyring() else {
+            let current = await manager.currentKeyring()
+            guard lifecycleGeneration == generation, viewerDID == did else { return }
+            guard let handle = current else {
                 keyringHandle = nil
                 keyringNeedsRestore = true
                 keyringRestoreMessage = "Your encryption keys are unavailable."
@@ -929,21 +944,21 @@ final class WaffleStore {
             keyringNeedsRestore = false
             keyringRestoreMessage = nil
             keyringSetupError = nil
-            if loadedLocalKeyring == nil {
-                await core.attachKeyring(handle)
-            }
+            await core.attachKeyring(handle, forDID: did)
+            guard lifecycleGeneration == generation, viewerDID == did else { return }
+            await uploadCoordinator?.updateKeyring(handle)
         case .restoreRequired(let reason):
             keyringHandle = nil
             keyringNeedsRestore = true
             keyringRestoreMessage = reason
             keyringSetupError = nil
-            await core.attachKeyring(nil)
+            await core.attachKeyring(nil, forDID: did)
         case .failed(let message):
             keyringHandle = nil
             keyringNeedsRestore = false
             keyringRestoreMessage = nil
             keyringSetupError = message
-            await core.attachKeyring(nil)
+            await core.attachKeyring(nil, forDID: did)
         }
     }
 
@@ -973,21 +988,29 @@ final class WaffleStore {
 
     /// Re-attaches a freshly restored keyring to the live client, upload
     /// manager, and profile path, then publishes any pending public key records
-    /// and syncs so previously undecryptable items become playable.
+    /// and syncs so previously undecryptable items become playable. Every await
+    /// rechecks the account generation so a switch cannot attach old keys or
+    /// publish/sync against the new account.
     func applyRestoredKeyring(_ keyring: MobileKeyring, forDID did: String) async {
         guard !did.isEmpty, viewerDID == did else { return }
+        let myGen = lifecycleGeneration
         let handle = KeyringHandle(raw: keyring)
         if let manager = keyManager {
             await manager.adoptRestored(handle)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
         }
         keyringHandle = handle
         keyringNeedsRestore = false
         keyringRestoreMessage = nil
         keyringSetupError = nil
         if isLiveOpen {
-            await core.attachKeyring(handle)
-            await uploadCoordinator?.updateKeyring(handle)
+            await core.attachKeyring(handle, forDID: did)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
+            let coordinator = uploadCoordinator
+            await coordinator?.updateKeyring(handle)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
             await publishKeyMaterialIfNeeded()
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
             await sync()
         } else if let session = activeSession,
                   session.did == did,
@@ -1002,37 +1025,43 @@ final class WaffleStore {
         }
     }
 
-    /// Restores the account's remote key backup with a passphrase. Returns nil
-    /// on success, or a user-facing inline error message.
-    func restoreKeyringFromRemote(passphrase: String) async -> String? {
+    /// Restores the account's remote key backup with a passphrase. Rechecks
+    /// the lifecycle generation after every await so a stale continuation can
+    /// never attach old keys or publish/sync for a different account.
+    func restoreKeyringFromRemote(passphrase: String) async -> KeyringRestoreOutcome {
         guard !isDemoMode, isLiveOpen, !viewerDID.isEmpty else {
-            return "Sign in to restore your encryption keys."
+            return .failed("Sign in to restore your encryption keys.")
         }
         guard let manager = keyManager else {
-            return "Encryption key service is not ready yet."
+            return .failed("Encryption key service is not ready yet.")
         }
         let did = viewerDID
         let myGen = lifecycleGeneration
         do {
             let handle = try await manager.restoreRemote(passphrase: passphrase)
-            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            guard myGen == lifecycleGeneration, did == viewerDID else { return .cancelled }
             keyringHandle = handle
             keyringNeedsRestore = false
             keyringRestoreMessage = nil
             keyringSetupError = nil
-            await core.attachKeyring(handle)
-            await uploadCoordinator?.updateKeyring(handle)
+            await core.attachKeyring(handle, forDID: did)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return .cancelled }
+            let coordinator = uploadCoordinator
+            await coordinator?.updateKeyring(handle)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return .cancelled }
             await publishKeyMaterialIfNeeded()
+            guard myGen == lifecycleGeneration, did == viewerDID else { return .cancelled }
             await sync()
-            return nil
+            guard myGen == lifecycleGeneration, did == viewerDID else { return .cancelled }
+            return .restored
         } catch is CancellationError {
-            return nil
+            return .cancelled
         } catch {
-            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            guard myGen == lifecycleGeneration, did == viewerDID else { return .cancelled }
             if errorClassifier.isReauthRequired(error) {
                 await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
             }
-            return "Couldn't restore encryption keys: \(error.localizedDescription)"
+            return .failed("Couldn't restore encryption keys: \(error.localizedDescription)")
         }
     }
 
@@ -1046,10 +1075,14 @@ final class WaffleStore {
         let myGen = lifecycleGeneration
         do {
             try await manager.publishPassphraseBackup(backupJSON)
-            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            guard myGen == lifecycleGeneration, did == viewerDID else {
+                return "Account changed while publishing the backup."
+            }
             return nil
         } catch {
-            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            guard myGen == lifecycleGeneration, did == viewerDID else {
+                return "Account changed while publishing the backup."
+            }
             if errorClassifier.isReauthRequired(error) {
                 await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
             }
@@ -1084,13 +1117,11 @@ final class WaffleStore {
               let manager = keyManager else { return }
         let did = viewerDID
         let myGen = lifecycleGeneration
-        let loadedLocal = (try? KeyringStore.load(forDID: did)).map { KeyringHandle(raw: $0) }
         let outcome = await manager.bootstrap()
         guard myGen == lifecycleGeneration, did == viewerDID else { return }
-        await applyKeyOutcome(outcome, manager: manager, loadedLocalKeyring: loadedLocal, did: did)
+        await applyKeyOutcome(outcome, manager: manager, did: did, generation: myGen)
         guard myGen == lifecycleGeneration, did == viewerDID else { return }
         if keyringHandle != nil {
-            await uploadCoordinator?.updateKeyring(keyringHandle!)
             await publishKeyMaterialIfNeeded()
         }
     }
@@ -1404,7 +1435,13 @@ final class WaffleStore {
             pendingUploads = []
             return
         }
-        pendingUploads = await coordinator.pendingItems()
+        let viewer = viewerDID
+        let myGen = lifecycleGeneration
+        let items = await coordinator.pendingItems()
+        guard myGen == lifecycleGeneration,
+              viewer == viewerDID,
+              uploadCoordinator === coordinator else { return }
+        pendingUploads = items
     }
 
     func retryUpload(_ uploadID: String) async {

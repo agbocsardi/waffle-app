@@ -53,31 +53,45 @@ actor ReminderScheduler {
     static let identifierPrefix = "app.waffle.reminder."
 
     private let center: ReminderNotificationCenter
-    /// Monotonic token incremented on every `clearPending` and `schedule` so
-    /// reentrant awaits can never let a superseded schedule overwrite a newer
-    /// schedule or re-add reminders after sign-out.
+    /// Monotonic operation counter invalidated by every schedule/clear so an
+    /// await continuation from a superseded call can never mutate state or
+    /// remove a newer schedule's reminders.
     private var operationToken: UInt64 = 0
+    /// Opaque schedule identity embedded in this run's reminder identifiers.
+    /// It is random rather than a process-local counter so identifiers left by
+    /// a previous process are recognizably stale after relaunch.
+    private var currentScheduleToken: UInt64?
+    private var previousScheduleToken: UInt64 = 0
 
     init(center: ReminderNotificationCenter? = nil) {
         self.center = center ?? SystemReminderCenter()
     }
 
-    /// Schedules reminders under a schedule-specific identifier prefix. Only
-    /// stale tokens older than this one are cleaned up at start, and a superseded
-    /// schedule removes only its own added identifiers — never a newer account's
-    /// reminders or a concurrently added schedule.
+    /// Removes all reminders from superseded/previous-process schedules without
+    /// touching a schedule that started concurrently after this clear began.
     func clearPending() async {
         operationToken &+= 1
-        let clearedThrough = operationToken
-        let ids = await center.pendingIdentifiers()
-        let removable = ids.filter { identifier in
+        currentScheduleToken = nil
+        let existing = await center.pendingIdentifiers()
+        let protectedToken = currentScheduleToken
+        let removable = existing.filter { identifier in
             guard identifier.hasPrefix(Self.identifierPrefix) else { return false }
-            guard let token = Self.scheduleToken(of: identifier) else { return false }
-            return token <= clearedThrough
+            if let protectedToken,
+               Self.scheduleID(of: identifier) == String(protectedToken) {
+                return false
+            }
+            return true
         }
-        await center.removePending(identifiers: removable)
+        if !removable.isEmpty {
+            await center.removePending(identifiers: removable)
+        }
     }
 
+    /// Schedules reminders under a fresh schedule-specific identifier prefix.
+    /// Existing reminders from previous processes or older schedules are stale
+    /// regardless of their old token value; concurrent newer schedules are
+    /// protected by the operation token and remove only their own identifiers
+    /// when superseded.
     func schedule(
         dueDayMidnights: [Date],
         minutesFromMidnight: Int,
@@ -85,31 +99,32 @@ actor ReminderScheduler {
         now: Date = .now
     ) async {
         operationToken &+= 1
-        let myToken = operationToken
+        let myOperation = operationToken
+        let myToken = nextScheduleToken()
+        currentScheduleToken = myToken
         let myPrefix = Self.prefix(forToken: myToken)
 
-        // Clean only stale schedules from earlier tokens (or legacy identifiers).
-        // A newer schedule created while this awaits has a higher token and is
-        // never touched.
         let existing = await center.pendingIdentifiers()
+        guard myOperation == operationToken, currentScheduleToken == myToken else { return }
         let stale = existing.filter { identifier in
             guard identifier.hasPrefix(Self.identifierPrefix) else { return false }
-            guard let token = Self.scheduleToken(of: identifier) else { return false }
-            return token < myToken
+            return Self.scheduleID(of: identifier) != String(myToken)
         }
         if !stale.isEmpty {
             await center.removePending(identifiers: stale)
         }
-        guard myToken == operationToken else { return }
+        guard myOperation == operationToken, currentScheduleToken == myToken else { return }
 
         let status = await center.authorizationStatus()
-        guard myToken == operationToken else { return }
+        guard myOperation == operationToken, currentScheduleToken == myToken else { return }
         switch status {
         case .authorized, .provisional, .ephemeral:
             break
         case .notDetermined:
             let granted = await center.requestAuthorization()
-            guard myToken == operationToken, granted else { return }
+            guard myOperation == operationToken,
+                  currentScheduleToken == myToken,
+                  granted else { return }
         default:
             return
         }
@@ -121,7 +136,7 @@ actor ReminderScheduler {
         var addedIdentifiers: [String] = []
 
         for (index, midnight) in dueDayMidnights.enumerated() {
-            guard myToken == operationToken else {
+            guard myOperation == operationToken, currentScheduleToken == myToken else {
                 await removeOwn(addedIdentifiers)
                 return
             }
@@ -147,7 +162,7 @@ actor ReminderScheduler {
                 // Adding one reminder failing must not leave partially added
                 // reminders behind if this schedule was superseded meanwhile.
             }
-            guard myToken == operationToken else {
+            guard myOperation == operationToken, currentScheduleToken == myToken else {
                 await removeOwn(addedIdentifiers)
                 return
             }
@@ -159,30 +174,46 @@ actor ReminderScheduler {
         await center.removePending(identifiers: identifiers)
     }
 
+    private func nextScheduleToken() -> UInt64 {
+        var token = UInt64.random(in: 1...UInt64.max)
+        while token == previousScheduleToken {
+            token = UInt64.random(in: 1...UInt64.max)
+        }
+        previousScheduleToken = token
+        return token
+    }
+
     private static func prefix(forToken token: UInt64) -> String {
         "\(identifierPrefix)\(token)."
+    }
+
+    private static func scheduleID(of identifier: String) -> String? {
+        guard identifier.hasPrefix(identifierPrefix) else { return nil }
+        let rest = identifier.dropFirst(identifierPrefix.count)
+        guard let dot = rest.firstIndex(of: ".") else { return nil }
+        let tokenPart = rest[..<dot]
+        let indexPart = rest[rest.index(after: dot)...]
+        guard !tokenPart.isEmpty,
+              tokenPart.allSatisfy({ $0.isASCII && $0.isNumber }),
+              !indexPart.isEmpty,
+              indexPart.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
+        }
+        return String(tokenPart)
     }
 
     /// Parses the schedule token from identifiers this version wrote. Legacy
     /// identifiers (`app.waffle.reminder.<index>`) are treated as token 0 so
     /// they are cleaned up as stale. Unknown shapes are ignored safely.
     static func scheduleToken(of identifier: String) -> UInt64? {
+        if let token = scheduleID(of: identifier) {
+            return UInt64(token)
+        }
         guard identifier.hasPrefix(identifierPrefix) else { return nil }
         let rest = identifier.dropFirst(identifierPrefix.count)
-        guard !rest.isEmpty else { return nil }
-        if let dot = rest.firstIndex(of: ".") {
-            let tokenPart = rest[..<dot]
-            let indexPart = rest[rest.index(after: dot)...]
-            guard !tokenPart.isEmpty,
-                  tokenPart.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  !indexPart.isEmpty,
-                  indexPart.allSatisfy({ $0.isASCII && $0.isNumber }),
-                  let token = UInt64(tokenPart) else {
-                return nil
-            }
-            return token
+        guard !rest.isEmpty, rest.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return nil
         }
-        guard rest.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
-        return 0 // legacy format: <index>
+        return 0
     }
 }

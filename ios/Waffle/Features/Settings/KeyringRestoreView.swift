@@ -66,16 +66,19 @@ struct KeyringRestoreView: View {
         isWorking = true
         message = nil
         defer { isWorking = false }
-        let failure = await store.restoreKeyringFromRemote(passphrase: passphrase)
+        let outcome = await store.restoreKeyringFromRemote(passphrase: passphrase)
         guard model.session != nil else {
             dismiss()
             return
         }
-        if let failure {
-            message = failure
-        } else {
+        switch outcome {
+        case .restored:
             self.passphrase = ""
             dismiss()
+        case .cancelled:
+            dismiss()
+        case .failed(let failure):
+            message = failure
         }
     }
 }

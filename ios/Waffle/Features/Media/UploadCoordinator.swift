@@ -134,7 +134,11 @@ final class BackgroundUploadRegistry: Sendable {
         let shouldResolveImmediately: Bool = state.withLock { state in
             if state.authResolved {
                 guard let activeDID = state.activeDID else { return true }
-                return identifier != Self.sessionIdentifier(forDID: activeDID)
+                if identifier != Self.sessionIdentifier(forDID: activeDID) {
+                    return true
+                }
+                // Active account already resolved: keep this event for its
+                // coordinator to attach (post-launch background deliveries).
             }
             var entry = state.entries[identifier] ?? Entry()
             entry.completionHandler = sendableHandler
@@ -304,6 +308,18 @@ final class BackgroundUploadRegistry: Sendable {
         let delegate = UploadSessionDelegate(identifier: identifier, sessionToken: sessionToken, registry: registry)
         let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
         return (session, delegate)
+    }
+}
+
+/// Immediate send failure reported when a queued job reaches a terminal state
+/// during preparation/request creation.
+enum UploadCoordinatorError: Error, LocalizedError, Equatable, Sendable {
+    case failed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .failed(let message): message
+        }
     }
 }
 
@@ -631,6 +647,12 @@ actor UploadCoordinator {
     private var localErrors: [String: String] = [:]
     private var retryTasks: [String: Task<Void, Never>] = [:]
     private var retryAttempts: [String: Int] = [:]
+    /// Locally terminal jobs (retry exhaustion or non-retryable request errors)
+    /// are surfaced as failed so the UI never claims nothing is happening while
+    /// showing pending/uploading progress. Explicit Retry clears this state.
+    private var terminalFailedUploadIDs: Set<String> = []
+    private let maxRetryAttempts: Int
+    private let retryDelayProvider: @Sendable (_ attempt: Int, _ immediate: Bool) -> TimeInterval
 
     /// Per-upload FIFO gate: completion processing and transfer driving never
     /// interleave for the same upload even across actor awaits.
@@ -665,6 +687,12 @@ actor UploadCoordinator {
             )
         },
         classifier: CoreErrorClassifier = .live,
+        maxRetryAttempts: Int = 6,
+        retryDelayProvider: @escaping @Sendable (_ attempt: Int, _ immediate: Bool) -> TimeInterval = { attempt, immediate in
+            immediate && attempt <= 2
+                ? 0.25
+                : min(30.0, pow(2.0, Double(attempt - 1)))
+        },
         onJobsChanged: @escaping @Sendable ([UploadItem]) -> Void,
         onUploadCompleted: @escaping @Sendable () -> Void,
         onReauthRequired: @escaping @Sendable () -> Void
@@ -679,6 +707,8 @@ actor UploadCoordinator {
         self.registry = registry
         self.managerFactory = managerFactory
         self.classifier = classifier
+        self.maxRetryAttempts = max(1, maxRetryAttempts)
+        self.retryDelayProvider = retryDelayProvider
         self.onJobsChanged = onJobsChanged
         self.onUploadCompleted = onUploadCompleted
         self.onReauthRequired = onReauthRequired
@@ -794,6 +824,7 @@ actor UploadCoordinator {
 
         cancelledUploadIDs.remove(uploadID)
         finishedUploadIDs.remove(uploadID)
+        terminalFailedUploadIDs.remove(uploadID)
         localErrors.removeValue(forKey: uploadID)
         retryAttempts[uploadID] = 0
         publishPending()
@@ -803,6 +834,11 @@ actor UploadCoordinator {
                 try manager.cancelUpload(uploadID)
             })
             throw CancellationError()
+        }
+        if terminalFailedUploadIDs.contains(uploadID) {
+            throw UploadCoordinatorError.failed(
+                localErrors[uploadID].flatMap { $0.isEmpty ? nil : $0 } ?? "Upload failed."
+            )
         }
         return uploadID
     }
@@ -837,11 +873,11 @@ actor UploadCoordinator {
         do {
             manager = try await ensureManager()
         } catch {
+            guard !isClosed else { return }
             if classifier.isReauthRequired(error) {
                 onReauthRequired()
-            } else if !isClosed {
-                localErrors[uploadID] = error.localizedDescription
-                publishPending()
+            } else {
+                markTerminalFailure(uploadID, message: error.localizedDescription)
             }
             return
         }
@@ -854,14 +890,14 @@ actor UploadCoordinator {
             if classifier.isReauthRequired(error) {
                 onReauthRequired()
             } else {
-                localErrors[uploadID] = error.localizedDescription
-                publishPending()
+                markTerminalFailure(uploadID, message: error.localizedDescription)
             }
             return
         }
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = nil
         retryAttempts[uploadID] = 0
+        terminalFailedUploadIDs.remove(uploadID)
         localErrors.removeValue(forKey: uploadID)
         finishedUploadIDs.remove(uploadID)
         publishPending()
@@ -875,6 +911,7 @@ actor UploadCoordinator {
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = nil
         retryAttempts.removeValue(forKey: uploadID)
+        terminalFailedUploadIDs.remove(uploadID)
         inFlightSteps.removeValue(forKey: uploadID)
         activeTaskIDs.removeValue(forKey: uploadID)
         localErrors.removeValue(forKey: uploadID)
@@ -941,10 +978,19 @@ actor UploadCoordinator {
             manager = try await ensureManager()
         } catch {
             if isClosed { return .none }
+            if activeTaskIDs[uploadID] == nil || activeTaskIDs[uploadID] == event.taskIdentifier
+                || inFlightSteps[uploadID] == eventStep {
+                inFlightSteps.removeValue(forKey: uploadID)
+                activeTaskIDs.removeValue(forKey: uploadID)
+            }
             if classifier.isReauthRequired(error) { return .reauth }
-            localErrors[uploadID] = error.localizedDescription
-            publishPending()
-            return .retry(uploadID, immediate: false)
+            if classifier.isUploadRetryable(error) {
+                localErrors[uploadID] = error.localizedDescription
+                publishPending()
+                return .retry(uploadID, immediate: false)
+            }
+            markTerminalFailure(uploadID, message: error.localizedDescription)
+            return .none
         }
 
         guard let preJob = manager.pendingUploads().first(where: { $0.id == uploadID }) else {
@@ -1019,8 +1065,7 @@ actor UploadCoordinator {
                     && (effectiveStatus == 400 || effectiveStatus == 401)
                 return .retry(uploadID, immediate: nonceChallenge)
             }
-            localErrors[uploadID] = coreError.localizedDescription
-            publishPending()
+            markTerminalFailure(uploadID, message: coreError.localizedDescription)
             return .none
         }
 
@@ -1096,10 +1141,12 @@ actor UploadCoordinator {
     }
 
     private func driveNextStep(uploadID: String) async {
-        guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID),
+              !terminalFailedUploadIDs.contains(uploadID) else { return }
         await acquireUploadLock(uploadID)
         defer { releaseUploadLock(uploadID) }
-        guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID),
+              !terminalFailedUploadIDs.contains(uploadID) else { return }
         guard inFlightSteps[uploadID] == nil else { return }
 
         let manager: any UploadManaging
@@ -1111,10 +1158,12 @@ actor UploadCoordinator {
                 onReauthRequired()
                 return
             }
-            localErrors[uploadID] = error.localizedDescription
-            publishPending()
             if classifier.isUploadRetryable(error) {
+                localErrors[uploadID] = error.localizedDescription
+                publishPending()
                 scheduleRetry(uploadID: uploadID, immediate: false)
+            } else {
+                markTerminalFailure(uploadID, message: error.localizedDescription)
             }
             return
         }
@@ -1194,29 +1243,46 @@ actor UploadCoordinator {
                 onReauthRequired()
                 return
             }
-            localErrors[uploadID] = error.localizedDescription
-            publishPending()
             if classifier.isUploadRetryable(error) {
+                localErrors[uploadID] = error.localizedDescription
+                publishPending()
                 scheduleRetry(uploadID: uploadID, immediate: false)
+            } else {
+                markTerminalFailure(uploadID, message: error.localizedDescription)
             }
         }
     }
 
     private func scheduleRetry(uploadID: String, immediate: Bool) {
-        guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID),
+              !terminalFailedUploadIDs.contains(uploadID) else { return }
         let attempt = (retryAttempts[uploadID] ?? 0) + 1
         retryAttempts[uploadID] = attempt
-        guard attempt <= 6 else { return }
+        guard attempt <= maxRetryAttempts else {
+            let message = localErrors[uploadID].flatMap { $0.isEmpty ? nil : $0 }
+                ?? "Upload failed after repeated attempts."
+            markTerminalFailure(uploadID, message: message)
+            return
+        }
 
-        let delaySeconds: Double = immediate && attempt <= 2
-            ? 0.25
-            : min(30.0, pow(2.0, Double(attempt - 1)))
+        let delaySeconds = max(0, retryDelayProvider(attempt, immediate))
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delaySeconds))
             guard !Task.isCancelled else { return }
             await self?.driveNextStep(uploadID: uploadID)
         }
+    }
+
+    private func markTerminalFailure(_ uploadID: String, message: String) {
+        terminalFailedUploadIDs.insert(uploadID)
+        localErrors[uploadID] = message
+        retryTasks[uploadID]?.cancel()
+        retryTasks[uploadID] = nil
+        retryAttempts.removeValue(forKey: uploadID)
+        inFlightSteps.removeValue(forKey: uploadID)
+        activeTaskIDs.removeValue(forKey: uploadID)
+        publishPending()
     }
 
     // MARK: - Session/registry attachment
@@ -1330,11 +1396,20 @@ actor UploadCoordinator {
     private func mapJobs(_ jobs: [UploadJobSnapshot]) -> [UploadItem] {
         jobs.compactMap { raw in
             guard !cancelledUploadIDs.contains(raw.id) else { return nil }
-            let mergedError = raw.lastError.isEmpty ? (localErrors[raw.id] ?? "") : raw.lastError
+            let terminal = terminalFailedUploadIDs.contains(raw.id)
+            let mergedError: String
+            if terminal {
+                mergedError = localErrors[raw.id].flatMap { $0.isEmpty ? nil : $0 }
+                    ?? (raw.lastError.isEmpty ? "Upload failed." : raw.lastError)
+            } else {
+                mergedError = raw.lastError.isEmpty ? (localErrors[raw.id] ?? "") : raw.lastError
+            }
             return UploadItem(
                 id: raw.id,
                 conversationID: raw.conversationID,
-                state: UploadItem.State(rawValue: raw.state) ?? .pending,
+                state: terminal
+                    ? .failed
+                    : (UploadItem.State(rawValue: raw.state) ?? .pending),
                 completedSteps: raw.completedSteps,
                 totalSteps: raw.totalSteps,
                 createdAt: Date(timeIntervalSince1970: TimeInterval(raw.createdAtMs) / 1000),

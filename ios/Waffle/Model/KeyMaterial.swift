@@ -6,6 +6,12 @@ enum RemoteKeyBackupLookup: Equatable, Sendable {
     case missing
 }
 
+enum KeyringRestoreOutcome: Equatable, Sendable {
+    case restored
+    case cancelled
+    case failed(String)
+}
+
 /// Core-backed key publication/discovery operations for one signed-in account.
 /// Tests provide a controllable fake to exercise restore-before-create and
 /// publication retry interleavings without network access.
@@ -92,6 +98,10 @@ actor KeyMaterialManager {
     private var publishedMemberKeys: Set<String> = []
     private var isPublishing = false
     private var publishWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Incremented whenever a different keyring identity is adopted so an
+    /// in-flight publication pass for the old keyring cannot mark the new
+    /// keyring's records as already published.
+    private var keyGeneration: UInt64 = 0
 
     init(did: String, backend: AccountKeyBackend, classifier: CoreErrorClassifier = .live) {
         self.did = did
@@ -162,6 +172,7 @@ actor KeyMaterialManager {
     }
 
     private func adopt(_ handle: KeyringHandle, remoteBackupWasPresent: Bool?) {
+        keyGeneration &+= 1
         keyring = handle
         declarationPublished = false
         publishedMemberKeys.removeAll()
@@ -178,7 +189,9 @@ actor KeyMaterialManager {
     /// user and remembers that the remote backup must not be overwritten by the
     /// local recovery-sealed bundle on a later launch.
     func publishPassphraseBackup(_ backupJSON: Data) async throws {
+        let generation = keyGeneration
         try await backend.publishKeyBackup(backupJSON)
+        guard generation == keyGeneration, keyring != nil else { return }
         remoteBackupState = .found
         backupPublished = true
     }
@@ -194,7 +207,9 @@ actor KeyMaterialManager {
                 publishWaiters.append(continuation)
             }
         }
+        guard keyring != nil else { return nil }
         isPublishing = true
+        let generation = keyGeneration
         defer {
             isPublishing = false
             let waiters = publishWaiters
@@ -209,8 +224,10 @@ actor KeyMaterialManager {
         if !declarationPublished {
             do {
                 try await backend.publishDeclaration()
+                guard generation == keyGeneration else { return nil }
                 declarationPublished = true
             } catch {
+                guard generation == keyGeneration else { return nil }
                 firstError = error
                 if classifier.isReauthRequired(error) { return firstError }
             }
@@ -221,12 +238,15 @@ actor KeyMaterialManager {
                 do {
                     switch try await backend.lookupKeyBackup() {
                     case .found:
+                        guard generation == keyGeneration else { return nil }
                         remoteBackupState = .found
                         backupPublished = true
                     case .missing:
+                        guard generation == keyGeneration else { return nil }
                         remoteBackupState = .missing
                     }
                 } catch {
+                    guard generation == keyGeneration else { return nil }
                     firstError = firstError ?? error
                     if classifier.isReauthRequired(error) { return firstError }
                     return firstError
@@ -238,8 +258,10 @@ actor KeyMaterialManager {
                         throw ManagerError.missingBackupData
                     }
                     try await backend.publishKeyBackup(backupJSON)
+                    guard generation == keyGeneration else { return nil }
                     backupPublished = true
                 } catch {
+                    guard generation == keyGeneration else { return nil }
                     firstError = firstError ?? error
                     if classifier.isReauthRequired(error) { return firstError }
                 }
@@ -247,10 +269,13 @@ actor KeyMaterialManager {
         }
 
         for conversationID in conversationIDs where !publishedMemberKeys.contains(conversationID) {
+            guard generation == keyGeneration else { return nil }
             do {
                 try await backend.publishMemberKey(conversationID: conversationID)
+                guard generation == keyGeneration else { return nil }
                 publishedMemberKeys.insert(conversationID)
             } catch {
+                guard generation == keyGeneration else { return nil }
                 firstError = firstError ?? error
                 if classifier.isReauthRequired(error) { return firstError }
             }
