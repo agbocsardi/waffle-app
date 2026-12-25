@@ -3,6 +3,7 @@ package app.waffle.android.auth
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.waffle.android.WaffleApplication
 import app.waffle.core.mobile.Mobile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,19 +12,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 // AuthUiState drives the whole app: a null did means the sign-in screen, a did
-// means the signed-in tabs. Everything else is an inline notice, never a dialog.
-// pdsUrl is only there so Settings can name the provider hosting the account.
+// and session mean the signed-in tabs. Everything else is an inline notice,
+// never a dialog.
 data class AuthUiState(
     val loaded: Boolean = false,
     val busy: Boolean = false,
     val did: String? = null,
     val pdsUrl: String? = null,
+    val session: SessionRecord? = null,
     val notice: String? = null,
     val authorizeUrl: String? = null,
 )
 
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
-    private val repo = AuthRepository(application)
+    private val repo = (application as? WaffleApplication)?.authRepository ?: AuthRepository(application)
     private val _state = MutableStateFlow(AuthUiState())
     val state: StateFlow<AuthUiState> = _state.asStateFlow()
 
@@ -35,6 +37,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     loaded = true,
                     did = loaded.record?.did,
                     pdsUrl = loaded.record?.pdsUrl,
+                    session = loaded.record,
                     notice = loaded.notice,
                 )
             }
@@ -67,9 +70,38 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val record = repo.completeLogin(callbackUrl)
-                _state.update { it.copy(busy = false, did = record.did, pdsUrl = record.pdsUrl, notice = null) }
+                _state.update {
+                    it.copy(
+                        busy = false,
+                        did = record.did,
+                        pdsUrl = record.pdsUrl,
+                        session = record,
+                        notice = null,
+                    )
+                }
             } catch (e: Exception) {
                 _state.update { it.copy(busy = false, notice = failure(e)) }
+            }
+        }
+    }
+
+    fun onSessionRotated(record: SessionRecord) {
+        _state.update { current ->
+            if (current.did != record.did) current
+            else current.copy(pdsUrl = record.pdsUrl, session = record)
+        }
+    }
+
+    fun onReauthRequired(did: String) {
+        viewModelScope.launch {
+            val signedOut = repo.signOutIfMatching(did)
+            if (signedOut || _state.value.did == did) {
+                _state.update {
+                    AuthUiState(
+                        loaded = true,
+                        notice = "That session has ended. Sign in again.",
+                    )
+                }
             }
         }
     }

@@ -10,15 +10,46 @@ import java.io.FileOutputStream
 import java.time.LocalTime
 import java.time.ZoneId
 
-// Preferences is the settings and profile state, kept in SharedPreferences:
-// the notification switches, the playback switch and the profile. Everything
-// about waffles themselves is the core's cache (WaffleStore.kt).
-//
-// Each property mirrors a SharedPreferences value in a Compose state so screens
-// recompose on a change; SharedPreferences itself has no observable read.
+// Preferences holds device settings (notifications, playback, time zone) plus
+// per-account cached profile state. Profile keys are scoped by account DID so
+// live accounts never inherit demo names ("Robin") or another account's data.
 class Preferences(context: Context) {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+
+    @Volatile
+    private var accountDid: String? = null
+
+    @Volatile
+    private var demoMode: Boolean = false
+
+    private fun profilePrefix(): String = when {
+        demoMode -> "demo."
+        !accountDid.isNullOrBlank() -> "acct.${AccountScope.accountKey(accountDid!!)}."
+        else -> "signedout."
+    }
+
+    private fun defaultDisplayName(): String = if (demoMode) DEMO_DISPLAY_NAME else ""
+    private fun defaultHandle(): String = if (demoMode) DEMO_HANDLE else ""
+
+    /// Switches the active profile namespace to the given account DID (or demo
+    /// mode) and reloads all profile Compose states from that namespace.
+    fun setAccount(did: String?, demo: Boolean = false) {
+        accountDid = did?.takeIf { it.isNotBlank() }
+        demoMode = demo
+        if (accountDid == null && !demo) {
+            displayNameState.value = ""
+            handleState.value = ""
+            photoPathState.value = null
+            blueskyImportDismissedState.value = false
+            return
+        }
+        val prefix = profilePrefix()
+        displayNameState.value = prefs.getString(prefix + KEY_DISPLAY_NAME, defaultDisplayName()) ?: defaultDisplayName()
+        handleState.value = prefs.getString(prefix + KEY_HANDLE, defaultHandle()) ?: defaultHandle()
+        photoPathState.value = prefs.getString(prefix + KEY_PHOTO_PATH, null)
+        blueskyImportDismissedState.value = prefs.getBoolean(prefix + KEY_BLUESKY_DISMISSED, false)
+    }
 
     var reminderEnabled: Boolean
         get() = reminderEnabledState.value
@@ -41,7 +72,6 @@ class Preferences(context: Context) {
 
     val reminderTime: LocalTime get() = LocalTime.of(reminderMinutes / 60, reminderMinutes % 60)
 
-    // Stored only in round 1a: nothing in the app sends notifications yet.
     var newWafflesEnabled: Boolean
         get() = newWafflesEnabledState.value
         set(value) {
@@ -64,31 +94,33 @@ class Preferences(context: Context) {
     var displayName: String
         get() = displayNameState.value
         set(value) {
-            prefs.edit().putString(KEY_DISPLAY_NAME, value).apply()
+            if (accountDid != null || demoMode) {
+                prefs.edit().putString(profilePrefix() + KEY_DISPLAY_NAME, value).apply()
+            }
             displayNameState.value = value
         }
-    private var displayNameState = mutableStateOf(prefs.getString(KEY_DISPLAY_NAME, "Robin")!!)
+    private var displayNameState = mutableStateOf("")
 
-    // The handle is read-only in the profile. The session record the core stores
-    // carries a DID and no handle, so round 1a keeps the sample one here; the
-    // profile record will own it once the core exposes it.
     var handle: String
         get() = handleState.value
         set(value) {
-            prefs.edit().putString(KEY_HANDLE, value).apply()
+            if (accountDid != null || demoMode) {
+                prefs.edit().putString(profilePrefix() + KEY_HANDLE, value).apply()
+            }
             handleState.value = value
         }
-    private var handleState = mutableStateOf(prefs.getString(KEY_HANDLE, "robin.bsky.social")!!)
+    private var handleState = mutableStateOf("")
 
-    // photoPath is a file in this app's storage, not the picker's URI: the picker
-    // grant dies with the process, and a copy is never re-readable afterwards.
+    // photoPath is a file in this account's app storage, not the picker's URI.
     var photoPath: String?
         get() = photoPathState.value
         set(value) {
-            prefs.edit().putString(KEY_PHOTO_PATH, value).apply()
+            if (accountDid != null || demoMode) {
+                prefs.edit().putString(profilePrefix() + KEY_PHOTO_PATH, value).apply()
+            }
             photoPathState.value = value
         }
-    private var photoPathState = mutableStateOf(prefs.getString(KEY_PHOTO_PATH, null))
+    private var photoPathState = mutableStateOf<String?>(null)
 
     var autoTimeZone: Boolean
         get() = autoTimeZoneState.value
@@ -116,23 +148,22 @@ class Preferences(context: Context) {
             runCatching { ZoneId.of(timeZoneId) }.getOrDefault(ZoneId.systemDefault())
         }
 
-    // Remembered so the "Use your Bluesky profile?" card is offered once.
+    // Remembered per account so the "Use your Bluesky profile?" card is offered
+    // once per account.
     var blueskyImportDismissed: Boolean
         get() = blueskyImportDismissedState.value
         set(value) {
-            prefs.edit().putBoolean(KEY_BLUESKY_DISMISSED, value).apply()
+            if (accountDid != null || demoMode) {
+                prefs.edit().putBoolean(profilePrefix() + KEY_BLUESKY_DISMISSED, value).apply()
+            }
             blueskyImportDismissedState.value = value
         }
-    private var blueskyImportDismissedState =
-        mutableStateOf(prefs.getBoolean(KEY_BLUESKY_DISMISSED, false))
+    private var blueskyImportDismissedState = mutableStateOf(false)
 
-    // importPhoto copies the picked image into app storage and returns whether a
-    // usable file is now the profile photo. It reads and writes files, so call it
-    // off the main thread.
+    // importPhoto copies the picked image into this account's storage and
+    // returns whether a usable file is now the profile photo. Call off main.
     fun importPhoto(uri: Uri): Boolean {
-        val dir = File(app.filesDir, "profile").apply { mkdirs() }
-        // A new name per import, so the avatar cache (keyed by path) and
-        // anything remembering the old path see the change.
+        val dir = AccountScope.profileDir(app.filesDir, accountDid).apply { mkdirs() }
         val target = File(dir, "photo-${System.currentTimeMillis()}.jpg")
         val tmp = File(dir, "${target.name}.tmp")
         val previous = photoPath
@@ -171,5 +202,7 @@ class Preferences(context: Context) {
         private const val KEY_TIME_ZONE_ID = "profile.timeZoneId"
         private const val KEY_BLUESKY_DISMISSED = "profile.blueskyImportDismissed"
         private const val DEFAULT_REMINDER_MINUTES = 9 * 60
+        private const val DEMO_DISPLAY_NAME = "Robin"
+        private const val DEMO_HANDLE = "robin.bsky.social"
     }
 }

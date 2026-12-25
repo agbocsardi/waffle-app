@@ -4,6 +4,7 @@ import android.content.Context
 import app.waffle.android.WaffleApplication
 import app.waffle.core.mobile.Mobile
 import app.waffle.core.mobile.OAuthClient
+import app.waffle.core.mobile.Session
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -80,6 +81,40 @@ class AuthRepository(context: Context) {
 
     suspend fun loadSession(): LoadedSession = withContext(Dispatchers.IO) {
         mutex.withLock { loadLocked() }
+    }
+
+    // currentSession reads the persisted session without triggering a refresh.
+    suspend fun currentSession(): SessionRecord? = withContext(Dispatchers.IO) {
+        mutex.withLock { runCatching { store.loadSession() }.getOrNull() }
+    }
+
+    // persistRotatedSession saves a token rotation reported by WaffleClient or
+    // UploadManager's Listener.SessionChanged, only when it still matches the
+    // currently active account and key alias so a stale callback cannot
+    // overwrite a different account's session.
+    suspend fun persistRotatedSession(updated: Session, keyAlias: String): SessionRecord? =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock null
+                if (existing.did != updated.getDID() || existing.keyAlias != keyAlias) {
+                    return@withLock null
+                }
+                val rotated = SessionRecord.fromCore(updated, keyAlias)
+                store.saveSession(rotated)
+                rotated
+            }
+        }
+
+    // signOutIfMatching drops the stored session only if did is still the
+    // active account, so a late reauth error from a closed client cannot sign
+    // out a newly signed-in account.
+    suspend fun signOutIfMatching(did: String): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock false
+            if (existing.did != did) return@withLock false
+            signOutLocked()
+            true
+        }
     }
 
     // loadLocked is the spec §7 rule in one place: refresh ahead of expiry so a
