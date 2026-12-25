@@ -11,6 +11,7 @@ lifecycleViewmodelCompose = "2.11.1"
 navigationCompose = "2.10.2"
 media3 = "1.11.1"
 camerax = "1.7.0"
+work = "2.10.1"
 orgJson = "20260814"
 
 [libraries]
@@ -33,7 +34,9 @@ androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", versi
 # HLS is how a waffle plays: the app builds a local playlist over the core's
 # decrypted segments and a data source answers it (spec/media.md, Playback).
 androidx-media3-exoplayer-hls = { module = "androidx.media3:media3-exoplayer-hls", version.ref = "media3" }
+androidx-media3-muxer = { module = "androidx.media3:media3-muxer", version.ref = "media3" }
 androidx-media3-ui-compose = { module = "androidx.media3:media3-ui-compose", version.ref = "media3" }
+androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 # CameraX records the waffle. Preview is drawn by PreviewView (camera-view); the
 # rest are the pipeline behind VideoCapture.
 androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }

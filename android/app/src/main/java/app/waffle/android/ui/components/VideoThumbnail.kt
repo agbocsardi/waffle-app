@@ -105,6 +105,7 @@ private class Frame(val image: ImageBitmap, val fromMemory: Boolean)
 // state itself when a reused row or player starts showing a different clip.
 @Composable
 private fun rememberVideoFrame(localPath: String): Frame? = key(localPath) {
+    if (localPath.isBlank()) return null
     val context = LocalContext.current.applicationContext
     val state = produceState(
         initialValue = VideoFrames.peek(localPath)?.let { Frame(it, fromMemory = true) },
@@ -152,7 +153,7 @@ private object VideoFrames {
     private val prefetchLock = Mutex()
 
     suspend fun prefetch(context: Context, localPath: String) {
-        if (peek(localPath) != null) return
+        if (localPath.isBlank() || peek(localPath) != null) return
         prefetchLock.withLock { get(context, localPath) }
     }
 
