@@ -64,9 +64,9 @@ class SessionCoordinatorHolder(
             val listener = object : Listener {
                 override fun sessionChanged(updated: CoreSession?) {
                     if (updated == null) return
-                    // A synthetic expiresAt=0 copy used only to force a refresh
+                    // A synthetic expiresAt=-1 copy used only to force a refresh
                     // is never a real rotation and must never be persisted.
-                    if (updated.getExpiresAtUnix() <= 0L) return
+                    if (updated.getExpiresAtUnix() < 0L) return
                     val expected = activeRefreshToken
                     val saved = runCatching {
                         runBlocking {
@@ -149,7 +149,7 @@ class SessionCoordinatorHolder(
         }
         coord.refreshIfNeeded()
         val after = coord.session() ?: return false
-        return after.getExpiresAtUnix() > 0L && (
+        return after.getExpiresAtUnix() >= 0L && (
             after.getRefreshToken() != current.getRefreshToken() ||
                 after.getAccessToken() != current.getAccessToken() ||
                 after.getExpiresAtUnix() != current.getExpiresAtUnix()
@@ -166,7 +166,7 @@ class SessionCoordinatorHolder(
             setScope(original.getScope())
             setAccessToken(original.getAccessToken())
             setRefreshToken(original.getRefreshToken())
-            setExpiresAtUnix(0L)
+            setExpiresAtUnix(-1L)
             setDPoPNonce(original.getDPoPNonce())
         }
     }

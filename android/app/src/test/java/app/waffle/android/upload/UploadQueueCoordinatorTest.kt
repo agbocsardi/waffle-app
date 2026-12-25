@@ -769,7 +769,7 @@ class UploadQueueCoordinatorTest {
         val result = coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280)
         assertTrue(result.isSuccess)
         assertEquals(1, refreshCalls)
-        assertEquals(listOf(sessionA.accessToken), rejectedTokens)
+        assertEquals(listOf<String?>(null), rejectedTokens)
         assertEquals(1, coordinator.pendingUploads.value.size)
     }
 }

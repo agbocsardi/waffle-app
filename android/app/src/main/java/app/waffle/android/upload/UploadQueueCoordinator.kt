@@ -433,7 +433,7 @@ class UploadQueueCoordinator internal constructor(
                     !errorClassifier.isReauthRequired(err)
                 ) {
                     val refreshed = try {
-                        refreshCoordinatorSession(current.did, current.keyAlias, current.accessToken)
+                        refreshCoordinatorSession(current.did, current.keyAlias, null)
                     } catch (refreshErr: Exception) {
                         return@withLock Result.failure(refreshErr)
                     }

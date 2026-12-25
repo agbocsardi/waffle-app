@@ -126,7 +126,6 @@ class ProfileRepository(
             val holder = sessionCoordinatorHolder
             val coord = holder?.acquire(session)
                 ?: throw IllegalStateException("Session is no longer active. Sign in again.")
-            val rejectedAccess = runCatching { coord.session()?.getAccessToken() }.getOrNull()
             val resolved = resolveAvatarForSave(
                 change = avatarChange,
                 encodeLocal = ::encodeLocalAvatar,
@@ -146,11 +145,7 @@ class ProfileRepository(
                 save().toData()
             } catch (e: Exception) {
                 if (isUnauthorizedFailure(e) && !Mobile.isReauthRequired(e) &&
-                    holder.refreshRejectedTokenFor(
-                        session.did,
-                        session.keyAlias,
-                        rejectedAccess,
-                    )
+                    holder.refreshRejectedTokenFor(session.did, session.keyAlias)
                 ) {
                     save().toData()
                 } else {

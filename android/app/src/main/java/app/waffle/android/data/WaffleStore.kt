@@ -415,17 +415,11 @@ class WaffleStore(
 
     private suspend fun <T> retryUnauthorized(mode: ActiveMode.Live, block: suspend () -> T): T {
         val holder = sessionCoordinatorHolder
-        val coord = holder?.currentFor(mode.session.did, mode.session.keyAlias)
-        val rejectedAccess = runCatching { coord?.session()?.getAccessToken() }.getOrNull()
         return try {
             block()
         } catch (e: Exception) {
             if (isUnauthorizedFailure(e) && !Mobile.isReauthRequired(e) &&
-                holder?.refreshRejectedTokenFor(
-                    mode.session.did,
-                    mode.session.keyAlias,
-                    rejectedAccess,
-                ) == true
+                holder?.refreshRejectedTokenFor(mode.session.did, mode.session.keyAlias) == true
             ) {
                 block()
             } else {
@@ -611,13 +605,17 @@ class WaffleStore(
         withContext(Dispatchers.IO) {
             if (activeMode !== mode) return@withContext
             val did = mode.session.did
-            val fetched = runCatching { activeClient.fetchKeyBackup() }
+            val fetched = runCatching {
+                retryUnauthorized(mode) { activeClient.fetchKeyBackup() }
+            }
             if (activeMode !== mode) return@withContext
             fetched.onSuccess { backup ->
                 mode.recoveryBackupJson = backup
                 setKeyringState(mode, KeyringStatus.RecoveryRequired, null)
             }.onFailure { err ->
-                if (isKeyBackupNotFoundError(err)) {
+                if (err is Exception && Mobile.isReauthRequired(err)) {
+                    scope.launch { mode.onReauthRequired(did, mode.session.keyAlias) }
+                } else if (isKeyBackupNotFoundError(err)) {
                     runCatching { keyringStore.createNew(did) }
                         .onSuccess { kr ->
                             val attached = mutex.withLock {
@@ -683,7 +681,9 @@ class WaffleStore(
                     IllegalStateException("Your account is still opening. Try again."),
                 )
             try {
-                val backup = mode.recoveryBackupJson ?: activeClient.fetchKeyBackup().also {
+                val backup = mode.recoveryBackupJson ?: retryUnauthorized(mode) {
+                    activeClient.fetchKeyBackup()
+                }.also {
                     mode.recoveryBackupJson = it
                 }
                 val kr = block(mode.session.did, backup)
@@ -712,6 +712,9 @@ class WaffleStore(
                 Result.success(Unit)
             } catch (e: Exception) {
                 Log.w(TAG, "keyring recovery failed", e)
+                if (e is Exception && Mobile.isReauthRequired(e)) {
+                    scope.launch { mode.onReauthRequired(mode.session.did, mode.session.keyAlias) }
+                }
                 setKeyringState(
                     mode,
                     if (keyringStatus == KeyringStatus.RecoveryRequired) {
