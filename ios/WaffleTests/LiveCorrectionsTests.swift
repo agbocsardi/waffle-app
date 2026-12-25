@@ -361,6 +361,31 @@ struct LiveCorrectionsTests {
         #expect(await backend.publishedMembers() == ["conv-1", "conv-2"])
     }
 
+    @Test func concurrentBootstrapSerializesAndKeepsOneKeyIdentity() async throws {
+        let did = "did:plc:keyboot-\(UUID().uuidString)"
+        defer { try? KeyringStore.delete(forDID: did) }
+        let backend = FakeAccountKeyBackend(backup: .missing)
+        let manager = KeyMaterialManager(did: did, backend: backend)
+
+        await backend.armLookupBlock()
+        let first = Task { await manager.bootstrap() }
+        await backend.waitForLookupBlocked()
+        let second = Task { await manager.bootstrap() }
+        try? await Task.sleep(for: .milliseconds(20))
+        await backend.releaseLookupBlock()
+        let firstOutcome = await first.value
+        let secondOutcome = await second.value
+        #expect(firstOutcome == .ready)
+        #expect(secondOutcome == .ready)
+        // The second bootstrap waited and reused the installed keyring rather
+        // than issuing another lookup/creation.
+        #expect(await backend.lookupCount() == 1)
+        let currentHandle = await manager.currentKeyring()
+        let handle = try #require(currentHandle)
+        let activeKeyID = handle.raw.activeKeyID()
+        #expect(try KeyringStore.load(forDID: did)?.activeKeyID() == activeKeyID)
+    }
+
     @Test func keyMaterialNeverReplacesCorruptLocalOrUnknownRemoteState() async throws {
         let corruptDID = "did:plc:keycorrupt-\(UUID().uuidString)"
         let unknownDID = "did:plc:keyunknown-\(UUID().uuidString)"
@@ -754,6 +779,68 @@ struct LiveCorrectionsTests {
         )
     }
 
+    @Test @MainActor func rotatedSessionPersistsSynchronouslyFromCoordinatorCallback() async throws {
+        let root = try tempRoot()
+        let suiteName = "app.waffle.tests.rotpersist.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let did = "did:plc:rotpersist-\(UUID().uuidString)"
+        let signer = try KeychainSigner.create(kind: .software)
+        try? SessionStore.delete()
+        defer {
+            try? SessionStore.delete()
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suiteName)
+            try? KeychainSigner.delete(keyID: signer.keyID)
+            try? KeyringStore.delete(forDID: did)
+        }
+        _ = try KeyringStore.createAndSave(forDID: did)
+        let prefs = Preferences(defaults: defaults)
+        let store = WaffleStore(
+            preferences: prefs,
+            rootCacheDir: root,
+            reminderScheduler: ReminderScheduler(center: SuspendingReminderCenter()),
+            groupHost: nil
+        )
+        let authority = SessionAuthority()
+        let initial = storedSession(did: did, keyID: signer.keyID)
+        let generation = try authority.activateNewSignIn(initial)
+        let persistCalls = Mutex(0)
+
+        await store.startLive(
+            session: initial,
+            sessionGeneration: generation,
+            persistRotation: { rotated, expectedGeneration in
+                let result = try authority.persistRotation(
+                    rotated,
+                    expectedGeneration: expectedGeneration
+                )
+                persistCalls.withLock { $0 += 1 }
+                return result
+            },
+            onSessionRotated: { _, _ in },
+            onReauthRequired: { _ in }
+        )
+        guard let coordinator = store.activeSessionCoordinator() else {
+            await store.stop()
+            Issue.record("no active coordinator")
+            return
+        }
+        let current = try #require(coordinator.currentSession())
+        var rotated = current
+        rotated.accessToken = "rotated-access"
+        rotated.refreshToken = "rotated-refresh"
+        let adopted = try coordinator.updateSessionCAS(
+            expectedRefreshToken: current.refreshToken,
+            next: rotated
+        )
+        #expect(adopted)
+        // No await between updateSessionCAS returning and this assertion: the
+        // Keychain write happened synchronously inside the Go listener callback.
+        #expect(persistCalls.withLock { $0 } == 1)
+        #expect(try SessionStore.load()?.refreshToken == "rotated-refresh")
+        await store.stop()
+    }
+
     // MARK: - Media segment timeline & fixture bytes
 
     @Test func segmentTimelineRejectsEarlyKeyframeBoundaryAndNonSyncStart() throws {
@@ -960,6 +1047,7 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
     private var backupPublishes: [Data] = []
     private var memberPublishes: [String] = []
     private var blockLookup = false
+    private var lookupCalls = 0
     private var lookupBlocked: CheckedContinuation<Void, Never>?
     private var lookupRelease: CheckedContinuation<Void, Never>?
     private var lookupWaiting: CheckedContinuation<Void, Never>?
@@ -974,6 +1062,10 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
 
     func failNextLookup() {
         lookupFailures.append(.transient)
+    }
+
+    func lookupCount() -> Int {
+        lookupCalls
     }
 
     func armLookupBlock() {
@@ -1035,6 +1127,7 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
     func publishedMembers() -> [String] { memberPublishes }
 
     func lookupKeyBackup() async throws -> RemoteKeyBackupLookup {
+        lookupCalls += 1
         if blockLookup {
             blockLookup = false
             if let lookupWaiting {

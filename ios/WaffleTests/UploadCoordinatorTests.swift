@@ -74,6 +74,7 @@ struct UploadCoordinatorTests {
         private var retryError: FakeUploadError?
         private var nextCompleteError: FakeUploadError?
         private var nextUploadRequestError: FakeUploadError?
+        private var nextUploadURL: String?
 
         private var blockPrepare = false
         private var prepareEntered: Signal?
@@ -113,6 +114,12 @@ struct UploadCoordinatorTests {
         func setNextUploadRequestError(_ error: FakeUploadError?) {
             lock.lock()
             nextUploadRequestError = error
+            lock.unlock()
+        }
+
+        func setNextUploadURL(_ value: String?) {
+            lock.lock()
+            nextUploadURL = value
             lock.unlock()
         }
 
@@ -214,9 +221,11 @@ struct UploadCoordinatorTests {
             guard let index = job.done.firstIndex(of: false) else {
                 throw FakeUploadError.missing("no remaining steps")
             }
+            let overrideURL = nextUploadURL
+            nextUploadURL = nil
             return UploadRequestSpec(
                 method: "POST",
-                url: "https://pds.invalid/upload/\(uploadID)/\(index)",
+                url: overrideURL ?? "https://pds.invalid/upload/\(uploadID)/\(index)",
                 contentType: "application/octet-stream",
                 authorization: "DPoP access",
                 dPoP: "proof",
@@ -487,6 +496,7 @@ struct UploadCoordinatorTests {
     private struct Harness {
         let coordinator: UploadCoordinator
         let coordinatorHandle: CoordinatorHandle
+        let bridge: CoreListenerBridge
         let signer: KeychainSigner
         let cacheDir: URL
         let fakeManager: FakeUploadManaging
@@ -551,6 +561,7 @@ struct UploadCoordinatorTests {
         return Harness(
             coordinator: coordinator,
             coordinatorHandle: handle,
+            bridge: bridge,
             signer: signer,
             cacheDir: cacheDir,
             fakeManager: fakeManager,
@@ -896,6 +907,78 @@ struct UploadCoordinatorTests {
         let job = try #require(manager.job(uploadID))
         #expect(job.state != "done")
         #expect(job.completedSteps == 1)
+        await tearDown(harness)
+    }
+    @Test func malformedUploadURLIsTerminalAndRetryClearsIt() async throws {
+        let harness = try makeHarness()
+        let manager = harness.fakeManager
+        let driver = harness.driver
+        let coordinator = harness.coordinator
+        manager.setNextUploadURL("http://[")
+        await #expect(throws: UploadCoordinatorError.failed("Invalid upload URL.")) {
+            _ = try await coordinator.enqueue(
+                conversationID: conversationID,
+                stagingDir: try stagingDir(),
+                aspectWidth: 720,
+                aspectHeight: 1280
+            )
+        }
+        let failed = try #require(await coordinator.pendingItems().first)
+        #expect(failed.state == .failed)
+        #expect(failed.lastError == "Invalid upload URL.")
+        #expect(driver.startedSteps().isEmpty)
+        await coordinator.retryUpload(failed.id)
+        let retried = try #require(await coordinator.pendingItems().first)
+        #expect(retried.state != .failed)
+        #expect(driver.startedSteps().map { $0.step } == [0])
+        await tearDown(harness)
+    }
+
+    @Test func terminalFailurePersistsAcrossCoordinatorRelaunchAndRequiresExplicitRetry() async throws {
+        let harness = try makeHarness()
+        let manager = harness.fakeManager
+        let coordinator = harness.coordinator
+        manager.setNextUploadRequestError(.permanent("no space left"))
+        await #expect(throws: UploadCoordinatorError.failed("no space left")) {
+            _ = try await coordinator.enqueue(
+                conversationID: conversationID,
+                stagingDir: try stagingDir(),
+                aspectWidth: 720,
+                aspectHeight: 1280
+            )
+        }
+        let failed = try #require(await coordinator.pendingItems().first)
+        #expect(failed.state == .failed)
+        await coordinator.close()
+
+        // A fresh coordinator over the same account cache directory simulates
+        // process relaunch. It must not silently auto-retry the terminal job.
+        let secondDriver = FakeUploadSessionDriver()
+        let second = UploadCoordinator(
+            coordinator: harness.coordinatorHandle,
+            keyring: nil,
+            cacheDir: harness.cacheDir,
+            listener: harness.bridge,
+            groupHost: nil,
+            sessionIdentifier: "app.waffle.tests.upload.relaunch.\(UUID().uuidString)",
+            registry: BackgroundUploadRegistry(),
+            managerFactory: { _, _, _, _ in manager },
+            sessionDriverFactory: { _, _, _ in secondDriver },
+            classifier: Self.classifier,
+            onJobsChanged: { _ in },
+            onUploadCompleted: {},
+            onReauthRequired: {}
+        )
+        await second.resumePendingUploads()
+        let stillFailed = try #require(await second.pendingItems().first { $0.id == failed.id })
+        #expect(stillFailed.state == .failed)
+        #expect(secondDriver.startedSteps().isEmpty)
+
+        await second.retryUpload(failed.id)
+        let retried = try #require(await second.pendingItems().first { $0.id == failed.id })
+        #expect(retried.state != .failed)
+        #expect(secondDriver.startedSteps().map { $0.step } == [0])
+        await second.close()
         await tearDown(harness)
     }
 }

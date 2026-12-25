@@ -323,22 +323,22 @@ struct LiveIntegrationTests {
 
         let authority = SessionAuthority()
         let alice = makeSession(did: "did:plc:alice", keyID: "app.waffle.dpop.a")
-        let genA = try await authority.activateNewSignIn(alice)
+        let genA = try authority.activateNewSignIn(alice)
 
         var aliceRotated = alice
         aliceRotated.accessToken = "alice-rotated"
-        #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == true)
+        #expect(try authority.persistRotation(aliceRotated, expectedGeneration: genA) == true)
         #expect(try SessionStore.load()?.accessToken == "alice-rotated")
 
         // Sign out invalidates genA; a late rotation for Alice must NOT resurrect her session.
-        try await authority.deactivate()
-        #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
+        try authority.deactivate()
+        #expect(try authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
         #expect(try SessionStore.load() == nil)
 
         // New sign-in as Bob; Alice's stale rotation must NOT overwrite Bob.
         let bob = makeSession(did: "did:plc:bob", keyID: "app.waffle.dpop.b")
-        _ = try await authority.activateNewSignIn(bob)
-        #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
+        _ = try authority.activateNewSignIn(bob)
+        #expect(try authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
         #expect(try SessionStore.load()?.did == "did:plc:bob")
     }
 
