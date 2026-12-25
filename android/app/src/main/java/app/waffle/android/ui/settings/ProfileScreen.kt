@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -34,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,30 +45,84 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import app.waffle.android.auth.SessionRecord
 import app.waffle.android.data.Preferences
+import app.waffle.android.data.ProfileData
+import app.waffle.android.data.ProfileRepository
 import app.waffle.android.data.formatTime
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.components.WaffleSecondaryButton
+import app.waffle.core.mobile.Mobile
 import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Profile is where a waffle gets its name and its time zone: the photo and the
-// name people see, and the local time shown next to my waffles when my zone
-// differs from theirs (design/sketches/settings.html).
+// Profile is where a waffle gets its name and its time zone. In live mode it
+// reads/writes the user's public app.sippy.temp.profile record via ProfileClient
+// and offers opt-in Bluesky import from real Bluesky profile data.
 @Composable
 fun ProfileScreen(
     preferences: Preferences,
+    session: SessionRecord? = null,
+    isDemoMode: Boolean = false,
+    onReauthRequired: (String) -> Unit = {},
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val repository = remember(context) { ProfileRepository(context.applicationContext) }
+    val liveSession = session?.takeIf { !isDemoMode }
+
     var showTimeZones by remember { mutableStateOf(false) }
+    var displayName by remember(liveSession?.did) { mutableStateOf(preferences.displayName) }
+    var loading by remember(liveSession?.did) { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var blueskyPreview by remember(liveSession?.did) { mutableStateOf<ProfileData?>(null) }
+
+    LaunchedEffect(liveSession?.did) {
+        val active = liveSession ?: return@LaunchedEffect
+        loading = true
+        errorMessage = null
+        repository.fetchProfile(active.did).onSuccess { fetched ->
+            if (fetched.handle.isNotBlank()) {
+                preferences.handle = fetched.handle
+            }
+            if (fetched.fromBluesky) {
+                // No Sippy profile exists yet: offer opt-in Bluesky import
+                // without silently overwriting the user's fields.
+                blueskyPreview = fetched
+            } else {
+                blueskyPreview = null
+                if (fetched.displayName.isNotBlank()) {
+                    displayName = fetched.displayName
+                    preferences.displayName = fetched.displayName
+                }
+                if (fetched.timeZone.isNotBlank() && !preferences.autoTimeZone) {
+                    preferences.timeZoneId = fetched.timeZone
+                }
+            }
+        }.onFailure { err ->
+            // If no Sippy profile exists and fetch fell back / failed, try
+            // an explicit Bluesky preview if import hasn't been dismissed.
+            if (!preferences.blueskyImportDismissed) {
+                repository.previewBlueskyImport(active.did).onSuccess { preview ->
+                    if (preview.handle.isNotBlank()) preferences.handle = preview.handle
+                    blueskyPreview = preview
+                }
+            }
+            errorMessage = err.message ?: "Could not load your profile."
+        }
+        loading = false
+    }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
@@ -76,32 +133,51 @@ fun ProfileScreen(
                 }
             },
         )
+        if (loading || saving) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                // The last row is inside the scroll, so the gesture bar is
-                // padding on the content rather than a shrunken viewport.
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (!preferences.blueskyImportDismissed) {
+            val preview = blueskyPreview
+            if (preview != null && !preferences.blueskyImportDismissed) {
                 BlueskyImportCard(
+                    preview = preview,
                     onUse = {
-                        // Nothing of the Bluesky profile can be fetched yet, so
-                        // "Use it" fills the sample name and stops asking.
-                        preferences.displayName = SAMPLE_NAME
+                        if (preview.displayName.isNotBlank()) {
+                            displayName = preview.displayName
+                            preferences.displayName = preview.displayName
+                        }
+                        if (preview.handle.isNotBlank()) {
+                            preferences.handle = preview.handle
+                        }
                         preferences.blueskyImportDismissed = true
+                        blueskyPreview = null
+                        statusMessage = "Imported from Bluesky. Save to publish your Sippy profile."
                     },
-                    onDismiss = { preferences.blueskyImportDismissed = true },
+                    onDismiss = {
+                        preferences.blueskyImportDismissed = true
+                        blueskyPreview = null
+                    },
                 )
             }
-            PhotoBlock(preferences)
+            PhotoBlock(preferences, displayName)
             OutlinedTextField(
-                value = preferences.displayName,
-                onValueChange = { preferences.displayName = it },
+                value = displayName,
+                onValueChange = {
+                    displayName = it
+                    statusMessage = null
+                    errorMessage = null
+                    if (liveSession == null) {
+                        preferences.displayName = it
+                    }
+                },
                 label = { Text("Display name") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
@@ -110,12 +186,15 @@ fun ProfileScreen(
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(
-                "@${preferences.handle}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 4.dp),
-            )
+            val handleLabel = preferences.handle.ifBlank { liveSession?.did.orEmpty() }
+            if (handleLabel.isNotBlank()) {
+                Text(
+                    if (handleLabel.startsWith("did:")) handleLabel else "@$handleLabel",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp),
+                )
+            }
 
             Text(
                 "Time zone",
@@ -177,6 +256,67 @@ fun ProfileScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+
+            if (liveSession != null) {
+                WafflePrimaryButton(
+                    onClick = {
+                        if (saving) return@WafflePrimaryButton
+                        saving = true
+                        statusMessage = null
+                        errorMessage = null
+                        val nameToSave = displayName.trim()
+                        val tzToSave = preferences.timeZone.id
+                        val photoToSave = preferences.photoPath
+                        scope.launch {
+                            val result = repository.saveProfile(
+                                session = liveSession,
+                                displayName = nameToSave,
+                                timeZone = tzToSave,
+                                avatarPhotoPath = photoToSave,
+                            )
+                            saving = false
+                            result.onSuccess { saved ->
+                                preferences.displayName = saved.displayName
+                                displayName = saved.displayName
+                                if (saved.timeZone.isNotBlank() && !preferences.autoTimeZone) {
+                                    preferences.timeZoneId = saved.timeZone
+                                }
+                                statusMessage = "Profile saved."
+                            }.onFailure { err ->
+                                val ex = err as? Exception
+                                if (ex != null && Mobile.isReauthRequired(ex)) {
+                                    onReauthRequired(liveSession.did)
+                                } else {
+                                    errorMessage = err.message ?: "Could not save your profile."
+                                }
+                            }
+                        }
+                    },
+                    enabled = !saving && displayName.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                ) {
+                    Text(if (saving) "Saving…" else "Save profile")
+                }
+            }
+
+            statusMessage?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
+            errorMessage?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
         }
     }
 
@@ -192,10 +332,16 @@ fun ProfileScreen(
     }
 }
 
-private const val SAMPLE_NAME = "Robin"
-
 @Composable
-private fun BlueskyImportCard(onUse: () -> Unit, onDismiss: () -> Unit) {
+private fun BlueskyImportCard(
+    preview: ProfileData,
+    onUse: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val summary = listOfNotNull(
+        preview.displayName.takeIf { it.isNotBlank() },
+        preview.handle.takeIf { it.isNotBlank() }?.let { "@$it" },
+    ).joinToString(" · ").ifBlank { "Your Bluesky name and handle" }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -206,7 +352,7 @@ private fun BlueskyImportCard(onUse: () -> Unit, onDismiss: () -> Unit) {
         Column(Modifier.padding(14.dp)) {
             Text("Use your Bluesky profile?", style = MaterialTheme.typography.titleSmall)
             Text(
-                "$SAMPLE_NAME · photo and name",
+                summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -226,12 +372,10 @@ private fun BlueskyImportCard(onUse: () -> Unit, onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun PhotoBlock(preferences: Preferences) {
+private fun PhotoBlock(preferences: Preferences, displayName: String) {
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
-            // The picker's read grant dies with the process, so the photo is
-            // copied into app storage before it is remembered.
             scope.launch {
                 withContext(Dispatchers.IO) { preferences.importPhoto(uri) }
             }
@@ -244,7 +388,7 @@ private fun PhotoBlock(preferences: Preferences) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Avatar(
-            name = preferences.displayName,
+            name = displayName.ifBlank { preferences.handle.ifBlank { "?" } },
             photoPath = preferences.photoPath,
             size = 78.dp,
         )
@@ -265,7 +409,6 @@ private fun PhotoBlock(preferences: Preferences) {
 @Composable
 private fun TimeZoneSheet(current: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
-    // Sorted once per sheet, not on every keystroke: there are ~600 zones.
     val all = remember { ZoneId.getAvailableZoneIds().sorted() }
     val zones = remember(query) {
         if (query.isBlank()) all else all.filter { it.contains(query, ignoreCase = true) }

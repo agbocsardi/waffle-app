@@ -7,8 +7,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.waffle.android.WaffleApplication
+import app.waffle.android.auth.AuthRepository
+import app.waffle.android.auth.KeyringStore
+import app.waffle.android.auth.KeystoreSigner
+import app.waffle.android.auth.SessionRecord
+import app.waffle.android.upload.UploadScheduler
+import app.waffle.core.mobile.Keyring
+import app.waffle.core.mobile.Listener
+import app.waffle.core.mobile.MediaSource
 import app.waffle.core.mobile.Mobile
+import app.waffle.core.mobile.Session as CoreSession
 import app.waffle.core.mobile.StringList
+import app.waffle.core.mobile.UploadJob as CoreUploadJob
+import app.waffle.core.mobile.UploadManager
 import app.waffle.core.mobile.WaffleClient
 import app.waffle.core.mobile.Conversation as CoreConversation
 import app.waffle.core.mobile.Person as CorePerson
@@ -19,8 +31,8 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -30,10 +42,6 @@ import kotlinx.coroutines.withContext
 // The screens' models, filled from the core's views and nothing else. Every
 // rule (new, your turn, rounds, quiet days, seen state) lives in the core; this
 // file only maps structs and holds the two lists both tabs read.
-//
-// The models are @Immutable (every field is a val of an immutable value), so a
-// reload that returns equal data lets Compose skip the rows that did not change
-// instead of redrawing every screen.
 
 /// One account as a screen shows it. The viewer's name and photo are the
 /// profile's, everyone else's are the core's.
@@ -56,21 +64,30 @@ data class Waffle(
     val author: Person,
     val createdAtMs: Long,
     val durationMs: Long,
-    /// "demo:<clip>.mp4" for a bundled demo clip, else the app's own file
-    /// (spec/core-api.md, wave 3a).
+    /// "demo:<clip>.mp4" for a bundled demo clip, a local file path for a
+    /// local demo recording, or blank for a remote encrypted waffle.
     val localPath: String,
-)
+    /// "encrypted", "plain", "local", or "unknown".
+    val mediaKind: String = MEDIA_KIND_LOCAL,
+    val posterCid: String = "",
+    val aspectWidth: Long = 0L,
+    val aspectHeight: Long = 0L,
+) {
+    val isEncryptedRemote: Boolean get() = mediaKind == MEDIA_KIND_ENCRYPTED
+
+    companion object {
+        const val MEDIA_KIND_ENCRYPTED = "encrypted"
+        const val MEDIA_KIND_PLAIN = "plain"
+        const val MEDIA_KIND_LOCAL = "local"
+    }
+}
 
 @Immutable
 data class Conversation(
     val id: String,
-    /// The core's title rules, already applied: a group's name, or a 1:1's
-    /// peer handle.
     val title: String,
     val kind: Kind,
-    /// Everyone but me, in the core's order.
     val members: List<Person>,
-    /// The effective schedule, bit 0 Sunday (core `DaysMask`).
     val daysMask: Long,
     val sinceMs: Long,
     val latest: Waffle?,
@@ -78,7 +95,6 @@ data class Conversation(
     enum class Kind { Direct, Group }
 }
 
-/// How far into its current round a conversation is (core `Turn`).
 @Immutable
 data class Turn(
     val conversation: Conversation,
@@ -87,7 +103,6 @@ data class Turn(
     val total: Long,
 )
 
-/// One due day's waffles, newest first (core `Round`).
 @Immutable
 data class Round(
     val startMs: Long,
@@ -102,7 +117,6 @@ data class ConversationDetail(
     val rounds: List<Round>,
 )
 
-/// The Today screen at one moment (core `TodayView`).
 @Immutable
 data class TodayData(
     val new: List<Waffle>,
@@ -113,227 +127,482 @@ data class TodayData(
     val recent: List<Waffle>,
 )
 
-/// How far a read of the cache has got. A failed open or seed cannot end on its
-/// own, so the screens have to tell it apart from a read still in flight.
+@Immutable
+data class PendingUpload(
+    val id: String,
+    val conversationId: String,
+    val state: String,
+    val completedSteps: Long,
+    val totalSteps: Long,
+    val createdAtMs: Long,
+    val lastError: String,
+) {
+    val isFailed: Boolean get() = state == "failed" || lastError.isNotBlank()
+}
+
 enum class LoadState { Loading, Loaded, Failed }
 
-/// WaffleStore is the app's one handle on the core's client: it opens the cache,
-/// seeds the demo data, and turns the core's views into the models above. It
-/// holds no rules of its own (AGENTS.md).
+/// WaffleStore is the app's one handle on the core's client and upload queue.
 ///
-/// Every core call blocks, so they all run off the main thread; the results
-/// land in Compose state the screens read.
-class WaffleStore(context: Context, private val preferences: Preferences) {
+/// In live mode (startLive), it wires NewWaffleClient + KeystoreSigner +
+/// per-account cache + Keyring + UploadManager + foreground Sync(). It NEVER
+/// seeds sample data for signed-in accounts.
+///
+/// Explicit demo mode (startDemo) is preserved for Compose previews and tests.
+class WaffleStore(
+    context: Context,
+    private val preferences: Preferences,
+    private val authRepository: AuthRepository? = null,
+    private val keyringStore: KeyringStore = KeyringStore(context.applicationContext.filesDir),
+) {
     private val appContext = context.applicationContext
+    private val coreSetup = appContext as? WaffleApplication
+    private val profileRepository = ProfileRepository(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutex = Mutex()
 
     @Volatile
     private var client: WaffleClient? = null
 
-    /// The viewer of the cache: the signed-in session's DID, or the demo one
-    /// while there is no session to name.
-    var viewerDID: String by mutableStateOf(DEMO_VIEWER_DID)
+    @Volatile
+    private var uploadManager: UploadManager? = null
+
+    @Volatile
+    private var keyring: Keyring? = null
+
+    var viewerDID: String by mutableStateOf("")
         private set
 
-    /// Today and Friends are app-wide state: watching and sending change both,
-    /// and the player and Record read them too.
+    var isDemoMode: Boolean by mutableStateOf(false)
+        private set
+
     var today: TodayData? by mutableStateOf(null)
         private set
+
     var conversations: List<Conversation> by mutableStateOf(emptyList())
         private set
 
-    // What the last read returned, kept so a tap can open the player on its
-    // first frame instead of waiting on another core read: each New
-    // conversation's unseen waffles in the core's play order, and every waffle
-    // the screens have shown, by id. Both are replaced on every read.
+    var pendingUploads: List<PendingUpload> by mutableStateOf(emptyList())
+        private set
+
+    var syncing: Boolean by mutableStateOf(false)
+        private set
+
+    var syncError: String? by mutableStateOf(null)
+        private set
+
+    var loadState: LoadState by mutableStateOf(LoadState.Loading)
+        private set
+
     private var unseenByConversation: Map<String, List<Waffle>> = emptyMap()
     private var publishedKey: ReadKey? = null
     private var shown: Map<String, Waffle> = emptyMap()
 
-    // Every conversation's screen as of the last read, so opening one draws its
-    // rounds on the first frame. Android rounds contain no seen flags,
-    // so watching a clip alone never needs to reload the entire history.
     private val details = mutableStateMapOf<String, ConversationDetail>()
     private var detailsJob: Job? = null
-    // Assign versions under the cache mutex, apply them on main. A watch
-    // can overtake a send on dispatch and must carry its refresh forward.
+    private var syncJob: Job? = null
+    private var profileHydrateJob: Job? = null
+
     private var readVersion = 0L
     private var detailVersion = 0L
     private var appliedVersion = 0L
     private var appliedDetailVersion = 0L
 
-    /// What the screens draw in place of data they do not have yet, or cannot
-    /// get at all.
-    var loadState: LoadState by mutableStateOf(LoadState.Loading)
-        private set
-
-    /// The viewer as the screens draw them: the profile's name and photo.
     val me: Person
-        get() = Person(
-            id = viewerDID,
-            name = preferences.displayName,
-            photoPath = preferences.photoPath,
-            timeZone = preferences.timeZone,
-            handle = preferences.handle,
-        )
+        get() {
+            val resolvedName = preferences.displayName.ifBlank {
+                preferences.handle.ifBlank { viewerDID.ifBlank { "You" } }
+            }
+            return Person(
+                id = viewerDID,
+                name = resolvedName,
+                photoPath = preferences.photoPath,
+                timeZone = preferences.timeZone,
+                handle = preferences.handle.ifBlank { null },
+            )
+        }
 
-    /// The zone the day rules are read in, and every "there" clock is measured
-    /// from: the profile's.
     val zone: ZoneId get() = preferences.timeZone
 
-    // Nothing is seeded or read while signed out: the screens that would show it
-    // are behind the sign-in graph.
-    private var signedIn = false
+    private sealed class ActiveMode {
+        abstract val did: String
 
-    // The viewer start last read for, so a repeated start is a no-op. Not the
-    // open client: prewarm opens that before any viewer is known.
-    private class Session(val did: String)
-    private data class ReadKey(val session: Session, val date: LocalDate, val zoneId: String)
+        class Live(
+            val session: SessionRecord,
+            val onSessionRotated: (SessionRecord) -> Unit,
+            val onReauthRequired: (String) -> Unit,
+        ) : ActiveMode() {
+            override val did: String get() = session.did
+        }
+
+        class Demo(override val did: String) : ActiveMode()
+    }
+
+    private data class ReadKey(val mode: ActiveMode, val date: LocalDate, val zoneId: String)
 
     @Volatile
-    private var session: Session? = null
+    private var activeMode: ActiveMode? = null
 
-    // seededFor is the viewer, day and zone the cache was last seeded for, since
-    // the demo's days are built from all three: any of them changing reseeds,
-    // while a plain refresh does not.
-    private var seededFor: ReadKey? = null
+    // Only used in explicit demo mode to reseed when the day or zone changes.
+    private var demoSeededFor: ReadKey? = null
 
-    /// start follows the session: a signed-in DID opens the client and seeds the
-    /// demo data, a signed-out app drops what it showed.
-    fun start(viewerDID: String?) {
-        signedIn = viewerDID != null
-        if (viewerDID == null) {
-            session = null
-            this.viewerDID = DEMO_VIEWER_DID
-            today = null
-            conversations = emptyList()
-            unseenByConversation = emptyMap()
-            publishedKey = null
-            shown = emptyMap()
-            detailsJob?.cancel()
-            details.clear()
-            loadState = LoadState.Loading
+    /// Starts live-account mode with a real OAuth SessionRecord. Opens a
+    /// per-account cache, attaches the account's PQ Keyring, wires
+    /// NewWaffleClient + UploadManager, reads cached views, and runs Sync().
+    /// Never seeds sample data.
+    fun startLive(
+        session: SessionRecord?,
+        onSessionRotated: (SessionRecord) -> Unit = {},
+        onReauthRequired: (String) -> Unit = {},
+    ) {
+        if (session == null) {
+            stop()
             return
         }
-        if (viewerDID == session?.did) return
-        session = Session(viewerDID)
-        this.viewerDID = viewerDID
-        refresh()
-    }
-
-    /// prewarm opens the core's cache ahead of the first read, so at launch it
-    /// overlaps the session load instead of following it. Opening needs no
-    /// viewer; seeding still waits for start.
-    fun prewarm() {
-        scope.launch(Dispatchers.IO) {
-            mutex.withLock { if (client == null) client = open() }
+        val current = activeMode as? ActiveMode.Live
+        if (current != null && current.session.did == session.did && current.session.keyAlias == session.keyAlias) {
+            return
+        }
+        resetStateForSwitch()
+        val next = ActiveMode.Live(session, onSessionRotated, onReauthRequired)
+        activeMode = next
+        viewerDID = session.did
+        isDemoMode = false
+        preferences.setAccount(session.did, demo = false)
+        loadState = LoadState.Loading
+        scope.launch {
+            val opened = openLiveClients(next)
+            if (!opened) {
+                if (activeMode === next) {
+                    loadState = LoadState.Failed
+                    syncError = "Could not open your account cache."
+                }
+                return@launch
+            }
+            // Show whatever is already cached for this account immediately.
+            publish(onActiveClient(next) { cache -> readViews(cache, next) })
+            refreshPendingUploads(next)
+            // Kick off foreground network sync and best-effort profile hydration.
+            triggerSync(next)
+            hydrateLiveProfile(next)
         }
     }
 
-    /// refresh reloads both tabs from the cache. It is also the foreground hook:
-    /// returning on a new day reseeds, so a phone left open overnight opens on
-    /// today's waffles.
-    fun refresh() {
-        if (!signedIn) return
-        scope.launch { reload() }
-    }
-
-    /// retry is the Today screen's Retry: the same read as refresh, with the
-    /// spinner back while it runs.
-    fun retry() {
-        if (!signedIn) return
+    /// Explicit demo mode for Compose previews and tests only. Ordinary
+    /// signed-in users never call this.
+    fun startDemo(viewerDID: String = DEMO_VIEWER_DID) {
+        val current = activeMode as? ActiveMode.Demo
+        if (current != null && current.did == viewerDID) return
+        resetStateForSwitch()
+        val next = ActiveMode.Demo(viewerDID)
+        activeMode = next
+        this.viewerDID = viewerDID
+        isDemoMode = true
+        preferences.setAccount(viewerDID, demo = true)
         loadState = LoadState.Loading
-        scope.launch { reload() }
+        scope.launch {
+            publish(onActiveClient(next) { cache -> readViews(cache, next) })
+        }
     }
 
-    /// conversation is one conversation as the screens show it, or null when the
-    /// cache does not know it.
+    /// Tears down the active client, upload manager, keyring reference and all
+    /// in-memory state so nothing can leak across sign-out or account switches.
+    fun stop() {
+        resetStateForSwitch()
+        viewerDID = ""
+        isDemoMode = false
+        preferences.setAccount(null, demo = false)
+        loadState = LoadState.Loading
+    }
+
+    private fun resetStateForSwitch() {
+        activeMode = null
+        demoSeededFor = null
+        today = null
+        conversations = emptyList()
+        pendingUploads = emptyList()
+        unseenByConversation = emptyMap()
+        publishedKey = null
+        shown = emptyMap()
+        syncing = false
+        syncError = null
+        detailsJob?.cancel()
+        detailsJob = null
+        syncJob?.cancel()
+        syncJob = null
+        profileHydrateJob?.cancel()
+        profileHydrateJob = null
+        details.clear()
+        val oldClient = client
+        val oldUpload = uploadManager
+        client = null
+        uploadManager = null
+        keyring = null
+        scope.launch(Dispatchers.IO) {
+            mutex.withLock {
+                try { oldClient?.attachKeyring(null) } catch (_: Exception) {}
+                try { oldClient?.close() } catch (_: Exception) {}
+                try { oldUpload?.attachKeyring(null) } catch (_: Exception) {}
+                try { oldUpload?.close() } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /// Foreground refresh hook: in live mode, reloads cache and triggers a
+    /// network Sync(); in demo mode, reloads (reseeding on a new day).
+    fun refresh() {
+        val mode = activeMode ?: return
+        scope.launch {
+            publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+            if (mode is ActiveMode.Live) {
+                refreshPendingUploads(mode)
+                triggerSync(mode)
+            }
+        }
+    }
+
+    /// Retry from an error state.
+    fun retry() {
+        val mode = activeMode ?: return
+        syncError = null
+        if (today == null) loadState = LoadState.Loading
+        scope.launch {
+            if (mode is ActiveMode.Live && client == null) {
+                val opened = openLiveClients(mode)
+                if (!opened) {
+                    if (activeMode === mode) loadState = LoadState.Failed
+                    return@launch
+                }
+            }
+            publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+            if (mode is ActiveMode.Live) {
+                refreshPendingUploads(mode)
+                triggerSync(mode)
+            }
+        }
+    }
+
+    /// Triggers a foreground Sync() for the active live account.
+    fun syncNow() {
+        val mode = activeMode as? ActiveMode.Live ?: return
+        triggerSync(mode)
+    }
+
+    private fun triggerSync(mode: ActiveMode.Live) {
+        if (syncJob?.isActive == true) return
+        syncJob = scope.launch {
+            if (activeMode !== mode) return@launch
+            syncing = true
+            syncError = null
+            val result = withContext(Dispatchers.IO) {
+                val activeClient = mutex.withLock {
+                    if (activeMode !== mode) null else client
+                } ?: return@withContext Result.failure<Unit>(IllegalStateException("Client not open"))
+                runCatching { activeClient.sync() }
+            }
+            if (activeMode !== mode) return@launch
+            syncing = false
+            result.onSuccess {
+                publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+            }.onFailure { err ->
+                Log.w(TAG, "foreground sync failed", err)
+                val ex = err as? Exception
+                if (ex != null && Mobile.isReauthRequired(ex)) {
+                    mode.onReauthRequired(mode.session.did)
+                } else {
+                    syncError = err.message?.takeIf { it.isNotBlank() } ?: "Couldn’t sync right now."
+                    // Keep showing cached views if we have them; if empty, still
+                    // let Today render with the inline error banner instead of spinning.
+                    if (today == null) {
+                        publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hydrateLiveProfile(mode: ActiveMode.Live) {
+        profileHydrateJob?.cancel()
+        profileHydrateJob = scope.launch {
+            val result = profileRepository.fetchProfile(mode.session.did)
+            if (activeMode !== mode) return@launch
+            result.onSuccess { profile ->
+                if (profile.handle.isNotBlank() && preferences.handle.isBlank()) {
+                    preferences.handle = profile.handle
+                }
+                if (!profile.fromBluesky) {
+                    if (profile.displayName.isNotBlank() && preferences.displayName.isBlank()) {
+                        preferences.displayName = profile.displayName
+                    }
+                    if (profile.timeZone.isNotBlank() && !preferences.autoTimeZone) {
+                        preferences.timeZoneId = profile.timeZone
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "profile hydration failed", err)
+            }
+        }
+    }
+
+    private suspend fun openLiveClients(mode: ActiveMode.Live): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (activeMode !== mode) return@withLock false
+            coreSetup?.awaitCoreSetup()
+            val signer = runCatching { KeystoreSigner.open(mode.session.keyAlias) }
+                .onFailure { Log.w(TAG, "could not open KeystoreSigner", it) }
+                .getOrNull() ?: return@withLock false
+            val cacheDir = AccountScope.cacheDir(appContext.filesDir, mode.session.did)
+            cacheDir.mkdirs()
+
+            val listener = object : Listener {
+                override fun sessionChanged(updated: CoreSession?) {
+                    if (updated == null) return
+                    scope.launch {
+                        val persisted = authRepository?.persistRotatedSession(updated, mode.session.keyAlias)
+                            ?: SessionRecord.fromCore(updated, mode.session.keyAlias)
+                        if (activeMode === mode) {
+                            mode.onSessionRotated(persisted)
+                        }
+                    }
+                }
+
+                override fun dataChanged(changeScope: String?) {
+                    scope.launch {
+                        if (activeMode !== mode) return@launch
+                        if (changeScope == "uploads") {
+                            refreshPendingUploads(mode)
+                        } else {
+                            publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+                            refreshPendingUploads(mode)
+                        }
+                    }
+                }
+            }
+
+            val openedClient = runCatching {
+                Mobile.newWaffleClient(
+                    mode.session.toCoreSession(),
+                    signer,
+                    cacheDir.absolutePath,
+                    listener,
+                )
+            }.onFailure { Log.w(TAG, "could not open live WaffleClient", it) }
+                .getOrNull() ?: return@withLock false
+
+            val openedUploads = runCatching {
+                Mobile.newUploadManager(
+                    mode.session.toCoreSession(),
+                    signer,
+                    cacheDir.absolutePath,
+                    listener,
+                )
+            }.onFailure { Log.w(TAG, "could not open UploadManager", it) }
+                .getOrNull()
+
+            val unlockedKeyring = runCatching { keyringStore.loadOrCreate(mode.session.did) }
+                .onFailure { Log.w(TAG, "could not load/create account keyring", it) }
+                .getOrNull()
+
+            if (unlockedKeyring != null) {
+                openedClient.attachKeyring(unlockedKeyring)
+                openedUploads?.attachKeyring(unlockedKeyring)
+            }
+
+            client = openedClient
+            uploadManager = openedUploads
+            keyring = unlockedKeyring
+            true
+        }
+    }
+
     fun conversation(id: String): Conversation? = conversations.firstOrNull { it.id == id }
 
-    /// One conversation's screen as of the last read, or null before it is in.
     fun detailNow(id: String): ConversationDetail? = details[id]
 
-    /// loadDetail reads one conversation's screen now, for a conversation the
-    /// lists have not reached yet.
     suspend fun loadDetail(id: String) {
         readDetail(id)?.let { details[id] = it }
     }
 
-    // readDetail is one conversation's screen: its rounds, newest first.
     private suspend fun readDetail(id: String): ConversationDetail? = withContext(Dispatchers.IO) {
-        val client = client ?: return@withContext null
-        val detail = runCatching { client.conversation(id, nowMs(), zone.id) }
+        val activeClient = client ?: return@withContext null
+        val detail = runCatching { activeClient.conversation(id, nowMs(), zone.id) }
             .onFailure { Log.w(TAG, "could not read conversation $id", it) }
             .getOrNull() ?: return@withContext null
         ConversationDetail(
-            conversation = detail.getConversation().toModel(client),
-            rounds = detail.getRounds().map { it.toModel(client) },
+            conversation = detail.getConversation().toModel(activeClient),
+            rounds = detail.getRounds().map { it.toModel(activeClient) },
         )
     }
 
-    /// The unseen waffles of a conversation on Today's New row as of the last
-    /// read, or null when that read did not include them.
     fun unseenNow(conversationID: String): List<Waffle>? {
         val currentZone = zone
-        val current = session ?: return null
+        val current = activeMode ?: return null
         if (publishedKey != ReadKey(current, LocalDate.now(currentZone), currentZone.id)) return null
         return unseenByConversation[conversationID]
     }
 
-    /// The waffles in the order given if the last read returned all of them,
-    /// else null; the player starts from these and reads the core otherwise.
     fun wafflesNow(ids: List<String>): List<Waffle>? =
         ids.map { shown[it] ?: return null }
 
-    /// unseen is a conversation's New thumbnail: the waffles it opens, in play
-    /// order.
     suspend fun unseen(conversationID: String): List<Waffle> = withContext(Dispatchers.IO) {
-        val client = client ?: return@withContext emptyList()
-        runCatching { client.unseen(conversationID, nowMs(), zone.id) }
+        val activeClient = client ?: return@withContext emptyList()
+        runCatching { activeClient.unseen(conversationID, nowMs(), zone.id) }
             .onFailure { Log.w(TAG, "could not read unseen waffles", it) }
             .getOrNull()
-            ?.map { it.toModel(client) }
+            ?.map { it.toModel(activeClient) }
             .orEmpty()
     }
 
-    /// waffles turns a playlist's IDs into waffles in the order given.
     suspend fun waffles(ids: List<String>): List<Waffle> = withContext(Dispatchers.IO) {
-        val client = client ?: return@withContext emptyList()
+        val activeClient = client ?: return@withContext emptyList()
         val wanted = StringList()
         ids.forEach { wanted.add(it) }
-        client.waffles(wanted)?.map { it.toModel(client) }.orEmpty()
+        activeClient.waffles(wanted)?.map { it.toModel(activeClient) }.orEmpty()
     }
 
-    /// markSeen records watched waffles, which is how the player clears New.
+    /// Records watched waffles. In live mode, saves locally first and pushes
+    /// the conversation readState cursor to the user's personal space via
+    /// MarkSeenAndSync.
     fun markSeen(ids: List<String>) {
         if (ids.isEmpty()) return
+        val mode = activeMode ?: return
         scope.launch {
-            // Seen state is a write like any other, so it and the read that shows
-            // it are one locked step.
-            val views = onCache { cache ->
+            val views = onActiveClient(mode) { cache ->
                 val watched = StringList()
                 ids.forEach { watched.add(it) }
-                runCatching { cache.markSeen(watched) }
-                    .onFailure { Log.w(TAG, "could not mark seen", it) }
-                readViews(cache, seenOnly = true)
+                if (mode is ActiveMode.Live) {
+                    runCatching { cache.markSeenAndSync(watched) }
+                        .onFailure { Log.w(TAG, "markSeenAndSync failed (local state kept)", it) }
+                } else {
+                    runCatching { cache.markSeen(watched) }
+                        .onFailure { Log.w(TAG, "could not mark seen", it) }
+                }
+                readViews(cache, mode, seenOnly = true)
             }
             publish(views)
         }
     }
 
-    /// addLocalWaffle adds the recording the viewer just sent, so the
-    /// conversation leaves Your turn at once. The file must outlive the call:
-    /// it is the only copy of the waffle until sending exists.
-    suspend fun addLocalWaffle(
+    /// Fetches and opens a verified encrypted remote waffle through the core's
+    /// OpenRemoteMedia using the attached account keyring.
+    suspend fun openRemoteMedia(waffleID: String): Result<MediaSource> = withContext(Dispatchers.IO) {
+        val activeClient = client ?: return@withContext Result.failure(
+            IllegalStateException("Sign in to play remote videos."),
+        )
+        runCatching { activeClient.openRemoteMedia(waffleID) }
+    }
+
+    /// Demo-only local waffle insertion. Never called for live signed-in users.
+    suspend fun addDemoLocalWaffle(
         conversationID: String,
         file: File,
         durationMs: Long,
         aspectWidth: Long,
         aspectHeight: Long,
     ): Boolean {
+        val mode = activeMode as? ActiveMode.Demo ?: return false
         var added = false
-        val views = onCache { cache ->
+        val views = onActiveClient(mode) { cache ->
             added = runCatching {
                 cache.addLocalWaffle(
                     conversationID,
@@ -343,47 +612,123 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
                     aspectWidth,
                     aspectHeight,
                 )
-            }.onFailure { Log.w(TAG, "could not add the recording", it) }.isSuccess
-            // The read that reports the send stays in the same locked step as the
-            // write, so a new-day reseed cannot come between them and drop it.
-            readViews(cache)
+            }.onFailure { Log.w(TAG, "could not add demo recording", it) }.isSuccess
+            readViews(cache, mode)
         }
         publish(views)
         return added
     }
 
-    // reload opens the client when it is not open yet, seeds the demo data on a
-    // new viewer or day, then reads both screens from one cache.
-    private suspend fun reload() = publish(onCache { cache -> readViews(cache) })
+    /// Seals staged segmented media via UploadManager.PrepareSend and enqueues
+    /// WorkManager background transfer. Never fakes delivery with AddLocalWaffle.
+    suspend fun queueEncryptedUpload(
+        conversationID: String,
+        stagingDir: File,
+        aspectWidth: Long,
+        aspectHeight: Long,
+    ): Result<String> {
+        val mode = activeMode as? ActiveMode.Live
+            ?: return Result.failure(IllegalStateException("Sign in to send videos."))
+        val result = withContext(Dispatchers.IO) {
+            val manager = mutex.withLock {
+                if (activeMode !== mode) null else uploadManager
+            } ?: return@withContext Result.failure<String>(
+                IllegalStateException("Upload manager is not ready."),
+            )
+            runCatching {
+                manager.prepareSend(
+                    conversationID,
+                    stagingDir.absolutePath,
+                    aspectWidth,
+                    aspectHeight,
+                    null,
+                )
+            }
+        }
+        result.onSuccess {
+            refreshPendingUploads(mode)
+            UploadScheduler.enqueue(appContext, mode.session.did)
+        }.onFailure { err ->
+            val ex = err as? Exception
+            if (ex != null && Mobile.isReauthRequired(ex)) {
+                mode.onReauthRequired(mode.session.did)
+            }
+        }
+        return result
+    }
 
-    // onCache is the one door to the cache: opening it, seeding it, changing it
-    // and reading it back all happen under the same mutex, so a send and a
-    // foreground reseed cannot interleave. Null means the cache could not be had.
-    private suspend fun <T> onCache(block: (WaffleClient) -> T): T? {
-        val current = session ?: return null
+    fun cancelUpload(uploadId: String) {
+        val mode = activeMode as? ActiveMode.Live ?: return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { uploadManager?.cancelUpload(uploadId) }
+                    .onFailure { Log.w(TAG, "could not cancel upload $uploadId", it) }
+            }
+            refreshPendingUploads(mode)
+        }
+    }
+
+    fun retryPendingUploads() {
+        val mode = activeMode as? ActiveMode.Live ?: return
+        UploadScheduler.enqueue(appContext, mode.session.did)
+        refreshPendingUploads(mode)
+    }
+
+    /// Returns upcoming local reminder instants (unix ms) from NextReminders.
+    suspend fun nextReminders(count: Int = 7): List<Long> = withContext(Dispatchers.IO) {
+        val activeClient = client ?: return@withContext emptyList()
+        val list = runCatching { activeClient.nextReminders(nowMs(), zone.id, count.toLong()) }
+            .onFailure { Log.w(TAG, "nextReminders failed", it) }
+            .getOrNull() ?: return@withContext emptyList()
+        (0 until list.len().toInt()).map { list.get(it.toLong()) }
+    }
+
+    private fun refreshPendingUploads(mode: ActiveMode.Live) {
+        scope.launch {
+            val jobs = withContext(Dispatchers.IO) {
+                val manager = mutex.withLock {
+                    if (activeMode !== mode) null else uploadManager
+                } ?: return@withContext emptyList()
+                val list = runCatching { manager.pendingUploads() }.getOrNull()
+                    ?: return@withContext emptyList()
+                (0 until list.len().toInt()).mapNotNull { i ->
+                    list.get(i.toLong())?.toModel()
+                }
+            }
+            if (activeMode === mode) {
+                pendingUploads = jobs
+                if (jobs.any { !it.isFailed }) {
+                    UploadScheduler.enqueue(appContext, mode.session.did)
+                }
+            }
+        }
+    }
+
+    private suspend fun <T> onActiveClient(mode: ActiveMode, block: (WaffleClient) -> T): T? {
         return withContext(Dispatchers.IO) {
             mutex.withLock {
-                if (current !== session) return@withLock null
-                val cache = client ?: open() ?: return@withLock null
-                client = cache
-                if (!seedIfNeeded(cache, current)) return@withLock null
+                if (activeMode !== mode) return@withLock null
+                val cache = when (mode) {
+                    is ActiveMode.Live -> client ?: return@withLock null
+                    is ActiveMode.Demo -> {
+                        val c = client ?: openDemoClient() ?: return@withLock null
+                        client = c
+                        if (!seedDemoIfNeeded(c, mode)) return@withLock null
+                        c
+                    }
+                }
                 block(cache)
             }
         }
     }
 
-    // publish lands one locked read in the screens' state. A read that failed
-    // keeps the last good state rather than blanking it; only a first read with
-    // nothing to fall back on becomes a failure.
     private fun publish(loaded: Loaded?) {
-        if (!signedIn) return
+        val mode = activeMode ?: return
         if (loaded == null) {
-            // Nothing new to show: a cache that cannot be had leaves screens that
-            // already have data alone, and only a first read becomes a failure.
             loadState = if (today == null) LoadState.Failed else LoadState.Loaded
             return
         }
-        if (loaded.key.session !== session || loaded.version <= appliedVersion) return
+        if (loaded.key.mode !== mode || loaded.version <= appliedVersion) return
         appliedVersion = loaded.version
         publishedKey = loaded.key
         loaded.today?.let { today = it }
@@ -397,9 +742,6 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
         loadState = if (today == null) LoadState.Failed else LoadState.Loaded
     }
 
-    // refreshDetails re-reads each conversation's screen after the lists have
-    // landed, one at a time off the lock, so Today never waits on them. A newer
-    // read replaces an older one still running.
     private fun refreshDetails(ids: List<String>) {
         detailsJob?.cancel()
         detailsJob = scope.launch {
@@ -408,13 +750,11 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
         }
     }
 
-    // readViews is the read both tabs come from; call it with the lock held.
-    // It also reads what each New tile opens, in the core's play order, so a
-    // tap on one plays at once (unseenNow).
-    private fun readViews(cache: WaffleClient, seenOnly: Boolean = false): Loaded {
+    private fun readViews(cache: WaffleClient, mode: ActiveMode, seenOnly: Boolean = false): Loaded {
         readVersion++
         if (!seenOnly) detailVersion = readVersion
-        val key = checkNotNull(seededFor)
+        val currentZone = zone
+        val key = ReadKey(mode, LocalDate.now(currentZone), currentZone.id)
         val now = nowMs()
         val today = runCatching { cache.today(now, key.zoneId) }
             .onFailure { Log.w(TAG, "could not read Today", it) }
@@ -460,20 +800,20 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
         }
     }
 
-    private fun open(): WaffleClient? = runCatching {
-        Mobile.openWaffleClient(File(appContext.filesDir, CACHE_DIR).absolutePath)
-    }.onFailure { Log.w(TAG, "could not open the waffle cache", it) }.getOrNull()
+    private fun openDemoClient(): WaffleClient? = runCatching {
+        val dir = AccountScope.demoCacheDir(appContext.filesDir)
+        dir.mkdirs()
+        Mobile.openWaffleClient(dir.absolutePath)
+    }.onFailure { Log.w(TAG, "could not open demo waffle cache", it) }.getOrNull()
 
-    // seedIfNeeded loads the demo data (spec/core-api.md, wave 3a) on launch and
-    // whenever the calendar day has moved on in the viewer's zone.
-    private fun seedIfNeeded(client: WaffleClient, current: Session): Boolean {
+    private fun seedDemoIfNeeded(client: WaffleClient, mode: ActiveMode.Demo): Boolean {
         val currentZone = zone
-        val key = ReadKey(current, LocalDate.now(currentZone), currentZone.id)
-        if (seededFor == key) return true
+        val key = ReadKey(mode, LocalDate.now(currentZone), currentZone.id)
+        if (demoSeededFor == key) return true
         return runCatching {
-            client.loadSample(current.did, preferences.handle, nowMs(), key.zoneId)
+            client.loadSample(mode.did, preferences.handle, nowMs(), key.zoneId)
         }.onSuccess {
-            seededFor = key
+            demoSeededFor = key
             detailVersion = readVersion + 1
         }
             .onFailure { Log.w(TAG, "could not seed the demo data", it) }
@@ -482,7 +822,15 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
 
     private fun nowMs(): Long = System.currentTimeMillis()
 
-    // MARK: - Core models to the screens' models (call off the main thread)
+    private fun CoreUploadJob.toModel(): PendingUpload = PendingUpload(
+        id = getID(),
+        conversationId = getConversationID(),
+        state = getState(),
+        completedSteps = getCompletedSteps(),
+        totalSteps = getTotalSteps(),
+        createdAtMs = getCreatedAtMs(),
+        lastError = getLastError(),
+    )
 
     private fun CoreWaffle.toModel(client: WaffleClient): Waffle = Waffle(
         id = getID(),
@@ -491,6 +839,10 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
         createdAtMs = getCreatedAtMs(),
         durationMs = getDurationMs(),
         localPath = getLocalPath(),
+        mediaKind = getMediaKind().ifBlank { Waffle.MEDIA_KIND_LOCAL },
+        posterCid = getPosterCID(),
+        aspectWidth = getAspectWidth(),
+        aspectHeight = getAspectHeight(),
     )
 
     private fun CoreConversation.toModel(client: WaffleClient): Conversation = Conversation(
@@ -540,25 +892,17 @@ class WaffleStore(context: Context, private val preferences: Preferences) {
             id = getDID(),
             name = displayName.ifBlank { handle.ifBlank { getDID() } },
             photoPath = getAvatarPath().ifBlank { null },
-            // A peer's zone comes from their profile and may not parse.
             timeZone = runCatching { ZoneId.of(getTimeZone()) }.getOrDefault(ZoneOffset.UTC),
             handle = handle.ifBlank { null },
         )
     }
 
-    private companion object {
-        const val TAG = "WaffleStore"
-        // The cache lives beside the app's other files, never in it.
-        const val CACHE_DIR = "waffle-cache"
-
-        // Without a session there is still a viewer to seed, so the screens have
-        // something to draw.
+    companion object {
+        private const val TAG = "WaffleStore"
         const val DEMO_VIEWER_DID = "did:demo:robin"
     }
 }
 
-// The gomobile lists are Len()/Get(i) wrappers; these turn one into a Kotlin
-// list of whatever the caller maps it to.
 private fun <T> app.waffle.core.mobile.WaffleList.map(transform: (CoreWaffle) -> T): List<T> =
     (0 until len().toInt()).map { transform(get(it.toLong())) }
 

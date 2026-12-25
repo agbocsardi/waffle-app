@@ -51,6 +51,7 @@ import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.AvatarStack
 import app.waffle.android.ui.components.VideoThumbnail
 import app.waffle.android.ui.theme.Rec
+import app.waffle.android.ui.today.PendingUploadCard
 import java.time.Instant
 import java.time.ZoneId
 
@@ -88,6 +89,7 @@ fun ConversationScreen(
             ?: store.conversation(conversationID)
             ?: return@Column
         val rounds = detail?.rounds.orEmpty()
+        val convUploads = store.pendingUploads.filter { it.conversationId == conversation.id }
         LazyColumn(
             // The last round has to clear the gesture bar, so its padding is
             // part of the content, not the viewport.
@@ -97,6 +99,14 @@ fun ConversationScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             item { Header(store, conversation) }
+            items(convUploads, key = { it.id }) { upload ->
+                PendingUploadCard(
+                    title = "Sending to ${conversation.title}",
+                    upload = upload,
+                    onRetry = { store.retryPendingUploads() },
+                    onCancel = { store.cancelUpload(upload.id) },
+                )
+            }
             items(rounds, key = { it.startMs }) { round ->
                 RoundSection(
                     store = store,

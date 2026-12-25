@@ -59,9 +59,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource as ExoMediaSource
 import androidx.media3.ui.compose.PlayerSurface
 import androidx.media3.ui.compose.state.rememberPresentationState
 import app.waffle.android.data.Conversation
@@ -72,14 +75,24 @@ import app.waffle.android.data.recordedTimeText
 import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.CopyIcon
 import app.waffle.android.ui.components.VideoPoster
+import app.waffle.android.ui.components.WaffleSecondaryButton
 import app.waffle.android.ui.theme.Honey
 import java.time.Duration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /// One line of notes, stamped with where the video was when it was typed and,
 /// for a group, who was on screen.
 data class Note(val stamp: String, val text: String, val sender: String)
+
+/// One resolved playlist entry: either a verified remote encrypted HLS source
+/// opened via core OpenRemoteMedia or a local/demo progressive clip.
+internal data class ResolvedWaffleMedia(
+    val waffle: Waffle,
+    val mediaSource: ExoMediaSource,
+)
 
 /// PlayerState owns the ExoPlayer and the little bit of state the screen draws:
 /// which waffle is up, how far in it is, whether it is playing and whether the
@@ -89,6 +102,7 @@ class PlayerState(
     context: Context,
     private val store: WaffleStore,
     val waffles: List<Waffle>,
+    mediaSources: List<ExoMediaSource>,
 ) {
     val player: ExoPlayer
 
@@ -101,6 +115,8 @@ class PlayerState(
     var playing by mutableStateOf(false)
         private set
     var ended by mutableStateOf(false)
+        private set
+    var playbackError by mutableStateOf<String?>(null)
         private set
 
     private var lastIndex = 0
@@ -117,6 +133,7 @@ class PlayerState(
             }
             lastIndex = now
             index = now
+            playbackError = null
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -132,6 +149,10 @@ class PlayerState(
                 C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             }
         }
+
+        override fun onPlayerError(error: PlaybackException) {
+            playbackError = error.cause?.message ?: error.message ?: "Playback failed."
+        }
     }
 
     init {
@@ -145,7 +166,7 @@ class PlayerState(
                     .build(),
                 true,
             )
-            setMediaItems(waffles.map { MediaItem.fromUri(it.mediaUri()) })
+            setMediaSources(mediaSources)
             addListener(listener)
             prepare()
             playWhenReady = true
@@ -238,7 +259,91 @@ fun PlayerScreen(
         return
     }
 
-    val state = remember(items) { PlayerState(context.applicationContext, store, items) }
+    var retryNonce by remember(items) { mutableStateOf(0) }
+    var resolved by remember(items, retryNonce) { mutableStateOf<List<ResolvedWaffleMedia>?>(null) }
+    var openError by remember(items, retryNonce) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(items, retryNonce) {
+        openError = null
+        val appContext = context.applicationContext
+        val progressiveFactory = DefaultMediaSourceFactory(appContext)
+        val built = mutableListOf<ResolvedWaffleMedia>()
+        var failure: String? = null
+        for ((idx, waffle) in items.withIndex()) {
+            if (waffle.isEncryptedRemote) {
+                val opened = store.openRemoteMedia(waffle.id)
+                val coreSource = opened.getOrElse { err ->
+                    failure = err.message ?: "Couldn’t open encrypted video."
+                    break
+                }
+                val hls = withContext(Dispatchers.IO) {
+                    encryptedHlsMediaSource(coreSource, uriHost = "waffle-$idx")
+                }
+                built += ResolvedWaffleMedia(waffle, hls)
+            } else if (waffle.localPath.isNotBlank()) {
+                val progressive = progressiveFactory.createMediaSource(MediaItem.fromUri(waffle.mediaUri()))
+                built += ResolvedWaffleMedia(waffle, progressive)
+            } else {
+                failure = "This video cannot be played on this device."
+                break
+            }
+        }
+        if (failure != null) {
+            openError = failure
+        } else {
+            resolved = built
+        }
+    }
+
+    LightSystemBarIcons()
+
+    val playable = resolved
+    if (playable == null) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            CloseDisc(
+                onClick = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    openError ?: "Opening video…",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (openError != null) {
+                    WaffleSecondaryButton(
+                        onClick = { retryNonce++ },
+                        onDark = true,
+                    ) {
+                        Text("Retry")
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val state = remember(playable) {
+        PlayerState(
+            context = context.applicationContext,
+            store = store,
+            waffles = playable.map { it.waffle },
+            mediaSources = playable.map { it.mediaSource },
+        )
+    }
     val lifecycleOwner = context.lifecycleOwnerOrNull()
     val notes = remember { mutableStateListOf<Note>() }
     val field = rememberTextFieldState()
@@ -250,8 +355,6 @@ fun PlayerScreen(
     var pausedForTyping by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
     var showAfter by rememberSaveable { mutableStateOf(false) }
-
-    LightSystemBarIcons()
 
     DisposableEffect(state) {
         onDispose { state.release() }
@@ -349,8 +452,18 @@ fun PlayerScreen(
         // it, drawn the way the clip will be, so opening the player (or moving
         // to the next waffle) shows the picture at once instead of black.
         val presentation = rememberPresentationState(state.player)
-        if (presentation.coverSurface) {
+        if (presentation.coverSurface && waffle.localPath.isNotBlank()) {
             VideoPoster(waffle.localPath, Modifier.fillMaxSize())
+        }
+        state.playbackError?.let { err ->
+            Text(
+                err,
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp),
+            )
         }
         // The shade keeps white chrome readable over a bright clip without
         // tinting the middle of the picture (design/sketches/main-loop.html).

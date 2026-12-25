@@ -52,6 +52,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.waffle.android.BuildConfig
+import app.waffle.android.data.AccountScope
 import app.waffle.android.data.Conversation
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.data.localTimeThere
@@ -60,7 +61,9 @@ import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.components.WaffleSecondaryButton
 import app.waffle.android.ui.theme.Honey
 import app.waffle.android.ui.theme.Rec
+import app.waffle.android.upload.MediaStaging
 import java.io.File
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,6 +82,7 @@ fun RecordScreen(
 ) {
     // A file, not a boolean: the review screen plays it back, and leaving without
     // sending deletes it, the same way notes die with the player.
+    val context = LocalContext.current
     val recorded = remember { mutableStateOf<File?>(null) }
     val scope = rememberCoroutineScope()
     var sending by remember { mutableStateOf(false) }
@@ -113,21 +117,56 @@ fun RecordScreen(
                 sending = true
                 problem = null
                 scope.launch {
-                    // Handing the file to the core's cache keeps it; the screen no
-                    // longer owns it and must not delete it on the way out.
-                    val added = store.addLocalWaffle(
-                        conversationID = conversation.id,
-                        file = file,
-                        durationMs = durationMs,
-                        aspectWidth = width,
-                        aspectHeight = height,
+                    if (store.isDemoMode) {
+                        val added = store.addDemoLocalWaffle(
+                            conversationID = conversation.id,
+                            file = file,
+                            durationMs = durationMs,
+                            aspectWidth = width,
+                            aspectHeight = height,
+                        )
+                        sending = false
+                        if (added) {
+                            recorded.value = null
+                            onSent()
+                        } else {
+                            problem = "That demo waffle could not be saved. Try again."
+                        }
+                        return@launch
+                    }
+
+                    val stagingDir = AccountScope.stagingDir(
+                        context.applicationContext.filesDir,
+                        store.viewerDID,
+                        UUID.randomUUID().toString(),
                     )
+                    val staged = MediaStaging.stageToFmp4(
+                        inputFile = file,
+                        stagingDir = stagingDir,
+                        fallbackAspectWidth = width,
+                        fallbackAspectHeight = height,
+                    )
+                    val stagedResult = staged.getOrElse { err ->
+                        sending = false
+                        problem = err.message ?: "Could not prepare video segments for upload."
+                        return@launch
+                    }
+                    val queued = store.queueEncryptedUpload(
+                        conversationID = conversation.id,
+                        stagingDir = stagedResult.stagingDir,
+                        aspectWidth = stagedResult.aspectWidth.takeIf { it > 0L } ?: width,
+                        aspectHeight = stagedResult.aspectHeight.takeIf { it > 0L } ?: height,
+                    )
+                    // UploadManager.PrepareSend has sealed and persisted blobs
+                    // into cacheDir/uploads/<jobID>; clean up the staging dir.
+                    withContext(Dispatchers.IO) { stagedResult.stagingDir.deleteRecursively() }
                     sending = false
-                    if (added) {
+                    queued.onSuccess {
                         recorded.value = null
+                        withContext(Dispatchers.IO) { file.delete() }
                         onSent()
-                    } else {
-                        problem = "That waffle could not be saved. Try sending it again."
+                    }.onFailure { err ->
+                        problem = err.message ?: "Could not queue encrypted upload. Try again."
                     }
                 }
             },

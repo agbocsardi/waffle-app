@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import app.waffle.android.auth.AuthUiState
 import app.waffle.android.auth.AuthViewModel
 import app.waffle.android.auth.OAuthConfig
+import app.waffle.android.auth.SessionRecord
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.SignedInNav
@@ -43,6 +44,8 @@ class MainActivity : ComponentActivity() {
                     preferences = preferences,
                     onSignIn = viewModel::signIn,
                     onSignOut = viewModel::signOut,
+                    onSessionRotated = viewModel::onSessionRotated,
+                    onReauthRequired = viewModel::onReauthRequired,
                     onOpenUrl = ::openCustomTab,
                 )
             }
@@ -58,8 +61,7 @@ class MainActivity : ComponentActivity() {
         handleCallback(intent)
     }
 
-    // Returning to the foreground reloads the screens; on a new day the store
-    // reseeds the demo data first, so the app never shows yesterday's waffles.
+    // Returning to the foreground refreshes cached views and runs foreground Sync().
     override fun onStart() {
         super.onStart()
         store.refresh()
@@ -92,8 +94,8 @@ class MainActivity : ComponentActivity() {
 }
 
 // WaffleApp picks the signed-out or signed-in graph from the auth state: a null
-// did means onboarding, a did means the two tabs. The store and preferences are
-// passed in so previews never touch the Application.
+// session means onboarding, a real SessionRecord starts live sync mode (never
+// sample data).
 @Composable
 fun WaffleApp(
     state: AuthUiState,
@@ -101,21 +103,34 @@ fun WaffleApp(
     preferences: Preferences,
     onSignIn: (String) -> Unit,
     onSignOut: () -> Unit,
+    onSessionRotated: (SessionRecord) -> Unit = {},
+    onReauthRequired: (String) -> Unit = {},
     onOpenUrl: (String) -> Unit,
 ) {
-    // The session decides whose cache the screens read: opening the core client
-    // and seeding it run off the main thread inside the store.
-    LaunchedEffect(state.did) { store.start(state.did) }
+    LaunchedEffect(state.session?.did, state.session?.keyAlias) {
+        val session = state.session
+        if (session != null) {
+            store.startLive(
+                session = session,
+                onSessionRotated = onSessionRotated,
+                onReauthRequired = onReauthRequired,
+            )
+        } else {
+            store.stop()
+        }
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when {
             !state.loaded -> LoadingIndicator()
-            state.did != null -> SignedInNav(
+            state.did != null && state.session != null -> SignedInNav(
                 store = store,
                 preferences = preferences,
+                session = state.session,
                 pdsUrl = state.pdsUrl,
                 busy = state.busy,
                 notice = state.notice,
                 onSignOut = onSignOut,
+                onReauthRequired = onReauthRequired,
             )
             else -> SignedOutNav(
                 busy = state.busy,

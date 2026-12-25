@@ -38,6 +38,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.waffle.android.BuildConfig
+import app.waffle.android.auth.SessionRecord
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.ui.components.FriendsIcon
@@ -147,10 +148,12 @@ fun SignedOutNav(
 fun SignedInNav(
     store: WaffleStore,
     preferences: Preferences,
+    session: SessionRecord? = null,
     pdsUrl: String?,
     busy: Boolean,
     notice: String?,
     onSignOut: () -> Unit,
+    onReauthRequired: (String) -> Unit = {},
 ) {
     val navController = rememberNavController()
     var showInvite by rememberSaveable { mutableStateOf(false) }
@@ -217,6 +220,9 @@ fun SignedInNav(
         composable(Routes.Profile) {
             ProfileScreen(
                 preferences = preferences,
+                session = session,
+                isDemoMode = store.isDemoMode,
+                onReauthRequired = onReauthRequired,
                 onBack = { navController.popBackStack() },
             )
         }
@@ -292,7 +298,10 @@ fun SignedInNav(
     // is up means switching tabs never waits for a decode.
     val context = LocalContext.current
     LaunchedEffect(store.conversations) {
-        prefetchVideoFrames(context, store.conversations.mapNotNull { it.latest?.localPath })
+        prefetchVideoFrames(
+            context,
+            store.conversations.mapNotNull { it.latest?.localPath?.takeIf(String::isNotBlank) },
+        )
     }
     // The camera service takes a moment to connect the first time, and Record
     // is the app's main action: connecting while Today is up makes the first

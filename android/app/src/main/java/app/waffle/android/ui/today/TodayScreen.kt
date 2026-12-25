@@ -21,8 +21,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import app.waffle.android.R
 import app.waffle.android.data.Conversation
 import app.waffle.android.data.LoadState
+import app.waffle.android.data.PendingUpload
 import app.waffle.android.data.TodayData
 import app.waffle.android.data.Turn
 import app.waffle.android.data.Waffle
@@ -94,6 +98,29 @@ fun TodayScreen(
         contentPadding = PaddingValues(bottom = 28.dp),
     ) {
         item { Header(store, onOpenSettings) }
+        if (store.syncing) {
+            item {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+        }
+        store.syncError?.let { err ->
+            item { SyncErrorBanner(message = err, onRetry = { store.syncNow() }) }
+        }
+        if (store.pendingUploads.isNotEmpty()) {
+            item { SectionLabel("Sending", "${store.pendingUploads.size}") }
+            items(store.pendingUploads, key = { it.id }) { upload ->
+                PendingUploadCard(
+                    title = store.conversation(upload.conversationId)?.title ?: "Video",
+                    upload = upload,
+                    onRetry = { store.retryPendingUploads() },
+                    onCancel = { store.cancelUpload(upload.id) },
+                )
+            }
+        }
         if (today.quiet) {
             item { QuietDay(today, store.zone) }
             if (today.recent.isNotEmpty()) {
@@ -135,6 +162,88 @@ fun TodayScreen(
                         onOpen = { onOpenConversation(turn.conversation) },
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncErrorBanner(message: String, onRetry: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRetry) { Text("Retry") }
+        }
+    }
+}
+
+@Composable
+internal fun PendingUploadCard(
+    title: String,
+    upload: PendingUpload,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val detail = when {
+                        upload.isFailed -> upload.lastError.ifBlank { "Upload failed" }
+                        upload.totalSteps > 0L ->
+                            "Uploading step ${upload.completedSteps} of ${upload.totalSteps}"
+                        else -> "Queued for upload"
+                    }
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (upload.isFailed) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                if (upload.isFailed) {
+                    TextButton(onClick = onRetry) { Text("Retry") }
+                }
+                TextButton(onClick = onCancel) { Text("Cancel") }
+            }
+            if (!upload.isFailed && upload.totalSteps > 0L) {
+                LinearProgressIndicator(
+                    progress = { (upload.completedSteps.toFloat() / upload.totalSteps.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
