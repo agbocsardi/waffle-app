@@ -17,7 +17,8 @@
 //
 // Covered requests and shapes:
 //   - Destination origin must be a configured fixture PDS origin (pds-a or
-//     pds-b), and the request path must start with /xrpc/com.atproto.*.
+//     pds-b), and the request path must be exactly /xrpc/<nsid> with an NSID
+//     starting com.atproto. (no extra segments, slashes, or dot segments).
 //     The atgrp group host origin is NEVER rewritten, even for com.atproto
 //     calls (DeleteSpace/AdmitMember/EjectMember's com.atproto.space.*
 //     requests go to the group host and use core at:space refs there).
@@ -31,7 +32,11 @@
 // Snowglobe atgrp group host expects core at:space refs in
 // getGroupAuth/deleteSpace/AdmitMember/EjectMember), and requests to the
 // group host's com.atproto.* endpoints are skipped by the host allowlist.
-// Auth endpoints and app.bsky endpoints are untouched too.
+// Auth endpoints and app.bsky endpoints are untouched too. A group host origin
+// must therefore be DISTINCT from every fixture PDS origin: if they overlap,
+// the transport cannot tell a group-host com.atproto call from a PDS call, so
+// the fixture rejects overlapping normalized origins instead of accepting
+// them silently.
 //
 // Rewrite semantics and limits: JSON bodies are decoded into Go values and
 // re-encoded only when a rewrite occurred; that is semantically lossless JSON
@@ -100,17 +105,42 @@ func snowglobeShimOriginString(raw string) string {
 		return ""
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
 		return ""
 	}
-	return strings.ToLower(parsed.Scheme + "://" + parsed.Host)
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
+func snowglobeShimPath(path string) bool {
+	const xrpcPrefix = "/xrpc/"
+	if !strings.HasPrefix(path, xrpcPrefix) {
+		return false
+	}
+	nsid := strings.TrimPrefix(path, xrpcPrefix)
+	if nsid == "" || nsid == "." || nsid == ".." || strings.ContainsAny(nsid, "/\\") || strings.Contains(nsid, "..") {
+		return false
+	}
+	const nsidPrefix = "com.atproto."
+	return strings.HasPrefix(nsid, nsidPrefix) && len(nsid) > len(nsidPrefix)
 }
 
 func (t *snowglobeShimTransport) shims(req *http.Request) bool {
-	if req == nil || req.URL == nil || !t.origins[strings.ToLower(req.URL.Scheme+"://"+req.URL.Host)] {
+	if req == nil || req.URL == nil || !t.origins[snowglobeShimOriginString(req.URL.Scheme+"://"+req.URL.Host)] {
 		return false
 	}
-	return strings.HasPrefix(req.URL.Path, "/xrpc/com.atproto.")
+	return snowglobeShimPath(req.URL.Path)
 }
 
 func (t *snowglobeShimTransport) CloseIdleConnections() {

@@ -184,9 +184,15 @@ func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 		groupHosts: make(map[string]bool),
 	}
 	for _, host := range strings.Split(os.Getenv("WAFFLE_SNOWGLOBE_GROUP_HOST"), ",") {
-		if host = strings.TrimSpace(host); host != "" {
-			f.groupHosts[host] = true
+		host = strings.TrimSpace(host)
+		if host == "" {
+			continue
 		}
+		normalized, err := f.normalizeGroupHost(host)
+		if err != nil {
+			t.Fatalf("snowglobe fixture: WAFFLE_SNOWGLOBE_GROUP_HOST: %v", err)
+		}
+		f.groupHosts[normalized] = true
 	}
 	t.Cleanup(func() {
 		if err := f.Close(); err != nil {
@@ -374,6 +380,46 @@ func (f *SnowglobeFixture) EnsurePersonalSpace(ctx context.Context, account *Sno
 	return err
 }
 
+// normalizeGroupHost normalizes an atgrp host origin and rejects an origin
+// that overlaps either fixture PDS origin. A group host sharing a PDS origin
+// cannot be shimmed safely: the transport cannot tell group-host com.atproto
+// calls from PDS calls on the same origin.
+func (f *SnowglobeFixture) normalizeGroupHost(hostURL string) (string, error) {
+	normalized := snowglobeShimOriginString(hostURL)
+	if normalized == "" {
+		return "", fmt.Errorf("invalid group host URL %q", hostURL)
+	}
+	for _, pds := range []string{f.PDSA, f.PDSB} {
+		if pdsNormalized := snowglobeShimOriginString(pds); pdsNormalized != "" && normalized == pdsNormalized {
+			return "", fmt.Errorf("group host %q overlaps fixture PDS origin %q; point group host at a distinct origin", hostURL, pds)
+		}
+	}
+	return normalized, nil
+}
+
+// ValidateGroupHost reports whether hostURL is a valid group host distinct
+// from both fixture PDS origins.
+func (f *SnowglobeFixture) ValidateGroupHost(hostURL string) error {
+	if f == nil {
+		return errors.New("mobile: snowglobe fixture is not initialized")
+	}
+	_, err := f.normalizeGroupHost(hostURL)
+	return err
+}
+
+// SetGroupHost configures account's WaffleClient to use hostURL after checking
+// that its normalized origin is valid and distinct from both fixture PDSes.
+func (f *SnowglobeFixture) SetGroupHost(account *SnowglobeAccount, hostURL string) error {
+	if f == nil || account == nil || account.Client == nil {
+		return errors.New("mobile: snowglobe fixture SetGroupHost needs an initialized account")
+	}
+	normalized, err := f.normalizeGroupHost(hostURL)
+	if err != nil {
+		return err
+	}
+	return account.Client.SetGroupHost(normalized)
+}
+
 // TrackGroupHost adds a group-host origin to reconciliation (for hosts not
 // set through a fixture WaffleClient.SetGroupHost). WAFFLE_SNOWGLOBE_GROUP_HOST
 // may carry a comma-separated list for startup reconciliation too.
@@ -382,11 +428,15 @@ func (f *SnowglobeFixture) TrackGroupHost(hostURL string) {
 	if hostURL == "" {
 		f.t.Fatalf("snowglobe fixture: TrackGroupHost needs a host URL")
 	}
+	normalized, err := f.normalizeGroupHost(hostURL)
+	if err != nil {
+		f.t.Fatalf("snowglobe fixture: TrackGroupHost: %v", err)
+	}
 	f.mu.Lock()
 	if f.groupHosts == nil {
 		f.groupHosts = make(map[string]bool)
 	}
-	f.groupHosts[hostURL] = true
+	f.groupHosts[normalized] = true
 	f.mu.Unlock()
 }
 
@@ -669,9 +719,15 @@ func (f *SnowglobeFixture) configuredGroupHosts() []string {
 		account.Client.remote.mu.Lock()
 		host := strings.TrimSpace(account.Client.remote.groupHost)
 		account.Client.remote.mu.Unlock()
-		if host != "" {
-			hosts[host] = true
+		if host == "" {
+			continue
 		}
+		normalized, err := f.normalizeGroupHost(host)
+		if err != nil {
+			f.warnf("ignoring client group host %q: %v", host, err)
+			continue
+		}
+		hosts[normalized] = true
 	}
 	out := make([]string, 0, len(hosts))
 	for host := range hosts {
@@ -1006,7 +1062,7 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 		if host == "" {
 			continue
 		}
-		if err := f.Alice.Client.SetGroupHost(host); err != nil {
+		if err := f.SetGroupHost(f.Alice, host); err != nil {
 			t.Fatalf("SetGroupHost(%s): %v", host, err)
 		}
 		groupSpace, err := f.Alice.Client.CreateGroup("Fixture group ops", 1<<3)

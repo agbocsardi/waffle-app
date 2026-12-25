@@ -97,10 +97,17 @@ two-way transport shim: the current Snowglobe spaces-alpha PDS validates
 space-references as `at://<did>/space/<type>/<key>`, while the production core
 and spec use `at:space/<did>/<type>/<key>`. Exact shim scope:
 - Destination origin must be a fixture PDS origin (`pds-a` or `pds-b`) AND
-  the request path must start with `/xrpc/com.atproto.*`, for both request and
-  JSON response. The atgrp group host origin is NEVER rewritten, even for its
+  the request path must be exactly `/xrpc/<nsid>` (one NSID segment starting
+  `com.atproto.`, no extra slashes or dot segments), for both request and JSON
+  response. The atgrp group host origin is NEVER rewritten, even for its
   `com.atproto.space.*` calls (`DeleteSpace`/`AdmitMember`/`EjectMember` go to
-  the group host with core `at:space` refs).
+  the group host with core `at:space` refs). Because the shim cannot tell PDS
+  calls from group-host calls on the same origin, the fixture rejects group
+  host origins that overlap a fixture PDS origin after normalization
+  (`WAFFLE_SNOWGLOBE_GROUP_HOST`, `TrackGroupHost`, and fixture `SetGroupHost`
+  return a clear error); use those fixture APIs rather than setting an
+  overlapping host directly on a `WaffleClient` (direct overlap is unsupported
+  and warned/skipped during cleanup).
 - Query key exactly `space` on those requests (enumerated from core call
   sites; it is the only query key carrying a space ref).
 - JSON string values whose entire value is a space ref or record URI under a
