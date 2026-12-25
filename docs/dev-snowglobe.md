@@ -22,6 +22,54 @@ only, and the CA is never committed.
 The proxy allows those hosts and refuses everything else, so a device proxy
 cannot be used for the callback host: see the app-link note for Android.
 
+## Two-account Go fixture
+
+Live tests that need two accounts on different PDSes use the test-only fixture
+in `core/mobile/snowglobe_fixture_test.go` (build tag `snowglobe`).
+`scripts/snowglobe-fixture-accounts [env-file]` provisions its deterministic
+disposable accounts with Snowglobe's own `snowglobe account` command:
+`sippy-fixture-a` on `pds-a` (prefix `WAFFLE_SNOWGLOBE_ALICE`) and
+`sippy-fixture-b` on `pds-b` (prefix `WAFFLE_SNOWGLOBE_BOB`). Run it from the
+folder with `snowglobe.yml`, or set `SNOWGLOBE_DIR`; set `SNOWGLOBE_BIN` when
+the CLI is not on `PATH`. It writes a mode-0600 env file (default
+`${XDG_STATE_HOME:-$HOME/.local/state}/sippy/snowglobe-fixture.env`) and prints
+only its path and the account DIDs, never passwords. Load it and add the
+network settings outside it:
+
+```bash
+scripts/snowglobe-fixture-accounts # or pass env-file
+set -a; . "$HOME/.local/state/sippy/snowglobe-fixture.env"; set +a
+export WAFFLE_SNOWGLOBE_PROXY=http://100.114.42.125:1080
+export WAFFLE_SNOWGLOBE_CA=/path/to/snowglobe-ca.crt
+```
+
+The env file carries `_HANDLE`, `_IDENTIFIER`, `_DID`, `_PASSWORD` and `_PDS`
+for both prefixes. Rerunning the script finds the same accounts through
+`snowglobe account`; keep the env file, because it holds the generated
+passwords.
+
+`NewSnowglobeFixture(t)` skips without `WAFFLE_SNOWGLOBE_PROXY`; otherwise it
+requires `WAFFLE_SNOWGLOBE_CA`, the Alice/Bob identifiers (or handles) and
+passwords, and honours optional `WAFFLE_PLC_URL`, `WAFFLE_SNOWGLOBE_PDS_A` and
+`_PDS_B`. It signs each account in through the mobile `OAuthClient` over a
+test-only loopback public client, because Snowglobe's spaces-alpha PDS checks
+explicit `space:` permissions that the production native client metadata does
+not declare. The returned fixture has `Alice` and `Bob` (each with `Identifier`,
+`DID`, `Session`, `Signer`, `OAuth`, `Coordinator` and a `WaffleClient` on an
+empty cache), both PDS addresses (`PDSA`, `PDSB`), `Spaces` and `HTTP`.
+
+Register spaces and records a test creates with `TrackSpace` and `TrackRecord`;
+`Close` (also registered with `t.Cleanup`) deletes tracked records then spaces
+best-effort, signs both accounts out through `OAuthClient.SignOut` so their
+refresh tokens are revoked, closes clients and clears `SetDevNetwork`.
+
+Teardown does not delete the accounts: `snowglobe account` has no delete
+command and the fixture has no Snowglobe admin credentials, so reruns reuse
+the same deterministic accounts. Removing them requires the Snowglobe admin
+API or `snowglobe down -v`; deleting the env file loses the login for those
+names. Record/space deletion is best-effort and failures are logged rather
+than failing the test. Blobs are left to the PDS's own retention (`spec/media.md`).
+
 ## How the apps reach it
 
 Both platforms call, before the first OAuth client exists (spec §4):
