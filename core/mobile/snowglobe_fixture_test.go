@@ -21,7 +21,6 @@ import (
 	"net/url"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -763,7 +762,6 @@ func (f *SnowglobeFixture) groupHostAccount(ctx context.Context, acct spaces.Acc
 	query := url.Values{
 		"aud": {hostDID},
 		"lxm": {lxm},
-		"exp": {strconv.FormatInt(time.Now().Add(60*time.Second).Unix(), 10)},
 	}
 	var out struct {
 		Token string `json:"token"`
@@ -1031,12 +1029,12 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 		t.Fatalf("create tracked fixture space: %v", err)
 	}
 	f.TrackSpace(f.Alice, spaceURI)
-	now := time.Now().UTC()
+	const fixtureTimestamp = "2026-12-25T12:00:00Z"
 	settings := waffle.SettingsRecord{
 		Type:      waffle.CollectionSettings,
 		Title:     "Shim bookmark round-trip",
 		Days:      []int{3},
-		UpdatedAt: now.Format(time.RFC3339Nano),
+		UpdatedAt: fixtureTimestamp,
 	}
 	if err := settings.Validate(); err != nil {
 		t.Fatalf("fixture settings record: %v", err)
@@ -1052,7 +1050,7 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 	bookmark := waffle.BookmarkRecord{
 		Type:     waffle.CollectionBookmark,
 		Space:    spaceURI,
-		JoinedAt: now.Format(time.RFC3339Nano),
+		JoinedAt: fixtureTimestamp,
 		Kind:     waffle.KindGroup,
 	}
 	if err := bookmark.Validate(); err != nil {
