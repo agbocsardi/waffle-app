@@ -668,6 +668,220 @@ func cloneInts(in []int) []int {
 	return append([]int(nil), in...)
 }
 
+func weekdaysFromInts(days []int) []time.Weekday {
+	if len(days) == 0 {
+		return nil
+	}
+	out := make([]time.Weekday, 0, len(days))
+	for _, day := range days {
+		out = append(out, time.Weekday(day))
+	}
+	return out
+}
+
+func validMemberDID(did string) bool {
+	return strings.HasPrefix(strings.ToLower(did), "did:") &&
+		len(did) > len("did:") &&
+		!strings.ContainsAny(did, " \t\r\n/")
+}
+
+func (e *SyncEngine) inspectConversation(ctx context.Context, actor spaces.Account, space, ownerDID string, memberHints []string) (Kind, SettingsRecord, bool, []string, error) {
+	cred, err := e.PDS.GetSpaceCredential(ctx, actor, space, e.Signer)
+	if err != nil {
+		return "", SettingsRecord{}, false, nil, fmt.Errorf("waffle: conversation credential: %w", err)
+	}
+	members := e.discoverMembers(ctx, actor, space, ownerDID, cred, memberHints)
+	var entries []MemberSettings
+	for _, member := range members {
+		records, err := e.listAll(ctx, cred, member, CollectionSettings)
+		if err != nil {
+			if ignorableSpaceError(err) {
+				continue
+			}
+			return "", SettingsRecord{}, false, nil, err
+		}
+		for _, record := range records {
+			if rec, valid := decodeSettings(record.Value); valid {
+				entries = append(entries, MemberSettings{DID: member, Record: rec})
+			}
+		}
+	}
+	settings, found := ResolveSettings(entries)
+	return conversationKind(ownerDID, members, settings.Title), settings, found, members, nil
+}
+
+// CreateDirectSpace creates a 1:1 conversation space (empty title), grants
+// peerDID read and write access, bookmarks it in the owner's personal space,
+// and returns the resulting snapshot conversation.
+func (e *SyncEngine) CreateDirectSpace(ctx context.Context, owner spaces.Account, peerDID string, days []int) (snapshot.Conversation, error) {
+	if err := e.validate(); err != nil {
+		return snapshot.Conversation{}, err
+	}
+	if strings.TrimSpace(owner.DID) == "" {
+		return snapshot.Conversation{}, errors.New("waffle: CreateDirectSpace needs an owner DID")
+	}
+	peerDID = strings.TrimSpace(peerDID)
+	if !validMemberDID(peerDID) {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: invalid peer DID %q", peerDID)
+	}
+	if peerDID == owner.DID {
+		return snapshot.Conversation{}, errors.New("waffle: cannot start a direct conversation with yourself")
+	}
+	now := e.now()
+	settings := SettingsRecord{
+		Type:      CollectionSettings,
+		Title:     "",
+		Days:      cloneInts(days),
+		UpdatedAt: now.Format(time.RFC3339Nano),
+	}
+	if err := settings.Validate(); err != nil {
+		return snapshot.Conversation{}, err
+	}
+	space, err := e.PDS.CreateSpace(ctx, owner, SpaceType)
+	if err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: create direct space: %w", err)
+	}
+	_, spaceKey, ok := parseConversationSpace(space)
+	if !ok {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: create direct space returned invalid URI %q", space)
+	}
+	if _, err := e.PDS.PutRecord(ctx, owner, space, CollectionSettings, rkeySelf, settings); err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: write direct settings: %w", err)
+	}
+	if err := e.PDS.PutMember(ctx, owner, space, peerDID, true, true); err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: grant peer access: %w", err)
+	}
+	personal, _, _, err := e.personalCredential(ctx, owner, true)
+	if err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: ensure personal space: %w", err)
+	}
+	bookmark := BookmarkRecord{
+		Type:     CollectionBookmark,
+		Space:    space,
+		JoinedAt: now.Format(time.RFC3339Nano),
+	}
+	if err := bookmark.Validate(); err != nil {
+		return snapshot.Conversation{}, err
+	}
+	if _, err := e.PDS.PutRecord(ctx, owner, personal, CollectionBookmark, spaceKey, bookmark); err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: write bookmark: %w", err)
+	}
+	return snapshot.Conversation{
+		ID:         space,
+		Kind:       KindDirect,
+		Title:      "",
+		OwnerDID:   owner.DID,
+		MemberDIDs: []string{owner.DID, peerDID},
+		Days:       weekdaysFromInts(days),
+		Since:      now,
+	}, nil
+}
+
+// AcceptInvitation verifies that actor actually holds space access on the
+// owner's PDS, reads the conversation's settings and members, writes (or
+// unarchives) the actor's personal-space bookmark, and returns the conversation.
+func (e *SyncEngine) AcceptInvitation(ctx context.Context, actor spaces.Account, space string) (snapshot.Conversation, error) {
+	if err := e.validate(); err != nil {
+		return snapshot.Conversation{}, err
+	}
+	if strings.TrimSpace(actor.DID) == "" {
+		return snapshot.Conversation{}, errors.New("waffle: AcceptInvitation needs an actor DID")
+	}
+	ownerDID, spaceKey, ok := parseConversationSpace(space)
+	if !ok {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	if actor.DID == ownerDID {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: owner cannot accept own space: %w", ErrPermissionDenied)
+	}
+	kind, settings, _, members, err := e.inspectConversation(ctx, actor, space, ownerDID, nil)
+	if err != nil {
+		return snapshot.Conversation{}, err
+	}
+	personal, pcred, _, err := e.personalCredential(ctx, actor, true)
+	if err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: ensure personal space: %w", err)
+	}
+	now := e.now()
+	rkey := spaceKey
+	joinedAt := now
+	if existing, err := e.listAll(ctx, pcred, actor.DID, CollectionBookmark); err == nil {
+		for _, rec := range existing {
+			bm, valid := decodeBookmark(rec.Value)
+			if !valid || bm.Space != space {
+				continue
+			}
+			rkey = rec.RKey
+			if !bm.Archived {
+				if parsed, perr := time.Parse(time.RFC3339Nano, bm.JoinedAt); perr == nil {
+					joinedAt = parsed.UTC()
+				}
+			}
+			break
+		}
+	}
+	bookmark := BookmarkRecord{
+		Type:     CollectionBookmark,
+		Space:    space,
+		JoinedAt: joinedAt.Format(time.RFC3339Nano),
+	}
+	if err := bookmark.Validate(); err != nil {
+		return snapshot.Conversation{}, err
+	}
+	if _, err := e.PDS.PutRecord(ctx, actor, personal, CollectionBookmark, rkey, bookmark); err != nil {
+		return snapshot.Conversation{}, fmt.Errorf("waffle: write bookmark: %w", err)
+	}
+	return snapshot.Conversation{
+		ID:         space,
+		Kind:       kind,
+		Title:      settings.Title,
+		OwnerDID:   ownerDID,
+		MemberDIDs: members,
+		Days:       weekdaysFromInts(settings.Days),
+		Since:      joinedAt,
+	}, nil
+}
+
+// RenameConversation enforces CanRename(kind, role), validates the new title,
+// preserves the resolved schedule, and writes actor's shared settings record.
+func (e *SyncEngine) RenameConversation(ctx context.Context, actor spaces.Account, space, title string, memberHints []string) (SettingsRecord, error) {
+	if err := e.validate(); err != nil {
+		return SettingsRecord{}, err
+	}
+	newTitle, ok := RenameTitle(title)
+	if !ok {
+		return SettingsRecord{}, errors.New("waffle: RenameConversation needs a non-blank title of at most 100 characters")
+	}
+	ownerDID, _, ok := parseConversationSpace(space)
+	if !ok {
+		return SettingsRecord{}, fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	role := ConversationRole(ownerDID, actor.DID)
+	if role != RoleOwner {
+		return SettingsRecord{}, fmt.Errorf("waffle: rename conversation: %w", ErrPermissionDenied)
+	}
+	kind, current, _, _, err := e.inspectConversation(ctx, actor, space, ownerDID, memberHints)
+	if err != nil {
+		return SettingsRecord{}, err
+	}
+	if !CanRename(kind, role) {
+		return SettingsRecord{}, fmt.Errorf("waffle: rename conversation: %w", ErrPermissionDenied)
+	}
+	rec := SettingsRecord{
+		Type:      CollectionSettings,
+		Title:     newTitle,
+		Days:      cloneInts(current.Days),
+		UpdatedAt: e.now().Format(time.RFC3339Nano),
+	}
+	if err := rec.Validate(); err != nil {
+		return SettingsRecord{}, err
+	}
+	if _, err := e.PDS.PutRecord(ctx, actor, space, CollectionSettings, rkeySelf, rec); err != nil {
+		return SettingsRecord{}, fmt.Errorf("waffle: write settings: %w", err)
+	}
+	return rec, nil
+}
+
 // CreateConversationSpace creates one app.sippy.temp.conversation space,
 // writes its initial shared settings, and bookmarks it in the owner's personal
 // space (creating that personal space when it does not exist yet).
@@ -741,20 +955,91 @@ func (e *SyncEngine) UpdateConversationSettings(ctx context.Context, actor space
 	return nil
 }
 
-// InviteMember grants memberDID read and write access to a conversation space.
+// InviteMember enforces CanInvite(kind, role) and grants memberDID read and
+// write access to a group conversation space.
 func (e *SyncEngine) InviteMember(ctx context.Context, owner spaces.Account, space, memberDID string) error {
 	if err := e.validate(); err != nil {
 		return err
 	}
-	if _, _, ok := parseConversationSpace(space); !ok {
+	ownerDID, _, ok := parseConversationSpace(space)
+	if !ok {
 		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
 	memberDID = strings.TrimSpace(memberDID)
-	if !strings.HasPrefix(strings.ToLower(memberDID), "did:") || strings.ContainsAny(memberDID, " \t\r\n") {
+	if !validMemberDID(memberDID) {
 		return fmt.Errorf("waffle: invalid member DID %q", memberDID)
+	}
+	role := ConversationRole(ownerDID, owner.DID)
+	if role != RoleOwner {
+		return fmt.Errorf("waffle: invite member: %w", ErrPermissionDenied)
+	}
+	if memberDID == owner.DID {
+		return errors.New("waffle: cannot invite yourself")
+	}
+	kind, _, _, _, err := e.inspectConversation(ctx, owner, space, ownerDID, nil)
+	if err != nil {
+		return err
+	}
+	if !CanInvite(kind, role) {
+		return fmt.Errorf("waffle: invite member: %w", ErrPermissionDenied)
 	}
 	if err := e.PDS.PutMember(ctx, owner, space, memberDID, true, true); err != nil {
 		return fmt.Errorf("waffle: invite member: %w", err)
+	}
+	return nil
+}
+
+// RemoveMember enforces CanRemoveOthers(kind, role) and revokes memberDID's
+// access to a group conversation space. A 1:1 owner cannot remove the peer.
+func (e *SyncEngine) RemoveMember(ctx context.Context, owner spaces.Account, space, memberDID string) error {
+	if err := e.validate(); err != nil {
+		return err
+	}
+	ownerDID, _, ok := parseConversationSpace(space)
+	if !ok {
+		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	memberDID = strings.TrimSpace(memberDID)
+	if !validMemberDID(memberDID) {
+		return fmt.Errorf("waffle: invalid member DID %q", memberDID)
+	}
+	role := ConversationRole(ownerDID, owner.DID)
+	if role != RoleOwner || memberDID == owner.DID {
+		return fmt.Errorf("waffle: remove member: %w", ErrPermissionDenied)
+	}
+	kind, _, _, _, err := e.inspectConversation(ctx, owner, space, ownerDID, nil)
+	if err != nil {
+		return err
+	}
+	if !CanRemoveOthers(kind, role) {
+		return fmt.Errorf("waffle: remove member: %w", ErrPermissionDenied)
+	}
+	if err := e.PDS.RemoveMember(ctx, owner, space, memberDID); err != nil {
+		return fmt.Errorf("waffle: remove member: %w", err)
+	}
+	return nil
+}
+
+// WithdrawInvitation enforces CanWithdrawInvite(role) and revokes inviteeDID's
+// space access on either a group or a 1:1 conversation owned by owner.
+func (e *SyncEngine) WithdrawInvitation(ctx context.Context, owner spaces.Account, space, inviteeDID string) error {
+	if err := e.validate(); err != nil {
+		return err
+	}
+	ownerDID, _, ok := parseConversationSpace(space)
+	if !ok {
+		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	inviteeDID = strings.TrimSpace(inviteeDID)
+	if !validMemberDID(inviteeDID) {
+		return fmt.Errorf("waffle: invalid invitee DID %q", inviteeDID)
+	}
+	role := ConversationRole(ownerDID, owner.DID)
+	if !CanWithdrawInvite(role) || inviteeDID == owner.DID {
+		return fmt.Errorf("waffle: withdraw invitation: %w", ErrPermissionDenied)
+	}
+	if err := e.PDS.RemoveMember(ctx, owner, space, inviteeDID); err != nil {
+		return fmt.Errorf("waffle: withdraw invitation: %w", err)
 	}
 	return nil
 }
@@ -783,12 +1068,19 @@ func (e *SyncEngine) findBookmarkRKey(ctx context.Context, actor spaces.Account,
 	return "", "", fmt.Errorf("waffle: no bookmark for %s", space)
 }
 
-// LeaveConversation removes the viewer's bookmark and readState sidecar for a
-// conversation from their personal space. When bookmarkRKey is empty it is
-// resolved from the bookmark naming space.
+// LeaveConversation enforces CanLeave(role) and removes the viewer's bookmark
+// and readState sidecar for a conversation from their personal space. When
+// bookmarkRKey is empty it is resolved from the bookmark naming space.
 func (e *SyncEngine) LeaveConversation(ctx context.Context, actor spaces.Account, space, bookmarkRKey string) error {
 	if err := e.validate(); err != nil {
 		return err
+	}
+	ownerDID, _, ok := parseConversationSpace(space)
+	if !ok {
+		return fmt.Errorf("waffle: invalid conversation space URI %q", space)
+	}
+	if !CanLeave(ConversationRole(ownerDID, actor.DID)) {
+		return fmt.Errorf("waffle: owner cannot leave conversation: %w", ErrPermissionDenied)
 	}
 	var personal string
 	if strings.TrimSpace(bookmarkRKey) == "" {

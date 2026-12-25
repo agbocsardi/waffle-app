@@ -1,6 +1,25 @@
 package waffle
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
+
+// ErrPermissionDenied reports that the caller's role or conversation kind does
+// not allow the requested lifecycle operation.
+var ErrPermissionDenied = errors.New("waffle: permission denied")
+
+// ConversationRole returns actorDID's standing in a conversation owned by
+// ownerDID. Empty actorDID yields no role.
+func ConversationRole(ownerDID, actorDID string) Role {
+	if actorDID == "" {
+		return ""
+	}
+	if ownerDID != "" && actorDID == ownerDID {
+		return RoleOwner
+	}
+	return RoleMember
+}
 
 // Kind is a conversation kind. It is an alias of string so the shared
 // snapshot package can store a kind without importing this package.

@@ -45,6 +45,7 @@ type fakeFP struct {
 	uploaded      int
 
 	members       map[string][]spaces.Member
+	forbidden     map[string]bool
 	createConvURI string
 	personalURI   string
 	personalReady bool
@@ -61,6 +62,7 @@ func newFakeFP(t *testing.T) (*fakeFP, *httptest.Server) {
 		blobs:         make(map[string][]byte),
 		uploads:       make(map[string][]byte),
 		members:       make(map[string][]spaces.Member),
+		forbidden:     make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(srv.Close)
@@ -210,7 +212,12 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
 		ready := req.Space != f.personalURI || f.personalReady
+		denied := f.forbidden[req.Space]
 		f.mu.Unlock()
+		if denied {
+			write(http.StatusForbidden, map[string]any{"error": "Forbidden", "message": "not a member"})
+			return
+		}
 		if !ready {
 			write(http.StatusNotFound, map[string]any{"error": "SpaceNotFound"})
 			return
@@ -756,20 +763,29 @@ func TestConversationManagementOperations(t *testing.T) {
 		t.Fatalf("readState records after lookup = %+v", rs)
 	}
 
-	// Leave removes bookmark and its readState sidecar (bookmark rkey lookup).
-	fake.addRecord(personal, alice, CollectionReadState, "bm-from-space", ReadStateRecord{
+	// Owner cannot leave their own conversation; a non-owner member can.
+	if err := engine.LeaveConversation(ctx, acct, conv, "bm-from-space"); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("owner LeaveConversation err = %v, want ErrPermissionDenied", err)
+	}
+	bobPersonal := "at:space/" + bob + "/" + SpaceTypePersonal + "/self"
+	fake.personalURI = bobPersonal
+	fake.personalReady = true
+	fake.addRecord(bobPersonal, bob, CollectionBookmark, "bm-from-space", BookmarkRecord{
+		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
+	})
+	fake.addRecord(bobPersonal, bob, CollectionReadState, "bm-from-space", ReadStateRecord{
 		Type: CollectionReadState, LastSeenAt: "2026-12-17T18:00:00Z",
 	})
-	if err := engine.LeaveConversation(ctx, acct, conv, "bm-from-space"); err != nil {
-		t.Fatalf("LeaveConversation: %v", err)
+	if err := engine.LeaveConversation(ctx, testAccount(bob, srv), conv, "bm-from-space"); err != nil {
+		t.Fatalf("member LeaveConversation: %v", err)
 	}
-	remainingBookmarks := fake.records[recKey(personal, alice, CollectionBookmark)]
+	remainingBookmarks := fake.records[recKey(bobPersonal, bob, CollectionBookmark)]
 	for _, rec := range remainingBookmarks {
 		if rec.RKey == "bm-from-space" {
 			t.Fatalf("LeaveConversation left bookmark: %+v", remainingBookmarks)
 		}
 	}
-	remainingRead := fake.records[recKey(personal, alice, CollectionReadState)]
+	remainingRead := fake.records[recKey(bobPersonal, bob, CollectionReadState)]
 	for _, rec := range remainingRead {
 		if rec.RKey == "bm-from-space" {
 			t.Fatalf("LeaveConversation left readState: %+v", remainingRead)
@@ -780,19 +796,19 @@ func TestConversationManagementOperations(t *testing.T) {
 func TestLeaveConversationFindsBookmarkWhenRKeyEmpty(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
-	const alice = "did:plc:alice"
-	personal := "at:space/" + alice + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + alice + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	const owner, member = "did:plc:alice", "did:plc:bob"
+	personal := "at:space/" + member + "/" + SpaceTypePersonal + "/self"
+	conv := "at:space/" + owner + "/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.personalURI = personal
 	fake.personalReady = true
-	fake.addRecord(personal, alice, CollectionBookmark, "bm-lookup", BookmarkRecord{
+	fake.addRecord(personal, member, CollectionBookmark, "bm-lookup", BookmarkRecord{
 		Type: CollectionBookmark, Space: conv, JoinedAt: "2026-01-01T00:00:00Z",
 	})
 	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
-	if err := engine.LeaveConversation(ctx, testAccount(alice, srv), conv, ""); err != nil {
+	if err := engine.LeaveConversation(ctx, testAccount(member, srv), conv, ""); err != nil {
 		t.Fatalf("LeaveConversation lookup: %v", err)
 	}
-	if recs := fake.records[recKey(personal, alice, CollectionBookmark)]; len(recs) != 0 {
+	if recs := fake.records[recKey(personal, member, CollectionBookmark)]; len(recs) != 0 {
 		t.Fatalf("bookmark survived: %+v", recs)
 	}
 }
@@ -1231,5 +1247,164 @@ func TestSyncDoesNotMutateMissingPersonalSpace(t *testing.T) {
 	}
 	if err := engine.InviteMember(ctx, testAccount(viewer, srv), "at:space/"+viewer+"/"+SpaceType+"/tid1", "not-a-did"); err == nil {
 		t.Fatal("InviteMember accepted non-DID")
+	}
+}
+
+func TestDirectConversationAndAcceptFlow(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const alice, bob = "did:plc:alice", "did:plc:bob"
+	alicePersonal := "at:space/" + alice + "/" + SpaceTypePersonal + "/self"
+	bobPersonal := "at:space/" + bob + "/" + SpaceTypePersonal + "/self"
+	dmSpace := "at:space/" + alice + "/" + SpaceType + "/3k7xdm1234567"
+	fake.createConvURI = dmSpace
+	fake.personalURI = alicePersonal
+	fake.personalReady = false
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	engine.Now = func() time.Time { return now }
+
+	if _, err := engine.CreateDirectSpace(ctx, testAccount(alice, srv), alice, nil); err == nil {
+		t.Fatal("CreateDirectSpace accepted self-DM")
+	}
+
+	conv, err := engine.CreateDirectSpace(ctx, testAccount(alice, srv), bob, nil)
+	if err != nil {
+		t.Fatalf("CreateDirectSpace: %v", err)
+	}
+	if conv.ID != dmSpace || conv.Kind != KindDirect || conv.Title != "" || conv.OwnerDID != alice {
+		t.Fatalf("created DM = %+v", conv)
+	}
+	if len(conv.MemberDIDs) != 2 || conv.MemberDIDs[0] != alice || conv.MemberDIDs[1] != bob {
+		t.Fatalf("created DM members = %v", conv.MemberDIDs)
+	}
+	// Owner cannot accept their own space.
+	if _, err := engine.AcceptInvitation(ctx, testAccount(alice, srv), dmSpace); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("owner AcceptInvitation err = %v, want ErrPermissionDenied", err)
+	}
+
+	// Peer accepts the invitation: verifies credential, writes personal bookmark, returns KindDirect.
+	fake.personalURI = bobPersonal
+	fake.personalReady = false
+	joined, err := engine.AcceptInvitation(ctx, testAccount(bob, srv), dmSpace)
+	if err != nil {
+		t.Fatalf("peer AcceptInvitation: %v", err)
+	}
+	if joined.ID != dmSpace || joined.Kind != KindDirect || joined.OwnerDID != alice {
+		t.Fatalf("joined DM = %+v", joined)
+	}
+	bobBookmarks := fake.records[recKey(bobPersonal, bob, CollectionBookmark)]
+	if len(bobBookmarks) != 1 || bobBookmarks[0].RKey != "3k7xdm1234567" {
+		t.Fatalf("bob bookmarks = %+v", bobBookmarks)
+	}
+
+	// Re-accepting an archived bookmark unarchives it without creating a duplicate.
+	fake.addRecord(bobPersonal, bob, CollectionBookmark, "3k7xdm1234567", BookmarkRecord{
+		Type: CollectionBookmark, Space: dmSpace, JoinedAt: "2026-12-01T00:00:00Z", Archived: true,
+	})
+	if _, err := engine.AcceptInvitation(ctx, testAccount(bob, srv), dmSpace); err != nil {
+		t.Fatalf("re-accept archived: %v", err)
+	}
+	bobBookmarks = fake.records[recKey(bobPersonal, bob, CollectionBookmark)]
+	if len(bobBookmarks) != 1 {
+		t.Fatalf("bob bookmarks after re-accept = %+v, want 1", bobBookmarks)
+	}
+	var unarchived BookmarkRecord
+	if err := json.Unmarshal(bobBookmarks[0].Value, &unarchived); err != nil {
+		t.Fatal(err)
+	}
+	if unarchived.Archived {
+		t.Fatalf("re-accept left bookmark archived: %+v", unarchived)
+	}
+
+	// Forbidden space credential fails AcceptInvitation and writes no bookmark.
+	const carol = "did:plc:carol"
+	carolPersonal := "at:space/" + carol + "/" + SpaceTypePersonal + "/self"
+	fake.personalURI = carolPersonal
+	fake.personalReady = true
+	fake.mu.Lock()
+	fake.forbidden[dmSpace] = true
+	fake.mu.Unlock()
+	if _, err := engine.AcceptInvitation(ctx, testAccount(carol, srv), dmSpace); !errors.Is(err, spaces.ErrForbidden) {
+		t.Fatalf("forbidden AcceptInvitation err = %v, want spaces.ErrForbidden", err)
+	}
+	if recs := fake.records[recKey(carolPersonal, carol, CollectionBookmark)]; len(recs) != 0 {
+		t.Fatalf("forbidden AcceptInvitation wrote bookmark: %+v", recs)
+	}
+}
+
+func TestLifecycleAuthorizationEnforcement(t *testing.T) {
+	fake, srv := newFakeFP(t)
+	ctx := context.Background()
+	const alice, bob, carol = "did:plc:alice", "did:plc:bob", "did:plc:carol"
+	groupSpace := "at:space/" + alice + "/" + SpaceType + "/3k7xgrp123456"
+	directSpace := "at:space/" + alice + "/" + SpaceType + "/3k7xdm1234567"
+
+	fake.members[groupSpace] = []spaces.Member{
+		{DID: alice, Read: true, Write: true},
+		{DID: bob, Read: true, Write: true},
+	}
+	fake.addRecord(groupSpace, alice, CollectionSettings, "self", SettingsRecord{
+		Type: CollectionSettings, Title: "Crew", Days: []int{3}, UpdatedAt: "2026-12-20T10:00:00Z",
+	})
+	fake.members[directSpace] = []spaces.Member{
+		{DID: alice, Read: true, Write: true},
+		{DID: bob, Read: true, Write: true},
+	}
+	fake.addRecord(directSpace, alice, CollectionSettings, "self", SettingsRecord{
+		Type: CollectionSettings, Title: "", UpdatedAt: "2026-12-20T10:00:00Z",
+	})
+
+	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
+
+	// Rename: group owner allowed; non-owner and 1:1 owner rejected.
+	if _, err := engine.RenameConversation(ctx, testAccount(bob, srv), groupSpace, "Hijack", nil); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("non-owner RenameConversation err = %v, want ErrPermissionDenied", err)
+	}
+	if _, err := engine.RenameConversation(ctx, testAccount(alice, srv), directSpace, "Named DM", nil); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("1:1 owner RenameConversation err = %v, want ErrPermissionDenied", err)
+	}
+	if got, err := engine.RenameConversation(ctx, testAccount(alice, srv), groupSpace, "New Crew", nil); err != nil || got.Title != "New Crew" {
+		t.Fatalf("group owner RenameConversation = %+v, %v", got, err)
+	}
+
+	// Invite: non-owner and 1:1 owner rejected; group owner allowed.
+	if err := engine.InviteMember(ctx, testAccount(bob, srv), groupSpace, carol); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("non-owner InviteMember err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.InviteMember(ctx, testAccount(alice, srv), directSpace, carol); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("1:1 owner InviteMember err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.InviteMember(ctx, testAccount(alice, srv), groupSpace, carol); err != nil {
+		t.Fatalf("group owner InviteMember: %v", err)
+	}
+
+	// RemoveMember: group owner allowed; non-owner, self, and 1:1 owner rejected.
+	if err := engine.RemoveMember(ctx, testAccount(bob, srv), groupSpace, carol); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("non-owner RemoveMember err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.RemoveMember(ctx, testAccount(alice, srv), groupSpace, alice); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self RemoveMember err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.RemoveMember(ctx, testAccount(alice, srv), directSpace, bob); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("1:1 owner RemoveMember err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.RemoveMember(ctx, testAccount(alice, srv), groupSpace, bob); err != nil {
+		t.Fatalf("group owner RemoveMember: %v", err)
+	}
+
+	// WithdrawInvitation: owner allowed for both group and 1:1; non-owner and self rejected.
+	if err := engine.WithdrawInvitation(ctx, testAccount(bob, srv), directSpace, alice); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("non-owner WithdrawInvitation err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.WithdrawInvitation(ctx, testAccount(alice, srv), directSpace, alice); !errors.Is(err, ErrPermissionDenied) {
+		t.Fatalf("self WithdrawInvitation err = %v, want ErrPermissionDenied", err)
+	}
+	if err := engine.WithdrawInvitation(ctx, testAccount(alice, srv), directSpace, bob); err != nil {
+		t.Fatalf("1:1 owner WithdrawInvitation: %v", err)
+	}
+	if err := engine.WithdrawInvitation(ctx, testAccount(alice, srv), groupSpace, carol); err != nil {
+		t.Fatalf("group owner WithdrawInvitation: %v", err)
 	}
 }
