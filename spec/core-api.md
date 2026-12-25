@@ -208,11 +208,11 @@ the same reauth state; transient refresh failures stay retryable. Calling
 ### Personal-space-backed sync
 
 Remote state lives in the viewer's personal space
-`at:space/<viewerDID>/app.sippy.temp.personal/self`:
+`at://<viewerDID>/space/app.sippy.temp.personal/self`:
 
 - `app.sippy.temp.bookmark` (`rkey: tid`): listed under the viewer's repo;
   archived bookmarks are skipped. Each non-archived bookmark names a
-  conversation space `at:space/<ownerDID>/app.sippy.temp.conversation/<tid>`.
+  conversation space `at://<ownerDID>/space/app.sippy.temp.conversation/<tid>`.
   Invalid bookmark records are dropped.
 - `app.sippy.temp.readState` (`rkey` matching a bookmark): orphaned cursors
   are ignored. A valid `lastSeenAt` marks every video of that conversation
@@ -251,10 +251,9 @@ All conversation lifecycle mutations refresh the OAuth session when near expiry
 the change immediately, and fire `Listener.DataChanged` (the conversation space
 URI, or `"all"` after `Leave`).
 
-All lifecycle APIs accept both `at:space/<owner>/<type>/<key>` and the
-`at://<owner>/space/<type>/<key>` spelling, canonicalize to `at:space/...`
-before record writes, AADs, authorization, and cache updates, and canonicalize
-a space URI returned by `CreateSpace` before validating it.
+All lifecycle APIs use the canonical `at://<owner>/space/<type>/<key>`
+space URI before record writes, AADs, authorization, and cache updates, and
+canonicalize a space URI returned by `CreateSpace` before validating it.
 
 - `CreateGroup(title, daysMask)` creates a conversation space
   (`app.sippy.temp.conversation`), writes the initial shared `settings` record

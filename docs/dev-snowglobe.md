@@ -92,58 +92,19 @@ on an `UploadManager`) is not touched; and a member PDS can retain a
 peer-owned space's metadata row (with no records) after its authority deletes
 the space because the member PDS has no API to drop it.
 
-**SHIMMED WIRE BOUNDARY.** `core/mobile/snowglobe_shim_test.go` is a test-only
-two-way transport shim: the current Snowglobe spaces-alpha PDS validates
-space-references as `at://<did>/space/<type>/<key>`, while the production core
-and spec use `at:space/<did>/<type>/<key>`. Exact shim scope:
-- Destination origin must be a fixture PDS origin (`pds-a` or `pds-b`) AND
-  the request path must be exactly `/xrpc/<nsid>` (one NSID segment starting
-  `com.atproto.`, no extra slashes or dot segments), for both request and JSON
-  response. The atgrp group host origin is NEVER rewritten, even for its
-  `com.atproto.space.*` calls (`DeleteSpace`/`AdmitMember`/`EjectMember` go to
-  the group host with core `at:space` refs). Because the shim cannot tell PDS
-  calls from group-host calls on the same origin, group host URLs are validated
-  as strict HTTPS bare origins (no userinfo, path other than `/`, query, or
-  fragment), normalized for case/default ports, and rejected with a clear error
-  when they overlap a fixture PDS origin (`WAFFLE_SNOWGLOBE_GROUP_HOST`,
-  `TrackGroupHost`, and fixture `SetGroupHost` reject invalid or overlapping
-  values; the env path fails before sign-in). Use those fixture APIs rather
-  than setting an overlapping host directly on a `WaffleClient` (direct overlap
-  is unsupported and warned/skipped during cleanup).
-- Query key exactly `space` on those requests (enumerated from core call
-  sites; it is the only query key carrying a space ref).
-- JSON string values whose entire value is a space ref or record URI under a
-  space, anchored to `did:` authorities and rewritten structurally (not by raw
-  byte regex): outgoing `at:space/...` becomes `at://.../space/...`, incoming
-  `at://.../space/...` becomes `at:space/...` including embedded record values.
-
-Intentionally uncovered paths: `/xrpc/org.atgrp.*` and any request to the group
-host are NOT shimmed because the Snowglobe atgrp group host expects core
-`at:space` refs in `getGroupAuth`/`deleteSpace`/`AdmitMember`/`EjectMember` and
-its `com.atproto.*` endpoints (rewriting them to `at://` makes group creation
-fail with 400 InvalidRequest); auth and `app.bsky` endpoints are untouched too.
-Rewrite semantics: JSON bodies are decoded to Go values and re-encoded only
-when a value changed; this is semantically lossless for the PDS but not
-byte/order-preserving (object keys sort, whitespace normalizes, and
-`encoding/json` HTML-escapes `<>&` in untouched strings). Other known shim
-limitations: non-JSON bodies such as blobs are untouched; a JSON string is
-rewritten only when its whole value is a space/record ref, so a larger prose
-string containing one is left alone, while a user-prose field whose whole value
-happens to equal such a URI is indistinguishable and would be rewritten. When
-`WAFFLE_SNOWGLOBE_GROUP_HOST` is set, the live smoke also exercises group
-creation plus `RequestJoin`/`AdmitMember`/`EjectMember`/`DeleteSpace` through
-the shim. DPoP
-proofs stay valid because htu omits the query and body. Live fixture tests
-using this shim prove **shimmed wire behavior only, not production wire
-conformance**; the production core wire format and the PDS are unchanged
-pending the coordinator's decision. Core personal-space creation also calls
-`com.atproto.space.createSpace`, which this PDS does not implement (502), so
+**Canonical wire format.** The production core and the Snowglobe spaces-alpha
+PDS both use the standard `at://<did>/space/<type>/<key>` space URI on the wire
+(including the `space` query parameter, JSON bodies and embedded record values,
+and bookmark `space` fields). The fixture's HTTP clients use the production
+transport directly, so live fixture tests exercise the production wire format
+end to end. Core personal-space creation calls `com.atproto.space.createSpace`,
+which this PDS does not implement (502; mapped to `spaces.ErrUnavailable`), so
 the fixture ensures the personal space through the simplespace endpoint above.
 Without an existing personal space, `WaffleClient.Sync` fails with PDS `400
 InvalidRequest` rather than `spaces.ErrNotFound` because the missing-space
 `getSpaceCredential` path is not mapped; `EnsurePersonalSpace` avoids that
 precondition, and the live smoke exercises `Sync` on both accounts plus a
-bookmark write/read-back round-trip through the two-way shim.
+bookmark write/read-back round-trip.
 
 **Teardown guarantees and limits.** `Close` (also registered with `t.Cleanup`)
 runs state reconciliation and tracked cleanup first while sessions are still

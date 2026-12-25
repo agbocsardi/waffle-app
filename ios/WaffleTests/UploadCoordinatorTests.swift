@@ -576,7 +576,7 @@ struct UploadCoordinatorTests {
         try? FileManager.default.removeItem(at: harness.cacheDir)
     }
 
-    private let conversationID = "at:space/did:plc:owner/app.sippy.temp.conversation/3k7x2ab3cd4ef"
+    private let conversationID = "at://did:plc:owner/space/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 
     private func stagingDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory

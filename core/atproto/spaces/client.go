@@ -874,19 +874,8 @@ func ErrorFromResponse(resp *http.Response) error {
 	return readXRPCError(resp)
 }
 
-// spaceOwnerDID extracts the owner DID from either at://<did>/space/<type>/<key>
-// or at:space/<did>/<type>/<key>.
+// spaceOwnerDID extracts the owner DID from at://<did>/space/<type>/<key>.
 func spaceOwnerDID(space string) (string, error) {
-	if strings.HasPrefix(space, "at:space/") {
-		parts := strings.Split(strings.TrimPrefix(space, "at:space/"), "/")
-		if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
-			return "", fmt.Errorf("spaces: invalid space URI %q", space)
-		}
-		if !strings.HasPrefix(parts[0], "did:") {
-			return "", fmt.Errorf("spaces: invalid space owner DID %q", parts[0])
-		}
-		return parts[0], nil
-	}
 	if !strings.HasPrefix(space, spaceURIPrefix) {
 		return "", fmt.Errorf("spaces: invalid space URI %q", space)
 	}
@@ -900,22 +889,8 @@ func spaceOwnerDID(space string) (string, error) {
 	return parts[0], nil
 }
 
-// recordPathFromURI recovers collection and record key from a record URI in
-// either at:// or at:space/ form.
+// recordPathFromURI recovers collection and record key from an at:// record URI.
 func recordPathFromURI(uri string) (string, string) {
-	if strings.HasPrefix(uri, "at:space/") {
-		parts := strings.Split(strings.TrimPrefix(uri, "at:space/"), "/")
-		// at:space/<authority>/<type>/<skey>/<repo>/<collection>/<rkey> (6)
-		// or at:space/<authority>/<type>/<skey>/<collection>/<rkey> (5)
-		if len(parts) < 5 {
-			return "", ""
-		}
-		col, rkey := parts[len(parts)-2], parts[len(parts)-1]
-		if col == "" || rkey == "" {
-			return "", ""
-		}
-		return col, rkey
-	}
 	if !strings.HasPrefix(uri, spaceURIPrefix) {
 		return "", ""
 	}

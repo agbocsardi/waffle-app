@@ -14,7 +14,7 @@
           "space": {
             "type": "string",
             "format": "uri",
-            "description": "Canonical at:space/... URI of the conversation space.",
+            "description": "Canonical at://<owner>/space/<type>/<key> URI of the conversation space.",
             "maxLength": 512
           },
           "joinedAt": {

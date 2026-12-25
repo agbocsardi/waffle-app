@@ -434,7 +434,7 @@ func TestUpsertUpdateAndRemoveConversation(t *testing.T) {
 	s := mustOpen(t, dir)
 
 	conv := Conversation{
-		ID:         "at:space/did:plc:me/app.sippy.temp.conversation/tid1",
+		ID:         "at://did:plc:me/space/app.sippy.temp.conversation/tid1",
 		Kind:       waffle.KindDirect,
 		OwnerDID:   "did:plc:me",
 		MemberDIDs: []string{"did:plc:me", "did:plc:bob"},

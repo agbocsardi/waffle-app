@@ -143,7 +143,7 @@ func TestRound4AtgrpMemberErrorsAndHostFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownerDID, _, _ := ParseConversationSpace(space)
-	membersSpace := "at:space/" + ownerDID + "/" + atgrpMembersSpaceType + "/self"
+	membersSpace := "at://" + ownerDID + "/space/" + atgrpMembersSpaceType + "/self"
 	s.mu.Lock()
 	s.denySpaceCredential[membersSpace] = true
 	s.mu.Unlock()
@@ -178,8 +178,8 @@ func TestRound4AtgrpCreateSpaceAtURI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateConversationSpace with at:// group CreateSpace: %v", err)
 	}
-	if !strings.HasPrefix(space, "at:space/") || strings.HasPrefix(space, "at://") {
-		t.Fatalf("space = %q, want canonical at:space/", space)
+	if !strings.HasPrefix(space, "at://") || !strings.Contains(space, "/space/") {
+		t.Fatalf("space = %q, want canonical at://<owner>/space/...", space)
 	}
 	settings := s.records[recKey(space, alice, CollectionSettings)]
 	if len(settings) == 0 {

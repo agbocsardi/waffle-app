@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -206,7 +205,7 @@ func (b BookmarkRecord) Validate() error {
 	if b.Type != CollectionBookmark {
 		return fmt.Errorf("waffle: bookmark type %q is not %s", b.Type, CollectionBookmark)
 	}
-	if !strings.HasPrefix(b.Space, "at:space/") || len(b.Space) > maxSpaceURIBytes {
+	if _, _, ok := parseConversationSpace(b.Space); !ok || len(b.Space) > maxSpaceURIBytes {
 		return fmt.Errorf("waffle: invalid bookmark space URI %q", b.Space)
 	}
 	if _, err := time.Parse(time.RFC3339Nano, b.JoinedAt); err != nil {

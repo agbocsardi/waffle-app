@@ -354,7 +354,7 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, rec := range recs {
 			if rec.RKey == q.Get("rkey") {
 				writeJSONResp(http.StatusOK, map[string]any{
-					"uri":   "at:space/" + q.Get("repo") + "/" + rec.RKey,
+					"uri":   "at://" + q.Get("repo") + "/space/" + rec.RKey,
 					"cid":   rec.CID,
 					"value": rec.Value,
 				})
@@ -430,7 +430,7 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		out := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			out = append(out, map[string]any{
-				"uri":        fmt.Sprintf("at:space/%s/%s", repo, rec.RKey),
+				"uri":        fmt.Sprintf("at://%s/space/%s", repo, rec.RKey),
 				"cid":        rec.CID,
 				"collection": rec.Collection,
 				"rkey":       rec.RKey,
@@ -459,7 +459,7 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		writeJSONResp(http.StatusOK, map[string]any{
-			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
+			"uri": fmt.Sprintf("at://%s/space/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
 			"cid": "cid-" + req.RKey,
 		})
 	case "/xrpc/com.atproto.space.createRecord":
@@ -480,7 +480,7 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		writeJSONResp(http.StatusOK, map[string]any{
-			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
+			"uri": fmt.Sprintf("at://%s/space/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
 			"cid": "cid-" + req.RKey,
 		})
 	case "/xrpc/com.atproto.space.deleteRecord":
@@ -647,7 +647,7 @@ func TestNewWaffleClientSyncRefreshListenerAndViews(t *testing.T) {
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	personal := waffle.PersonalSpaceURI(viewer)
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
 	f.personalURI = personal
 	f.personalReady = true
 	f.members[conv] = []spaces.Member{
@@ -787,7 +787,7 @@ func TestConversationManagementMethods(t *testing.T) {
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	personal := waffle.PersonalSpaceURI(viewer)
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
 	f.personalURI = personal
 	f.personalReady = false
 	f.conversationURI = conv
@@ -912,7 +912,7 @@ func TestPublishEncryptedMediaWrapsUploadsAndUpdatesCache(t *testing.T) {
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	personal := waffle.PersonalSpaceURI(viewer)
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
 	f.personalURI = personal
 	f.personalReady = true
 	f.members[conv] = []spaces.Member{
@@ -1090,7 +1090,7 @@ func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
 	owner := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	third := f.registerDID("third")
-	dmConv := "at:space/" + owner + "/" + waffle.SpaceType + "/3k7xdm7654321"
+	dmConv := "at://" + owner + "/space/" + waffle.SpaceType + "/3k7xdm7654321"
 	f.conversationURI = dmConv
 	f.personalURI = waffle.PersonalSpaceURI(owner)
 	f.personalReady = false
@@ -1262,7 +1262,7 @@ func TestStartDirectRefreshesExpiredSessionAndNotifiesListener(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	owner := f.registerDID("viewer")
 	peer := f.registerDID("peer")
-	dmConv := "at:space/" + owner + "/" + waffle.SpaceType + "/3k7xdmrefresh"
+	dmConv := "at://" + owner + "/space/" + waffle.SpaceType + "/3k7xdmrefresh"
 	f.conversationURI = dmConv
 	f.personalURI = waffle.PersonalSpaceURI(owner)
 	f.personalReady = true

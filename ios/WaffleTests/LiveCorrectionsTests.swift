@@ -204,7 +204,7 @@ struct LiveCorrectionsTests {
         ]
         let job: [String: Any] = [
             "id": "job1",
-            "conversationId": "at:space/did:plc:owner/app.sippy.temp.conversation/3k7x2ab3cd4ef",
+            "conversationId": "at://did:plc:owner/space/app.sippy.temp.conversation/3k7x2ab3cd4ef",
             "authorDid": did,
             "state": "pending",
             "createdAtMs": 1_700_000_000_000,
@@ -219,7 +219,7 @@ struct LiveCorrectionsTests {
                 [
                     "index": 1,
                     "kind": "record",
-                    "space": "at:space/did:plc:owner/app.sippy.temp.conversation/3k7x2ab3cd4ef",
+                    "space": "at://did:plc:owner/space/app.sippy.temp.conversation/3k7x2ab3cd4ef",
                     "rkey": "3k7x2ab3cd4ef",
                     "collection": "app.sippy.temp.video",
                     "record": [String: Any](),
@@ -259,7 +259,7 @@ struct LiveCorrectionsTests {
 
         #expect(pendingJob()?.completedSteps == 0)
         let recordReceipt = try JSONSerialization.data(
-            withJSONObject: ["uri": "at:space/record/job1", "cid": "bafyreirecord"]
+            withJSONObject: ["uri": "at://did:plc:owner/space/app.sippy.temp.conversation/3k7x2ab3cd4ef/did:plc:owner/app.sippy.temp.video/job1", "cid": "bafyreirecord"]
         )
         let blobReceipt = try JSONSerialization.data(withJSONObject: ["blob": expectedRef])
 

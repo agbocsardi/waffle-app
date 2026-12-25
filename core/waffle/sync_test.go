@@ -192,7 +192,7 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, rec := range recs {
 			if rec.RKey == q.Get("rkey") {
 				write(http.StatusOK, map[string]any{
-					"uri":   "at:space/" + q.Get("repo") + "/" + rec.RKey,
+					"uri":   "at://" + q.Get("repo") + "/space/" + rec.RKey,
 					"cid":   rec.CID,
 					"value": rec.Value,
 				})
@@ -242,7 +242,7 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		encodeRecords := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			encodeRecords = append(encodeRecords, map[string]any{
-				"uri":        fmt.Sprintf("at:space/%s/%s", repo, rec.RKey),
+				"uri":        fmt.Sprintf("at://%s/space/%s", repo, rec.RKey),
 				"cid":        rec.CID,
 				"collection": rec.Collection,
 				"rkey":       rec.RKey,
@@ -265,7 +265,7 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		write(http.StatusOK, map[string]any{
-			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
+			"uri": fmt.Sprintf("at://%s/space/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
 			"cid": "cid-" + req.RKey,
 		})
 	case "/xrpc/com.atproto.space.createRecord":
@@ -287,7 +287,7 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.addRecord(req.Space, req.Repo, req.Collection, rkey, req.Record)
 		write(http.StatusOK, map[string]any{
-			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, rkey),
+			"uri": fmt.Sprintf("at://%s/space/%s/%s/%s", req.Space, req.Repo, req.Collection, rkey),
 			"cid": "cid-" + rkey,
 		})
 	case "/xrpc/com.atproto.space.deleteRecord":
@@ -318,7 +318,7 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		uri := f.createConvURI
 		f.mu.Unlock()
 		if uri == "" {
-			uri = "at:space/did:plc:alice/" + req.SpaceType + "/3k7x2ab3cd4ef"
+			uri = "at://did:plc:alice/space/" + req.SpaceType + "/3k7x2ab3cd4ef"
 		}
 		write(http.StatusOK, map[string]any{"uri": uri})
 	case "/xrpc/com.atproto.space.createSpace":
@@ -331,7 +331,7 @@ func (f *fakeFP) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.personalReady = true
 		f.mu.Unlock()
 		if uri == "" {
-			uri = "at:space/did:plc:alice/" + req.SpaceType + "/self"
+			uri = "at://did:plc:alice/space/" + req.SpaceType + "/self"
 		}
 		write(http.StatusOK, map[string]any{"space": uri, "uri": uri})
 	case "/xrpc/com.atproto.simplespace.listMembers":
@@ -509,9 +509,9 @@ func TestSyncPersonalSpaceConversationAndMalformedRecords(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const viewer, bob, carol = "did:plc:viewer", "did:plc:bob", "did:plc:carol"
-	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
-	archived := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4eg"
+	personal := "at://" + viewer + "/space/" + SpaceTypePersonal + "/self"
+	conv := "at://" + viewer + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
+	archived := "at://" + viewer + "/space/" + SpaceType + "/3k7x2ab3cd4eg"
 	fake.personalURI = personal
 	fake.personalReady = true
 
@@ -666,8 +666,8 @@ func TestSyncNonOwnerUsesKnownMembersAndDoesNotFailOnForbiddenListMembers(t *tes
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const viewer, owner, bob = "did:plc:viewer", "did:plc:owner", "did:plc:bob"
-	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + owner + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	personal := "at://" + viewer + "/space/" + SpaceTypePersonal + "/self"
+	conv := "at://" + owner + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.personalURI = personal
 	fake.personalReady = true
 	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
@@ -706,8 +706,8 @@ func TestConversationManagementOperations(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const alice, bob = "did:plc:alice", "did:plc:bob"
-	personal := "at:space/" + alice + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + alice + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	personal := "at://" + alice + "/space/" + SpaceTypePersonal + "/self"
+	conv := "at://" + alice + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.personalURI = personal
 	fake.personalReady = false
 	fake.createConvURI = conv
@@ -835,7 +835,7 @@ func TestConversationManagementOperations(t *testing.T) {
 	if err := engine.LeaveConversation(ctx, acct, conv, "bm-from-space"); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("owner LeaveConversation err = %v, want ErrPermissionDenied", err)
 	}
-	bobPersonal := "at:space/" + bob + "/" + SpaceTypePersonal + "/self"
+	bobPersonal := "at://" + bob + "/space/" + SpaceTypePersonal + "/self"
 	fake.personalURI = bobPersonal
 	fake.personalReady = true
 	fake.addRecord(bobPersonal, bob, CollectionBookmark, "bm-from-space", BookmarkRecord{
@@ -865,8 +865,8 @@ func TestLeaveConversationFindsBookmarkWhenRKeyEmpty(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const owner, member = "did:plc:alice", "did:plc:bob"
-	personal := "at:space/" + member + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + owner + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	personal := "at://" + member + "/space/" + SpaceTypePersonal + "/self"
+	conv := "at://" + owner + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.personalURI = personal
 	fake.personalReady = true
 	fake.addRecord(personal, member, CollectionBookmark, "bm-lookup", BookmarkRecord{
@@ -885,7 +885,7 @@ func TestConversationSettingsAndActiveMemberKeysHelpers(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const viewer, owner, bob = "did:plc:viewer", "did:plc:owner", "did:plc:bob"
-	conv := "at:space/" + owner + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + owner + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.members[conv] = []spaces.Member{{DID: bob, Read: true, Write: true}}
 	fake.members[conv] = append(fake.members[conv], spaces.Member{DID: viewer, Read: true, Write: true})
 	fake.addRecord(conv, bob, CollectionSettings, "self", SettingsRecord{
@@ -924,7 +924,7 @@ func TestSealAndPublishVideoEncryptsUploadsVerifiesAndCreatesRecord(t *testing.T
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const alice, bob = "did:plc:alice", "did:plc:bob"
-	space := "at:space/" + alice + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	space := "at://" + alice + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
 	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
 	engine.Now = func() time.Time { return now }
@@ -1067,8 +1067,8 @@ func TestSyncSeesReturnedRecordIDsSorted(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const viewer = "did:plc:viewer"
-	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	personal := "at://" + viewer + "/space/" + SpaceTypePersonal + "/self"
+	conv := "at://" + viewer + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.personalURI = personal
 	fake.personalReady = true
 	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
@@ -1094,7 +1094,7 @@ func TestSyncSeesReturnedRecordIDsSorted(t *testing.T) {
 }
 
 func TestParseVideoID(t *testing.T) {
-	conv := "at:space/did:plc:alice/" + SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://did:plc:alice/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	id := VideoID(conv, "did:plc:bob", "3k7x2ab3cd4eg")
 	space, author, rkey, ok := ParseVideoID(id)
 	if !ok || space != conv || author != "did:plc:bob" || rkey != "3k7x2ab3cd4eg" {
@@ -1106,13 +1106,13 @@ func TestParseVideoID(t *testing.T) {
 	}
 	bad := []string{
 		"",
-		"at:space/did:plc:alice/" + SpaceType + "/tid",
+		"at://did:plc:alice/space/" + SpaceType + "/tid",
 		"not-a-space/did:plc:bob/rkey",
-		"at:space/did:plc:alice/" + SpaceType + "/tid/bob/rkey",
-		"at:space/did:plc:alice/" + SpaceType + "/tid/did:plc:bob/",
-		"at:space/did:plc:alice/" + SpaceType + "/tid/did:plc:bob/bad|rkey",
-		"at:space/did:plc:alice/" + SpaceType + "/tid/plc:bob/rkey",
-		"at:space/did:plc:alice/" + SpaceType + "/tid/did:plc:bob/rkey/extra",
+		"at://did:plc:alice/space/" + SpaceType + "/tid/bob/rkey",
+		"at://did:plc:alice/space/" + SpaceType + "/tid/did:plc:bob/",
+		"at://did:plc:alice/space/" + SpaceType + "/tid/did:plc:bob/bad|rkey",
+		"at://did:plc:alice/space/" + SpaceType + "/tid/plc:bob/rkey",
+		"at://did:plc:alice/space/" + SpaceType + "/tid/did:plc:bob/rkey/extra",
 	}
 	for _, raw := range bad {
 		if _, _, _, ok := ParseVideoID(raw); ok {
@@ -1124,8 +1124,8 @@ func TestParseVideoID(t *testing.T) {
 func TestSyncHydratesProfiles(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	const viewer, bob, carol, dave = "did:plc:viewer", "did:plc:bob", "did:plc:carol", "did:plc:dave"
-	personal := "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
-	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	personal := "at://" + viewer + "/space/" + SpaceTypePersonal + "/self"
+	conv := "at://" + viewer + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	fake.personalURI = personal
 	fake.personalReady = true
 	fake.addRecord(personal, viewer, CollectionBookmark, "bm1", BookmarkRecord{
@@ -1205,7 +1205,7 @@ func TestFetchVideoRecordAndDownloadVerifiedBlob(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const viewer, bob = "did:plc:viewer", "did:plc:bob"
-	conv := "at:space/" + viewer + "/" + SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + viewer + "/space/" + SpaceType + "/3k7x2ab3cd4ef"
 	rec := testPlainVideo(t, "2026-12-17T11:00:00Z")
 	fake.addRecord(conv, bob, CollectionVideo, "vid1", rec)
 	fake.addRecord(conv, bob, CollectionVideo, "bad", json.RawMessage(`{"$type":"app.sippy.temp.video","createdAt":"2026-12-17T11:00:00Z","media":{"$type":"app.sippy.temp.defs#plainMedia","video":{"$type":"blob","ref":{"$link":"bad-cid"},"mimeType":"video/mp4","size":10}}}`))
@@ -1294,7 +1294,7 @@ func TestSyncDoesNotMutateMissingPersonalSpace(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const viewer = "did:plc:brandnew"
-	fake.personalURI = "at:space/" + viewer + "/" + SpaceTypePersonal + "/self"
+	fake.personalURI = "at://" + viewer + "/space/" + SpaceTypePersonal + "/self"
 	fake.personalReady = false
 
 	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
@@ -1310,10 +1310,10 @@ func TestSyncDoesNotMutateMissingPersonalSpace(t *testing.T) {
 			t.Fatalf("read-only Sync called %s on missing personal space", req.Path)
 		}
 	}
-	if _, _, ok := ParseConversationSpace("at:space/did:plc:a/" + SpaceType + "/tid/extra"); ok {
+	if _, _, ok := ParseConversationSpace("at://did:plc:a/space/" + SpaceType + "/tid/extra"); ok {
 		t.Fatal("ParseConversationSpace accepted trailing segment")
 	}
-	if err := engine.InviteMember(ctx, testAccount(viewer, srv), "at:space/"+viewer+"/"+SpaceType+"/tid1", "not-a-did"); err == nil {
+	if err := engine.InviteMember(ctx, testAccount(viewer, srv), "at://"+viewer+"/space/"+SpaceType+"/tid1", "not-a-did"); err == nil {
 		t.Fatal("InviteMember accepted non-DID")
 	}
 }
@@ -1322,9 +1322,9 @@ func TestDirectConversationAndAcceptFlow(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const alice, bob = "did:plc:alice", "did:plc:bob"
-	alicePersonal := "at:space/" + alice + "/" + SpaceTypePersonal + "/self"
-	bobPersonal := "at:space/" + bob + "/" + SpaceTypePersonal + "/self"
-	dmSpace := "at:space/" + alice + "/" + SpaceType + "/3k7xdm1234567"
+	alicePersonal := "at://" + alice + "/space/" + SpaceTypePersonal + "/self"
+	bobPersonal := "at://" + bob + "/space/" + SpaceTypePersonal + "/self"
+	dmSpace := "at://" + alice + "/space/" + SpaceType + "/3k7xdm1234567"
 	fake.createConvURI = dmSpace
 	fake.personalURI = alicePersonal
 	fake.personalReady = false
@@ -1388,7 +1388,7 @@ func TestDirectConversationAndAcceptFlow(t *testing.T) {
 
 	// Forbidden space credential fails AcceptInvitation and writes no bookmark.
 	const carol = "did:plc:carol"
-	carolPersonal := "at:space/" + carol + "/" + SpaceTypePersonal + "/self"
+	carolPersonal := "at://" + carol + "/space/" + SpaceTypePersonal + "/self"
 	fake.personalURI = carolPersonal
 	fake.personalReady = true
 	fake.mu.Lock()
@@ -1406,8 +1406,8 @@ func TestLifecycleAuthorizationEnforcement(t *testing.T) {
 	fake, srv := newFakeFP(t)
 	ctx := context.Background()
 	const alice, bob, carol = "did:plc:alice", "did:plc:bob", "did:plc:carol"
-	groupSpace := "at:space/" + alice + "/" + SpaceType + "/3k7xgrp123456"
-	directSpace := "at:space/" + alice + "/" + SpaceType + "/3k7xdm1234567"
+	groupSpace := "at://" + alice + "/space/" + SpaceType + "/3k7xgrp123456"
+	directSpace := "at://" + alice + "/space/" + SpaceType + "/3k7xdm1234567"
 
 	fake.members[groupSpace] = []spaces.Member{
 		{DID: alice, Read: true, Write: true},

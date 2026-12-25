@@ -64,7 +64,7 @@ func TestSettingsRecordAndResolveLatestWins(t *testing.T) {
 func TestBookmarkAndReadStateRecords(t *testing.T) {
 	bm := BookmarkRecord{
 		Type:     CollectionBookmark,
-		Space:    "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef",
+		Space:    "at://did:plc:alice/space/app.sippy.temp.conversation/3k7x2ab3cd4ef",
 		JoinedAt: "2026-12-17T18:00:00Z",
 		Muted:    true,
 	}
@@ -311,7 +311,7 @@ func TestEmittedRecordsPassGoatLexValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spaceURI := "at:space/did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.sippy.temp.conversation/3k7x2ab3cd4ef"
+	spaceURI := "at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/space/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 	envBytes, err := groupkeys.WrapCEK(
 		groupkeys.WrapContext{SpaceURI: spaceURI, AuthorDID: "did:plc:alice", RKey: "3k7x2ab3cd4ff"},
 		cek,

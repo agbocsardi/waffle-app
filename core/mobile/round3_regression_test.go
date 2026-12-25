@@ -54,7 +54,7 @@ func TestRound3LeaveAtgrpCacheFailureRetryReconciles(t *testing.T) {
 			f, srv := newSyncTestPDS(t)
 			viewer := f.registerDID("viewer")
 			groupDID := f.registerDID("group")
-			conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xgrp000001"
+			conv := "at://" + groupDID + "/space/" + waffle.SpaceType + "/3k7xgrp000001"
 			personal := waffle.PersonalSpaceURI(viewer)
 			f.personalURI = personal
 			f.personalReady = false
@@ -113,7 +113,7 @@ func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	groupDID := f.registerDID("group")
-	conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xgrp000002"
+	conv := "at://" + groupDID + "/space/" + waffle.SpaceType + "/3k7xgrp000002"
 	f.personalURI = waffle.PersonalSpaceURI(viewer)
 	f.personalReady = false
 	f.mu.Lock()
@@ -154,7 +154,7 @@ func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
 func TestRound3CreateGroupCacheFailureRetryNoDuplicate(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xgrpcreate1"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xgrpcreate1"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = false
@@ -211,7 +211,7 @@ func TestRound3RemoveWithdrawCacheFailureRetryReconciles(t *testing.T) {
 			f, srv := newSyncTestPDS(t)
 			viewer := f.registerDID("viewer")
 			peer := f.registerDID("peer")
-			conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+			conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 			personal := waffle.PersonalSpaceURI(viewer)
 			f.personalURI = personal
 			f.personalReady = true
@@ -292,7 +292,7 @@ func TestRound3CanonicalMobileLifecycle(t *testing.T) {
 	peer := f.registerDID("peer")
 	third := f.registerDID("third")
 	fourth := f.registerDID("fourth")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	alt := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
@@ -715,8 +715,8 @@ func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	groupDID := f.registerDID("group")
-	conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xupgrp0001"
-	membersSpace := "at:space/" + groupDID + "/org.atgrp.members/self"
+	conv := "at://" + groupDID + "/space/" + waffle.SpaceType + "/3k7xupgrp0001"
+	membersSpace := "at://" + groupDID + "/space/org.atgrp.members/self"
 	f.personalURI = waffle.PersonalSpaceURI(viewer)
 	f.personalReady = true
 
@@ -766,7 +766,7 @@ func TestRound3ConcurrentMobilePushReadStateMonotonic(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = true
@@ -854,7 +854,7 @@ func TestRound3SyncLifecycleOrderingSerialized(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = true
@@ -935,7 +935,7 @@ func TestRound3PrepareSendForeground401BoundedRefreshAndReauth(t *testing.T) {
 			f, srv := newSyncTestPDS(t)
 			viewer := f.registerDID("viewer")
 			peer := f.registerDID("peer")
-			conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xup0000001"
+			conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xup0000001"
 			f.mu.Lock()
 			f.members[conv] = []spaces.Member{
 				{DID: viewer, Read: true, Write: true},

@@ -149,11 +149,10 @@ func altSpaceURI(canonical, ownerDID string) string {
 	return "at://" + ownerDID + "/space/" + SpaceType + "/" + key
 }
 
-// Finding 4: every lifecycle/record/AAD boundary accepts both accepted URI
-// spellings, canonicalizes CreateSpace at:// returns, and keeps wrap AAD
-// canonical so decrypting with the canonical URI succeeds.
+// Finding 4: every lifecycle/record/AAD boundary canonicalizes URIs and keeps
+// wrap AAD canonical so decrypting with the canonical URI succeeds.
 func TestRound3CanonicalizationAcrossLifecycleAndAAD(t *testing.T) {
-	spellings := []string{"canonical", "at://"}
+	spellings := []string{"canonical"}
 	for _, spelling := range spellings {
 		t.Run(spelling, func(t *testing.T) {
 			s, srv := newStatefulTestServer(t)
@@ -171,15 +170,15 @@ func TestRound3CanonicalizationAcrossLifecycleAndAAD(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateDirectSpace with at:// CreateSpace: %v", err)
 			}
-			if !strings.HasPrefix(dm.ID, "at:space/") {
-				t.Fatalf("created direct ID = %q, want canonical at:space/", dm.ID)
+			if !strings.HasPrefix(dm.ID, "at://") {
+				t.Fatalf("created direct ID = %q, want canonical at://", dm.ID)
 			}
 			groupSpace, err := engine.CreateConversationSpace(ctx, s.account(alice, srv), "Canon", []int{3})
 			if err != nil {
 				t.Fatalf("CreateConversationSpace with at:// CreateSpace: %v", err)
 			}
-			if !strings.HasPrefix(groupSpace, "at:space/") {
-				t.Fatalf("created group ID = %q, want canonical at:space/", groupSpace)
+			if !strings.HasPrefix(groupSpace, "at://") {
+				t.Fatalf("created group ID = %q, want canonical at://", groupSpace)
 			}
 			s.mu.Lock()
 			s.createSpaceAtURI = false
@@ -588,7 +587,7 @@ func TestRound3LeaveIgnoresUnrelatedBookmarkRKey(t *testing.T) {
 	}
 
 	// Supplying a mismatched key for a space with no bookmark must not delete B.
-	unknown := fmt.Sprintf("at:space/%s/%s/3k7unknown0001", alice, SpaceType)
+	unknown := fmt.Sprintf("at://%s/space/%s/3k7unknown0001", alice, SpaceType)
 	if err := engine.LeaveConversation(ctx, s.account(bob, srv), unknown, keyB); err == nil {
 		t.Fatal("Leave of non-member space succeeded")
 	}

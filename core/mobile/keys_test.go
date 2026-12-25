@@ -111,7 +111,7 @@ func TestKeyringBackupRotationAndEndToEndPlaybackWithTranscript(t *testing.T) {
 	segRef := writeBlob(segPlain, media.KindSegment, 0)
 	metaRef := writeBlob(metaPlain, media.KindMetadata, 0)
 
-	spaceURI := "at:space/did:plc:alice/app.sippy.temp.conversation/3k7x2ab3cd4ef"
+	spaceURI := "at://did:plc:alice/space/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 	rkey := "3k7x2ab3cd4ff"
 	recipientsJSON := []byte(`[{"did":"did:plc:alice","key":` + string(aliceActiveJSON) + `},{"did":"did:plc:bob","key":` + string(bobActiveJSON) + `}]`)
 	envBytes, err := WrapVideoKey(spaceURI, "did:plc:alice", rkey, cek, recipientsJSON)

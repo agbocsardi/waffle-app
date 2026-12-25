@@ -1052,6 +1052,9 @@ func TestXRPCErrorIs(t *testing.T) {
 		{&XRPCError{Status: 400, Name: "RepoNotFound"}, ErrNotFound, true},
 		{&XRPCError{Status: 400, Name: "InvalidRequest"}, ErrNotFound, false},
 		{&XRPCError{Status: 400, Name: "InvalidRequest"}, ErrForbidden, false},
+		{&XRPCError{Status: 502}, ErrUnavailable, true},
+		{&XRPCError{Status: 503}, ErrUnavailable, true},
+		{&XRPCError{Status: 500}, ErrUnavailable, false},
 		{&XRPCError{Status: 500}, ErrNotFound, false},
 	}
 	for _, test := range tests {
@@ -1704,22 +1707,21 @@ func TestBearerModeIgnoresDPoPMachinery(t *testing.T) {
 	})
 }
 
-func TestSpaceOwnerDIDParsesAtSpaceURI(t *testing.T) {
+func TestSpaceOwnerDIDParsesSpaceURI(t *testing.T) {
 	tests := []struct {
 		name  string
 		space string
 		want  string
 		ok    bool
 	}{
-		{name: "at:space short form", space: "at:space/did:plc:owner/org.example.family/abc", want: ownerDID, ok: true},
-		{name: "at:space long form", space: "at:space/did:plc:owner/org.example.family/abc/did:plc:owner/app.bsky.feed.post/1", want: ownerDID, ok: true},
-		{name: "legacy at:// form", space: spaceURI, want: ownerDID, ok: true},
-		{name: "at:space without key", space: "at:space/did:plc:owner/org.example.family", ok: false},
-		{name: "at:space without type", space: "at:space/did:plc:owner//abc", ok: false},
-		{name: "at:space owner is not a did", space: "at:space/owner/org.example.family/abc", ok: false},
-		{name: "at:space empty", space: "at:space/", ok: false},
+		{name: "space URI", space: "at://did:plc:owner/space/org.example.family/abc", want: ownerDID, ok: true},
+		{name: "space record URI", space: "at://did:plc:owner/space/org.example.family/abc/did:plc:owner/app.bsky.feed.post/1", want: ownerDID, ok: true},
+		{name: "without key", space: "at://did:plc:owner/space/org.example.family", ok: false},
+		{name: "without type", space: "at://did:plc:owner/space//abc", ok: false},
+		{name: "owner is not a did", space: "at://owner/space/org.example.family/abc", ok: false},
+		{name: "legacy at:space rejected", space: "at:space/did:plc:owner/org.example.family/abc", ok: false},
 		{name: "no at prefix", space: "did:plc:owner/space/org.example.family/abc", ok: false},
-		{name: "legacy without space segment", space: "at://did:plc:owner/record/org.example.family/abc", ok: false},
+		{name: "without space segment", space: "at://did:plc:owner/record/org.example.family/abc", ok: false},
 		{name: "empty", space: "", ok: false},
 	}
 	for _, test := range tests {
@@ -1744,7 +1746,7 @@ func TestSpaceOwnerDIDParsesAtSpaceURI(t *testing.T) {
 	}
 }
 
-func TestRecordPathFromURIParsesAtSpaceURI(t *testing.T) {
+func TestRecordPathFromURIParsesSpaceURI(t *testing.T) {
 	tests := []struct {
 		name       string
 		uri        string
@@ -1752,29 +1754,27 @@ func TestRecordPathFromURIParsesAtSpaceURI(t *testing.T) {
 		rkey       string
 	}{
 		{
-			name:       "at:space record URI with repo",
-			uri:        "at:space/did:plc:owner/org.example.family/abc/did:plc:owner/app.bsky.feed.post/one",
+			name:       "space record URI with repo",
+			uri:        "at://did:plc:owner/space/org.example.family/abc/did:plc:owner/app.bsky.feed.post/one",
 			collection: "app.bsky.feed.post",
 			rkey:       "one",
 		},
 		{
-			name:       "at:space record URI without repo",
-			uri:        "at:space/did:plc:owner/org.example.family/abc/app.bsky.feed.post/two",
+			name:       "space record URI without repo",
+			uri:        "at://did:plc:owner/space/org.example.family/abc/app.bsky.feed.post/two",
 			collection: "app.bsky.feed.post",
 			rkey:       "two",
 		},
 		{
-			name: "at:space space URI has no record path",
-			uri:  "at:space/did:plc:owner/org.example.family/abc",
+			name: "space URI has no record path",
+			uri:  "at://did:plc:owner/space/org.example.family/abc",
 		},
 		{
-			name:       "legacy space record URI",
-			uri:        "at://did:plc:owner/space/org.example.family/abc/app.bsky.feed.post/three",
-			collection: "app.bsky.feed.post",
-			rkey:       "three",
+			name: "legacy at:space record URI rejected",
+			uri:  "at:space/did:plc:owner/org.example.family/abc/app.bsky.feed.post/three",
 		},
 		{
-			name:       "legacy repo record URI",
+			name:       "repo record URI",
 			uri:        "at://did:plc:repo/app.bsky.feed.post/four",
 			collection: "app.bsky.feed.post",
 			rkey:       "four",
@@ -1793,12 +1793,12 @@ func TestRecordPathFromURIParsesAtSpaceURI(t *testing.T) {
 	}
 }
 
-func TestListRecordsParsesAtSpaceURIs(t *testing.T) {
+func TestListRecordsParsesSpaceURIs(t *testing.T) {
 	const body = `{
 		"records":[
-			{"uri":"at:space/did:plc:owner/org.example.family/abc/did:plc:owner/app.bsky.feed.post/one","cid":"cid-one","value":{"text":"one"}},
-			{"uri":"at:space/did:plc:owner/org.example.family/abc/app.bsky.feed.post/two","cid":"cid-two","value":{"text":"two"}},
-			{"uri":"at:space/did:plc:owner/org.example.family/abc","cid":"cid-three","collection":"app.bsky.feed.post","rkey":"three","value":{"text":"three"}}
+			{"uri":"at://did:plc:owner/space/org.example.family/abc/did:plc:owner/app.bsky.feed.post/one","cid":"cid-one","value":{"text":"one"}},
+			{"uri":"at://did:plc:owner/space/org.example.family/abc/app.bsky.feed.post/two","cid":"cid-two","value":{"text":"two"}},
+			{"uri":"at://did:plc:owner/space/org.example.family/abc","cid":"cid-three","collection":"app.bsky.feed.post","rkey":"three","value":{"text":"three"}}
 		],
 		"cursor":"next"
 	}`

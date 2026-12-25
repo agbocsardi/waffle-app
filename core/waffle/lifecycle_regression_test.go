@@ -147,13 +147,13 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.groupSeq++
 		gid := fmt.Sprintf("did:plc:grp%d", s.groupSeq)
 		s.atgrpRoles[gid] = map[string][]string{creator: {"owner", "member"}}
-		membersSpace := "at:space/" + gid + "/" + atgrpMembersSpaceType + "/self"
+		membersSpace := "at://" + gid + "/space/" + atgrpMembersSpaceType + "/self"
 		s.putRecord(membersSpace, gid, atgrpMembershipCollection, creator, json.RawMessage(`{"$type":"org.atgrp.membership","roles":["owner"]}`))
 		s.mu.Unlock()
 		write(http.StatusOK, map[string]any{
 			"did":     gid,
 			"members": membersSpace,
-			"meta":    "at:space/" + gid + "/org.atgrp.meta/self",
+			"meta":    "at://" + gid + "/space/org.atgrp.meta/self",
 		})
 	case "/xrpc/org.atgrp.internal.getGroup":
 		caller := s.tokenDID(r)
@@ -202,7 +202,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if rolesByUser, ok := s.atgrpRoles[req.Group]; ok {
 			delete(rolesByUser, caller)
 		}
-		membersSpace := "at:space/" + req.Group + "/" + atgrpMembersSpaceType + "/self"
+		membersSpace := "at://" + req.Group + "/space/" + atgrpMembersSpaceType + "/self"
 		key := recKey(membersSpace, req.Group, atgrpMembershipCollection)
 		var kept []spaces.Record
 		for _, rec := range s.records[key] {
@@ -219,7 +219,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.spaceSeq++
 		s.createSpaceCount++
 		key := fmt.Sprintf("3k7xseq%06d", s.spaceSeq)
-		uri := "at:space/" + owner + "/" + SpaceType + "/" + key
+		uri := "at://" + owner + "/space/" + SpaceType + "/" + key
 		s.members[uri] = map[string]spaces.Member{owner: {DID: owner, Read: true, Write: true}}
 		alt := "at://" + owner + "/space/" + SpaceType + "/" + key
 		atForm := s.createSpaceAtURI
@@ -236,7 +236,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			SKey      string `json:"skey"`
 		}
 		_ = json.Unmarshal(body, &req)
-		uri := "at:space/" + caller + "/" + req.SpaceType + "/" + req.SKey
+		uri := "at://" + caller + "/space/" + req.SpaceType + "/" + req.SKey
 		s.mu.Lock()
 		if req.SpaceType == SpaceTypePersonal {
 			s.personalSpaces[caller] = true
@@ -329,7 +329,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Personal space check.
 		if strings.Contains(req.Space, "/"+SpaceTypePersonal+"/") {
-			owner := strings.Split(strings.TrimPrefix(req.Space, "at:space/"), "/")[0]
+			owner := strings.Split(strings.TrimPrefix(req.Space, "at://"), "/")[0]
 			ready := s.personalSpaces[owner] && caller == owner
 			s.mu.Unlock()
 			if !ready {
@@ -340,7 +340,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// atgrp space check (conversation or members space).
-		owner := strings.Split(strings.TrimPrefix(req.Space, "at:space/"), "/")[0]
+		owner := strings.Split(strings.TrimPrefix(req.Space, "at://"), "/")[0]
 		if rolesByUser, isGroup := s.atgrpRoles[owner]; isGroup {
 			_, allowed := rolesByUser[caller]
 			s.mu.Unlock()
@@ -390,7 +390,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.putRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		s.mu.Unlock()
 		write(http.StatusOK, map[string]any{
-			"uri": "at:space/" + req.Space + "/" + req.Repo + "/" + req.Collection + "/" + req.RKey,
+			"uri": "at://" + req.Space + "/space/" + req.Repo + "/" + req.Collection + "/" + req.RKey,
 			"cid": "cid-" + req.RKey,
 		})
 	case "/xrpc/com.atproto.space.getBlob":
@@ -434,7 +434,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			s.atgrpRoles[req.Repo][req.RKey] = []string{"member"}
 		}
 		s.mu.Unlock()
-		write(http.StatusOK, map[string]any{"uri": "at:space/" + req.Repo + "/" + req.RKey, "cid": "cid-" + req.RKey})
+		write(http.StatusOK, map[string]any{"uri": "at://" + req.Repo + "/space/" + req.RKey, "cid": "cid-" + req.RKey})
 	case "/xrpc/com.atproto.space.deleteRecord":
 		var req struct {
 			Space      string `json:"space"`
@@ -480,7 +480,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		out := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			out = append(out, map[string]any{
-				"uri": "at:space/" + q.Get("repo") + "/" + rec.RKey, "cid": rec.CID,
+				"uri": "at://" + q.Get("repo") + "/space/" + rec.RKey, "cid": rec.CID,
 				"collection": rec.Collection, "rkey": rec.RKey, "value": rec.Value,
 			})
 		}
@@ -492,7 +492,7 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		for _, rec := range recs {
 			if rec.RKey == q.Get("rkey") {
-				write(http.StatusOK, map[string]any{"uri": "at:space/" + q.Get("repo") + "/" + rec.RKey, "cid": rec.CID, "value": rec.Value})
+				write(http.StatusOK, map[string]any{"uri": "at://" + q.Get("repo") + "/space/" + rec.RKey, "cid": rec.CID, "value": rec.Value})
 				return
 			}
 		}
@@ -851,7 +851,7 @@ func TestActiveMemberKeysDeclarationFallbackAndKeyBackup(t *testing.T) {
 // Review findings 2, 3, 4, 5, 10:
 // - atgrp LeaveConversation retry succeeds after LeaveGroup succeeded and readState delete failed
 // - PushReadState never regresses an existing newer remote readState (survives restart/eviction)
-// - Accept accepts at://.../space/... URI and canonicalizes to at:space/...
+// - Accept accepts at://.../space/... URI and canonicalizes to at://.../space
 // - Re-Accept without hints preserves merged group MemberDIDs
 // - Non-owner Accept on 2-member group where peer wrote blank title preserves KindGroup via owner settings
 func TestReviewRound2Regressions(t *testing.T) {
@@ -913,7 +913,7 @@ func TestReviewRound2Regressions(t *testing.T) {
 		t.Fatalf("PushReadState regressed remote readState to %q, want %q", gotRS.LastSeenAt, tNewer.Format(time.RFC3339Nano))
 	}
 
-	// 3. Accept accepts at://<owner>/space/... form and canonicalizes to at:space/...
+	// 3. Accept accepts at://<owner>/space/... form and canonicalizes to at://.../space
 	atForm := "at://" + alice + "/space/" + SpaceType + "/" + dmKey
 	acceptedAt, err := simpleEngine.AcceptInvitation(ctx, s.account(bob, srv), atForm)
 	if err != nil {

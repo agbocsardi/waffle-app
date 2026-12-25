@@ -165,7 +165,7 @@ function mockPDS(page, origin) {
     else assert.ok(req.headers().dpop)
     switch (ns) {
       case 'createSpace':
-        return json({ uri: 'at:space/' + did + '/app.sippy.temp.conversation/one' })
+        return json({ uri: 'at://' + did + '/space/app.sippy.temp.conversation/one' })
       case 'uploadBlob': {
         const body = req.postDataBuffer()
         if (!tries++) return json({ error: 'Unavailable' }, 503)

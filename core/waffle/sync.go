@@ -108,7 +108,7 @@ func permissionDeniedWrap(err error) error {
 }
 
 func personalSpaceURI(did string) string {
-	return "at:space/" + did + "/" + SpaceTypePersonal + "/" + rkeySelf
+	return "at://" + did + "/space/" + SpaceTypePersonal + "/" + rkeySelf
 }
 
 func validSpaceKey(key string) bool {
@@ -128,16 +128,9 @@ func validSpaceKey(key string) bool {
 	return true
 }
 
-// parseConversationSpace extracts the owner DID and space key from either
-// at:space/<owner>/<type>/<key> or at://<owner>/space/<type>/<key>.
+// parseConversationSpace extracts the owner DID and space key from
+// at://<owner>/space/<type>/<key>.
 func parseConversationSpace(uri string) (owner, key string, ok bool) {
-	if strings.HasPrefix(uri, "at:space/") {
-		parts := strings.Split(strings.TrimPrefix(uri, "at:space/"), "/")
-		if len(parts) == 3 && IsValidDID(parts[0]) && parts[1] == SpaceType && validSpaceKey(parts[2]) {
-			return parts[0], parts[2], true
-		}
-		return "", "", false
-	}
 	if strings.HasPrefix(uri, "at://") {
 		parts := strings.Split(strings.TrimPrefix(uri, "at://"), "/")
 		if len(parts) == 4 && IsValidDID(parts[0]) && parts[1] == "space" && parts[2] == SpaceType && validSpaceKey(parts[3]) {
@@ -151,11 +144,11 @@ func parseConversationSpace(uri string) (owner, key string, ok bool) {
 func PersonalSpaceURI(did string) string { return personalSpaceURI(did) }
 
 func canonicalConversationSpace(ownerDID, spaceKey string) string {
-	return "at:space/" + ownerDID + "/" + SpaceType + "/" + spaceKey
+	return "at://" + ownerDID + "/space/" + SpaceType + "/" + spaceKey
 }
 
 // CanonicalConversationSpace parses uri and returns its canonical
-// "at:space/<owner>/<type>/<key>" form, reporting false when uri is invalid.
+// "at://<owner>/space/<type>/<key>" form, reporting false when uri is invalid.
 func CanonicalConversationSpace(uri string) (string, bool) {
 	owner, key, ok := parseConversationSpace(uri)
 	if !ok {
@@ -421,7 +414,7 @@ func (e *SyncEngine) listAllMembersStrict(ctx context.Context, owner spaces.Acco
 // listAtgrpMembersStrict reads the authoritative membership list from an atgrp
 // group's org.atgrp.members space.
 func (e *SyncEngine) listAtgrpMembersStrict(ctx context.Context, actor spaces.Account, groupDID string) ([]string, error) {
-	membersSpace := "at:space/" + groupDID + "/" + atgrpMembersSpaceType + "/" + rkeySelf
+	membersSpace := "at://" + groupDID + "/space/" + atgrpMembersSpaceType + "/" + rkeySelf
 	cred, err := e.PDS.GetSpaceCredential(ctx, actor, membersSpace, e.Signer)
 	if err != nil {
 		return nil, fmt.Errorf("waffle: group members credential: %w", err)

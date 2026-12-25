@@ -187,7 +187,7 @@ func TestNewWaffleClientResetsCacheOnAccountSwitch(t *testing.T) {
 		t.Fatalf("alice NewWaffleClient: %v", err)
 	}
 	if err := aliceClient.store.UpsertConversation(alice, snapshot.Conversation{
-		ID: "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xalice0001", Kind: waffle.KindGroup, Title: "Alice Private",
+		ID: "at://" + alice + "/space/" + waffle.SpaceType + "/3k7xalice0001", Kind: waffle.KindGroup, Title: "Alice Private",
 		OwnerDID: alice, MemberDIDs: []string{alice}, Since: time.Now().UTC(),
 	}, snapshot.Person{DID: alice}); err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestPushReadStateIsMonotonicUnderConcurrency(t *testing.T) {
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	personal := waffle.PersonalSpaceURI(viewer)
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xrs0000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xrs0000001"
 	f.personalURI = personal
 	f.personalReady = true
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
@@ -408,7 +408,7 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 	if err := cacheOnly.store.Replace(snapshot.Snapshot{
 		Version: snapshot.SnapshotVersion, ViewerDID: "",
 		Conversations: []snapshot.Conversation{{
-			ID: "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xstale0001", Kind: waffle.KindGroup, Title: "Stale",
+			ID: "at://" + alice + "/space/" + waffle.SpaceType + "/3k7xstale0001", Kind: waffle.KindGroup, Title: "Stale",
 			OwnerDID: alice, MemberDIDs: []string{alice}, Since: time.Now().UTC(),
 		}},
 	}); err != nil {
@@ -451,7 +451,7 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	aliceMgr.AttachKeyring(kr)
-	conv := "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xup0000001"
+	conv := "at://" + alice + "/space/" + waffle.SpaceType + "/3k7xup0000001"
 	staging := t.TempDir()
 	_ = os.WriteFile(filepath.Join(staging, "init.mp4"), []byte("init"), 0o600)
 	_ = os.WriteFile(filepath.Join(staging, "durations.json"), []byte("[4000]"), 0o600)
