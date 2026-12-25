@@ -53,3 +53,7 @@ Before starting work, and when resuming after new owner input, read the private 
 - Android: use the Gradle wrapper (`android/gradlew`).
 - iOS: `ios/project.yml` is the source of truth; the `.xcodeproj` is generated
   and ignored.
+
+## deslop-please (2026-12-25)
+
+Structural lint gate. Run deslop-please --lang go --allow core/.deslop-please.allow from core/ and deslop-please --lang ts --allow pwa/.deslop-please.allow from pwa/. The baseline is frozen in .deslop-please.allow: no NEW findings may reach main. Fix flagged structure from first principles (deep modules, narrow interfaces); never mechanically hide a lint. When a finding class is fixed, delete its allow entries so the gate tightens — the allow file only ever shrinks.
