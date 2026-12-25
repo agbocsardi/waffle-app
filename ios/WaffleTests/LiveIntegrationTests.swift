@@ -67,13 +67,18 @@ struct LiveIntegrationTests {
 
         prefs.displayName = "Alice"
         prefs.photoData = Data([0xFF, 0xD8, 0xFF])
+        prefs.photoCID = "bafkrei-alice-avatar"
         prefs.blueskyImportDismissed = true
 
         // Switching to Bob does not see Alice's profile state.
         prefs.setAccount(did: "did:plc:bob", isDemo: false)
         #expect(prefs.displayName == "")
         #expect(prefs.photoData == nil)
+        #expect(prefs.photoCID == "")
         #expect(prefs.blueskyImportDismissed == false)
+        prefs.setAccount(did: "did:plc:alice", isDemo: false)
+        #expect(prefs.photoCID == "bafkrei-alice-avatar")
+        prefs.setAccount(did: "did:plc:bob", isDemo: false)
 
         // Explicit demo mode keeps the "Robin" default.
         prefs.setAccount(did: WaffleStore.demoViewerDID, isDemo: true)
@@ -84,6 +89,7 @@ struct LiveIntegrationTests {
         prefs.setAccount(did: "did:plc:alice", isDemo: false)
         #expect(prefs.displayName == "")
         #expect(prefs.photoData == nil)
+        #expect(prefs.photoCID == "")
         #expect(prefs.blueskyImportDismissed == false)
     }
 

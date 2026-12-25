@@ -535,6 +535,162 @@ struct LiveCorrectionsTests {
         registry.detachAndInvalidate(identifier: idA)
     }
 
+    @Test func backgroundRegistryKeepsActiveAccountEventForPostAuthAttach() async throws {
+        let registry = BackgroundUploadRegistry()
+        let did = "did:plc:bg-active-\(UUID().uuidString)"
+        let id = BackgroundUploadRegistry.sessionIdentifier(forDID: did)
+        let calls = Mutex(0)
+        registry.resolveActiveAccount(did)
+        registry.handleBackgroundEvents(identifier: id) {
+            calls.withLock { $0 += 1 }
+        }
+        #expect(registry.hasPendingEntry(for: id))
+        #expect(calls.withLock { $0 } == 0)
+
+        let attached = registry.attach(
+            identifier: id,
+            customConfiguration: .ephemeral,
+            consumer: { _ in }
+        )
+        registry.finishBackgroundEvents(for: id, sessionToken: attached.sessionToken)
+        try? await Task.sleep(for: .milliseconds(40))
+        #expect(calls.withLock { $0 } == 1)
+        registry.detachAndInvalidate(identifier: id)
+        #expect(!registry.hasPendingEntry(for: id))
+    }
+
+    @Test func reminderSchedulerCleansPreviousProcessIdentifiersRegardlessOfToken() async throws {
+        let center = SuspendingReminderCenter()
+        let tz = try #require(TimeZone(identifier: "UTC"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = tz
+        let midnight = try #require(
+            calendar.date(from: DateComponents(year: 2027, month: 3, day: 7, hour: 0, minute: 0))
+        )
+        let now = try #require(
+            calendar.date(from: DateComponents(year: 2027, month: 3, day: 6, hour: 12, minute: 0))
+        )
+
+        // Identifiers from a prior process carry arbitrary old tokens.
+        await center.seedPending([
+            "app.waffle.reminder.2.0",
+            "app.waffle.reminder.7.1",
+            "app.waffle.reminder.0",
+        ])
+        let freshClear = ReminderScheduler(center: center)
+        await freshClear.clearPending()
+        #expect(await center.pendingIdentifiers().isEmpty)
+
+        await center.seedPending([
+            "app.waffle.reminder.2.0",
+            "app.waffle.reminder.7.1",
+        ])
+        let freshSchedule = ReminderScheduler(center: center)
+        await freshSchedule.schedule(
+            dueDayMidnights: [midnight],
+            minutesFromMidnight: 9 * 60,
+            timeZone: tz,
+            now: now
+        )
+        let pending = await center.pendingIdentifiers()
+        #expect(pending.count == 1)
+        #expect(!pending.contains("app.waffle.reminder.2.0"))
+        #expect(!pending.contains("app.waffle.reminder.7.1"))
+    }
+
+    @Test func keyMaterialAdoptDuringPublicationRepublishesForNewKeyring() async throws {
+        let did = "did:plc:keyrace-\(UUID().uuidString)"
+        defer { try? KeyringStore.delete(forDID: did) }
+        _ = try KeyringStore.createAndSave(forDID: did)
+        let backend = FakeAccountKeyBackend(backup: .found(Data("remote".utf8)))
+        let manager = KeyMaterialManager(did: did, backend: backend)
+        #expect(await manager.bootstrap() == .ready)
+
+        await backend.armDeclarationBlock()
+        let first = Task { await manager.publishPending(conversationIDs: ["conv-1"]) }
+        await backend.waitForDeclarationBlocked()
+
+        var generationError: NSError?
+        let restoredRaw = try #require(MobileGenerateKeyring(&generationError))
+        await manager.adoptRestored(KeyringHandle(raw: restoredRaw))
+        await backend.releaseDeclarationBlock()
+        let firstError = await first.value
+        #expect(firstError == nil)
+        // The old pass must not have hidden the new keyring's publication.
+        let second = await manager.publishPending(conversationIDs: ["conv-1"])
+        #expect(second == nil)
+        #expect(await backend.declarationCount() == 2)
+        #expect(await backend.publishedMembers() == ["conv-1"])
+    }
+
+    @Test @MainActor func restoreKeyringCancelsWhenAccountSwitchesDuringLookup() async throws {
+        let root = try tempRoot()
+        let suiteName = "app.waffle.tests.keyrace.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        let didA = "did:plc:keyra-\(UUID().uuidString)"
+        let didB = "did:plc:keyrb-\(UUID().uuidString)"
+        let signerA = try KeychainSigner.create(kind: .software)
+        let signerB = try KeychainSigner.create(kind: .software)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suiteName)
+            try? KeychainSigner.delete(keyID: signerA.keyID)
+            try? KeychainSigner.delete(keyID: signerB.keyID)
+            try? KeyringStore.delete(forDID: didA)
+            try? KeyringStore.delete(forDID: didB)
+        }
+        _ = try KeyringStore.createAndSave(forDID: didB)
+        let originalA = try KeyringStore.createAndSave(forDID: didA)
+        let backup = try KeyringStore.sealPassphraseBackup(forDID: didA, passphrase: "pw")
+        let originalAKeyID = originalA.activeKeyID()
+        try KeyringStore.delete(forDID: didA)
+
+        let backendA = FakeAccountKeyBackend(backup: .found(backup))
+        let backendB = FakeAccountKeyBackend(backup: .missing)
+        let prefs = Preferences(defaults: defaults)
+        let scheduler = ReminderScheduler(center: SuspendingReminderCenter())
+        let store = WaffleStore(
+            preferences: prefs,
+            rootCacheDir: root,
+            reminderScheduler: scheduler,
+            groupHost: nil,
+            keyBackendFactory: { did, _ in
+                did == didA ? backendA : backendB
+            }
+        )
+
+        await store.startLive(
+            session: storedSession(did: didA, keyID: signerA.keyID),
+            sessionGeneration: 1,
+            onSessionRotated: { _, _ in },
+            onReauthRequired: { _ in }
+        )
+        #expect(store.keyringNeedsRestore)
+
+        await backendA.armLookupBlock()
+        let restore = Task { @MainActor in
+            await store.restoreKeyringFromRemote(passphrase: "pw")
+        }
+        await backendA.waitForLookupBlocked()
+        await store.startLive(
+            session: storedSession(did: didB, keyID: signerB.keyID),
+            sessionGeneration: 2,
+            onSessionRotated: { _, _ in },
+            onReauthRequired: { _ in }
+        )
+        await backendA.releaseLookupBlock()
+        let outcome = await restore.value
+        #expect(outcome == .cancelled)
+        #expect(store.activeAccountDID == didB)
+        #expect(!store.keyringNeedsRestore)
+        #expect(await backendA.declarationCount() == 0)
+        #expect(await backendA.publishedBackups().isEmpty)
+        #expect(await backendA.publishedMembers().isEmpty)
+        // The backup itself decrypts to the original key identity.
+        #expect(try KeyringStore.load(forDID: didA)?.activeKeyID() == originalAKeyID)
+        await store.stop()
+    }
+
     // MARK: - Profile avatar semantics
 
     @Test func profileAvatarPolicyNeverUploadsStaleUnchangedCache() throws {
@@ -621,6 +777,25 @@ struct LiveCorrectionsTests {
         ]
         #expect(throws: MediaSegmenter.SegmenterError.nonSyncSegmentStart(index: 0)) {
             try SegmentTimelineValidator.validate(nonSync)
+        }
+
+        // A short clip has one sync sample and no >=6s boundary requirement;
+        // a malformed/empty timeline is rejected.
+        try SegmentTimelineValidator.validate([
+            SegmentTimelineSample(index: 0, startSeconds: 0, durationSeconds: 2.5, firstVideoSampleIsSync: true),
+        ])
+        #expect(throws: MediaSegmenter.SegmenterError.emptyOutput) {
+            try SegmentTimelineValidator.validate([])
+        }
+        #expect(throws: MediaSegmenter.SegmenterError.invalidSegmentTimeline("segment indices are not sequential")) {
+            try SegmentTimelineValidator.validate([
+                SegmentTimelineSample(index: 1, startSeconds: 0, durationSeconds: 6, firstVideoSampleIsSync: true),
+            ])
+        }
+        #expect(throws: MediaSegmenter.SegmenterError.invalidSegmentDuration(index: 0, milliseconds: 0)) {
+            try SegmentTimelineValidator.validate([
+                SegmentTimelineSample(index: 0, startSeconds: 0, durationSeconds: 0, firstVideoSampleIsSync: true),
+            ])
         }
     }
 
@@ -784,6 +959,14 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
     private var declarationCalls = 0
     private var backupPublishes: [Data] = []
     private var memberPublishes: [String] = []
+    private var blockLookup = false
+    private var lookupBlocked: CheckedContinuation<Void, Never>?
+    private var lookupRelease: CheckedContinuation<Void, Never>?
+    private var lookupWaiting: CheckedContinuation<Void, Never>?
+    private var blockDeclaration = false
+    private var declarationBlocked: CheckedContinuation<Void, Never>?
+    private var declarationRelease: CheckedContinuation<Void, Never>?
+    private var declarationWaiting: CheckedContinuation<Void, Never>?
 
     init(backup: RemoteKeyBackupLookup) {
         self.backup = backup
@@ -791,6 +974,56 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
 
     func failNextLookup() {
         lookupFailures.append(.transient)
+    }
+
+    func armLookupBlock() {
+        blockLookup = true
+    }
+
+    func waitForLookupBlocked() async {
+        if let lookupWaiting {
+            self.lookupWaiting = nil
+            lookupWaiting.resume(returning: ())
+            return
+        }
+        if let lookupBlocked {
+            self.lookupBlocked = nil
+            lookupBlocked.resume(returning: ())
+            return
+        }
+        await withCheckedContinuation { continuation in
+            lookupWaiting = continuation
+        }
+    }
+
+    func releaseLookupBlock() {
+        lookupRelease?.resume()
+        lookupRelease = nil
+    }
+
+    func armDeclarationBlock() {
+        blockDeclaration = true
+    }
+
+    func waitForDeclarationBlocked() async {
+        if let declarationWaiting {
+            self.declarationWaiting = nil
+            declarationWaiting.resume(returning: ())
+            return
+        }
+        if let declarationBlocked {
+            self.declarationBlocked = nil
+            declarationBlocked.resume(returning: ())
+            return
+        }
+        await withCheckedContinuation { continuation in
+            declarationWaiting = continuation
+        }
+    }
+
+    func releaseDeclarationBlock() {
+        declarationRelease?.resume()
+        declarationRelease = nil
     }
 
     func failNextDeclaration() {
@@ -802,6 +1035,20 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
     func publishedMembers() -> [String] { memberPublishes }
 
     func lookupKeyBackup() async throws -> RemoteKeyBackupLookup {
+        if blockLookup {
+            blockLookup = false
+            if let lookupWaiting {
+                self.lookupWaiting = nil
+                lookupWaiting.resume(returning: ())
+            } else {
+                await withCheckedContinuation { continuation in
+                    lookupBlocked = continuation
+                }
+            }
+            await withCheckedContinuation { continuation in
+                lookupRelease = continuation
+            }
+        }
         if !lookupFailures.isEmpty {
             throw lookupFailures.removeFirst()
         }
@@ -810,6 +1057,20 @@ private actor FakeAccountKeyBackend: AccountKeyBackend {
 
     func publishDeclaration() async throws {
         declarationCalls += 1
+        if blockDeclaration {
+            blockDeclaration = false
+            if let declarationWaiting {
+                self.declarationWaiting = nil
+                declarationWaiting.resume(returning: ())
+            } else {
+                await withCheckedContinuation { continuation in
+                    declarationBlocked = continuation
+                }
+            }
+            await withCheckedContinuation { continuation in
+                declarationRelease = continuation
+            }
+        }
         if !declarationFailures.isEmpty {
             throw declarationFailures.removeFirst()
         }
@@ -835,6 +1096,12 @@ private actor SuspendingReminderCenter: ReminderNotificationCenter {
 
     func armBlockNextAdd() {
         blockNextAdd = true
+    }
+
+    func seedPending(_ identifiers: [String]) {
+        for identifier in identifiers {
+            scheduled[identifier] = DateComponents(hour: 9, minute: 0)
+        }
     }
 
     func waitForBlockedAdd() async -> String {

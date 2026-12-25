@@ -73,6 +73,7 @@ struct UploadCoordinatorTests {
         private var closeCount = 0
         private var retryError: FakeUploadError?
         private var nextCompleteError: FakeUploadError?
+        private var nextUploadRequestError: FakeUploadError?
 
         private var blockPrepare = false
         private var prepareEntered: Signal?
@@ -106,6 +107,12 @@ struct UploadCoordinatorTests {
         func setNextCompleteError(_ error: FakeUploadError?) {
             lock.lock()
             nextCompleteError = error
+            lock.unlock()
+        }
+
+        func setNextUploadRequestError(_ error: FakeUploadError?) {
+            lock.lock()
+            nextUploadRequestError = error
             lock.unlock()
         }
 
@@ -194,6 +201,10 @@ struct UploadCoordinatorTests {
         func uploadRequest(_ uploadID: String) throws -> UploadRequestSpec {
             lock.lock()
             defer { lock.unlock() }
+            if let injected = nextUploadRequestError {
+                nextUploadRequestError = nil
+                throw injected
+            }
             guard let job = jobs[uploadID] else {
                 throw FakeUploadError.missing("unknown upload")
             }
@@ -483,6 +494,12 @@ struct UploadCoordinatorTests {
     }
 
     private func makeHarness(
+        maxRetryAttempts: Int = 6,
+        retryDelayProvider: @escaping @Sendable (Int, Bool) -> TimeInterval = { attempt, immediate in
+            immediate && attempt <= 2
+                ? 0.25
+                : min(30.0, pow(2.0, Double(attempt - 1)))
+        },
         onUploadCompleted: @escaping @Sendable () -> Void = {},
         onReauthRequired: @escaping @Sendable () -> Void = {}
     ) throws -> Harness {
@@ -525,6 +542,8 @@ struct UploadCoordinatorTests {
             managerFactory: { _, _, _, _ in fakeManager },
             sessionDriverFactory: { _, _, _ in driver },
             classifier: Self.classifier,
+            maxRetryAttempts: maxRetryAttempts,
+            retryDelayProvider: retryDelayProvider,
             onJobsChanged: { _ in },
             onUploadCompleted: onUploadCompleted,
             onReauthRequired: onReauthRequired
@@ -777,6 +796,106 @@ struct UploadCoordinatorTests {
         #expect(driver.startedSteps().map { $0.step } == [0, 0])
         let retried = try #require(manager.job(uploadID))
         #expect(retried.state != "failed")
+        await tearDown(harness)
+    }
+    @Test func retryExhaustionMarksJobFailedUntilExplicitRetry() async throws {
+        let harness = try makeHarness(maxRetryAttempts: 1, retryDelayProvider: { _, _ in 0 })
+        let manager = harness.fakeManager
+        let driver = harness.driver
+        let coordinator = harness.coordinator
+        let uploadID = try await coordinator.enqueue(
+            conversationID: conversationID,
+            stagingDir: try stagingDir(),
+            aspectWidth: 720,
+            aspectHeight: 1280
+        )
+
+        manager.setNextCompleteError(.retryableNonce)
+        let first = try #require(
+            driver.makeCompletion(step: 0, statusCode: 401, body: "use_dpop_nonce", removeActive: true)
+        )
+        await coordinator.handleCompletion(first)
+        var secondTaskStarted = false
+        for _ in 0..<50 {
+            if driver.startedSteps().count == 2 {
+                secondTaskStarted = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(secondTaskStarted)
+        #expect(driver.startedSteps().map { $0.step } == [0, 0])
+
+        manager.setNextCompleteError(.retryableNonce)
+        let second = try #require(
+            driver.makeCompletion(step: 0, statusCode: 401, body: "use_dpop_nonce", removeActive: true)
+        )
+        await coordinator.handleCompletion(second)
+        let failed = try #require(await coordinator.pendingItems().first { $0.id == uploadID })
+        #expect(failed.state == .failed)
+        #expect(!failed.lastError.isEmpty)
+        #expect(driver.startedSteps().map { $0.step } == [0, 0])
+
+        await coordinator.retryUpload(uploadID)
+        let retried = try #require(await coordinator.pendingItems().first { $0.id == uploadID })
+        #expect(retried.state != .failed)
+        #expect(driver.startedSteps().map { $0.step } == [0, 0, 0])
+        await tearDown(harness)
+    }
+
+    @Test func nonRetryableRequestErrorIsImmediateFailureAndExplicitRetryRecovers() async throws {
+        let harness = try makeHarness()
+        let manager = harness.fakeManager
+        let driver = harness.driver
+        let coordinator = harness.coordinator
+        manager.setNextUploadRequestError(.permanent("no space left"))
+        await #expect(throws: UploadCoordinatorError.failed("no space left")) {
+            _ = try await coordinator.enqueue(
+                conversationID: conversationID,
+                stagingDir: try stagingDir(),
+                aspectWidth: 720,
+                aspectHeight: 1280
+            )
+        }
+        let failed = try #require(await coordinator.pendingItems().first)
+        #expect(failed.state == .failed)
+        #expect(failed.lastError == "no space left")
+        #expect(driver.startedSteps().isEmpty)
+
+        await coordinator.retryUpload(failed.id)
+        let retried = try #require(await coordinator.pendingItems().first)
+        #expect(retried.state != .failed)
+        #expect(driver.startedSteps().map { $0.step } == [0])
+        await tearDown(harness)
+    }
+
+    @Test func staleTaskIdentifierForCurrentStepIsAcceptedOnceWithoutDuplicateNextTask() async throws {
+        let harness = try makeHarness()
+        let manager = harness.fakeManager
+        let driver = harness.driver
+        let coordinator = harness.coordinator
+        let uploadID = try await coordinator.enqueue(
+            conversationID: conversationID,
+            stagingDir: try stagingDir(),
+            aspectWidth: 720,
+            aspectHeight: 1280
+        )
+        let stale = driver.makeCompletion(
+            uploadID: uploadID,
+            step: 0,
+            taskIdentifier: 9_999,
+            statusCode: 200,
+            body: "blob-receipt"
+        )
+        await coordinator.handleCompletion(stale)
+        #expect(manager.completeCallSteps() == [0])
+        #expect(driver.startedSteps().map { $0.step } == [0, 1])
+        let active = driver.activeSnapshots()
+        #expect(active.count == 1)
+        #expect(active.first?.metadata.stepIndex == 1)
+        let job = try #require(manager.job(uploadID))
+        #expect(job.state != "done")
+        #expect(job.completedSteps == 1)
         await tearDown(harness)
     }
 }
