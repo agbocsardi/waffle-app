@@ -311,7 +311,9 @@ a space URI returned by `CreateSpace` before validating it.
   for all other leaves the bookmark is deleted. Caller-supplied bookmark keys
   are ignored in favor of the bookmark matched by canonical space. An atgrp
   Leave retry after a local cache write failure reconciles the stale cache
-  entry after confirming the viewer no longer holds an owner/admin role.
+  entry only after confirming the viewer has no active role left (empty role
+  list, or a 403/404 group lookup); an owner, admin, or member role preserves
+  the local conversation.
   (`simplespace` `removeMember` is owner-only, so leaving removes the
   conversation from the viewer's account across their devices.)
 - Atgrp group-owned conversations resolve authority from the configured group
