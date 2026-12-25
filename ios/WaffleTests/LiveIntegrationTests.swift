@@ -1,0 +1,310 @@
+import CoreGraphics
+import Foundation
+import Synchronization
+import Testing
+import WaffleCore
+@testable import Waffle
+
+@Suite(.serialized)
+struct LiveIntegrationTests {
+    private func tempRoot() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "waffle-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func makeSession(did: String, keyID: String) -> StoredSession {
+        let raw = MobileSession()
+        raw.did = did
+        raw.pdsurl = "https://pds.example.com"
+        raw.issuer = "https://pds.example.com"
+        raw.clientID = OAuthConfig.clientID
+        raw.scope = "atproto transition:generic"
+        raw.accessToken = "access-token"
+        raw.refreshToken = "refresh-token"
+        raw.expiresAtUnix = Int64(Date().addingTimeInterval(3600).timeIntervalSince1970)
+        raw.dPoPNonce = "nonce-1"
+        return StoredSession(session: raw, dpopKeyID: keyID)
+    }
+
+    // MARK: - Account-safe cache & preferences isolation
+
+    @Test func accountCachesAreIsolatedAndClearable() throws {
+        let root = try tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dirA = AccountStorage.cacheDirectory(forDID: "did:plc:alice", under: root)
+        let dirB = AccountStorage.cacheDirectory(forDID: "did:plc:bob", under: root)
+        let demo = AccountStorage.demoCacheDirectory(under: root)
+
+        #expect(dirA != dirB)
+        #expect(dirA != demo)
+        #expect(dirB != demo)
+
+        try AccountStorage.ensureDirectory(dirA)
+        try AccountStorage.ensureDirectory(dirB)
+        try Data("a".utf8).write(to: dirA.appending(path: "cache.json"))
+        try Data("b".utf8).write(to: dirB.appending(path: "cache.json"))
+
+        AccountStorage.clearCache(forDID: "did:plc:alice", under: root)
+        #expect(!FileManager.default.fileExists(atPath: dirA.path(percentEncoded: false)))
+        #expect(FileManager.default.fileExists(atPath: dirB.appending(path: "cache.json").path(percentEncoded: false)))
+    }
+
+    @Test @MainActor func preferencesScopeProfileStateByAccountAndNeverLeakDemoDefaults() {
+        let suiteName = "app.waffle.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let prefs = Preferences(defaults: defaults)
+        // Real account starts empty, never seeded with demo "Robin".
+        prefs.setAccount(did: "did:plc:alice", isDemo: false)
+        #expect(prefs.displayName == "")
+        #expect(prefs.photoData == nil)
+        #expect(prefs.blueskyImportDismissed == false)
+
+        prefs.displayName = "Alice"
+        prefs.photoData = Data([0xFF, 0xD8, 0xFF])
+        prefs.blueskyImportDismissed = true
+
+        // Switching to Bob does not see Alice's profile state.
+        prefs.setAccount(did: "did:plc:bob", isDemo: false)
+        #expect(prefs.displayName == "")
+        #expect(prefs.photoData == nil)
+        #expect(prefs.blueskyImportDismissed == false)
+
+        // Explicit demo mode keeps the "Robin" default.
+        prefs.setAccount(did: WaffleStore.demoViewerDID, isDemo: true)
+        #expect(prefs.displayName == "Robin")
+
+        // Clearing Alice removes her persisted profile state.
+        prefs.clearAccount(did: "did:plc:alice")
+        prefs.setAccount(did: "did:plc:alice", isDemo: false)
+        #expect(prefs.displayName == "")
+        #expect(prefs.photoData == nil)
+        #expect(prefs.blueskyImportDismissed == false)
+    }
+
+    // MARK: - Keyring initialization, persistence & recovery
+
+    @Test func keyringPersistsPerAccountAndRecoversWithPassphrase() throws {
+        let didA = "did:plc:test-a-\(UUID().uuidString)"
+        let didB = "did:plc:test-b-\(UUID().uuidString)"
+        defer {
+            try? KeyringStore.delete(forDID: didA)
+            try? KeyringStore.delete(forDID: didB)
+        }
+
+        let createdA = try KeyringStore.loadOrCreate(forDID: didA)
+        let reloadedA = try #require(try KeyringStore.load(forDID: didA))
+        #expect(!createdA.activeKeyID().isEmpty)
+        #expect(createdA.activeKeyID() == reloadedA.activeKeyID())
+
+        let createdB = try KeyringStore.loadOrCreate(forDID: didB)
+        #expect(createdB.activeKeyID() != createdA.activeKeyID())
+
+        let backupJSON = try KeyringStore.sealPassphraseBackup(forDID: didA, passphrase: "correct horse battery staple")
+        try KeyringStore.delete(forDID: didA)
+        #expect(try KeyringStore.load(forDID: didA) == nil)
+
+        let restoredA = try KeyringStore.restore(
+            forDID: didA,
+            passphrase: "correct horse battery staple",
+            backupJSON: backupJSON
+        )
+        #expect(restoredA.activeKeyID() == createdA.activeKeyID())
+    }
+
+    // MARK: - Live vs Demo separation
+
+    @Test func liveClientStartsEmptyWithoutSampleDataAndBlocksAddLocalWaffle() async throws {
+        let root = try tempRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let did = "did:plc:live-\(UUID().uuidString)"
+        let signer = try KeychainSigner.create(kind: .software)
+        let keyring = try KeyringStore.loadOrCreate(forDID: did)
+        defer {
+            try? KeychainSigner.delete(keyID: signer.keyID)
+            try? KeyringStore.delete(forDID: did)
+        }
+
+        let session = makeSession(did: did, keyID: signer.keyID)
+        let listener = CoreListenerBridge(
+            dpopKeyID: signer.keyID,
+            onSessionChanged: { _ in },
+            onDataChanged: { _ in }
+        )
+
+        let core = WaffleCore(rootCacheDir: root)
+        let opened = try await core.openLive(
+            session: session,
+            signer: signer,
+            keyring: KeyringHandle(raw: keyring),
+            listener: listener,
+            now: .now,
+            tz: "UTC",
+            detailIDs: []
+        )
+
+        // Fresh live account has zero conversations — never sample data.
+        #expect(opened.snapshot.conversations?.isEmpty == true)
+        #expect(opened.snapshot.today?.newWaffles.isEmpty == true)
+        #expect(opened.snapshot.today?.yourTurn.isEmpty == true)
+
+        // Live mode must reject AddLocalWaffle so local-only writes are never
+        // mistaken for completed network delivery.
+        await #expect(throws: CoreError.self) {
+            _ = try await core.addDemoLocalWaffle(
+                viewerDID: did,
+                conversationID: "at:space/did:plc:x/app.sippy.temp.conversation/123",
+                localPath: "/tmp/test.mp4",
+                now: .now,
+                tz: "UTC",
+                media: LocalClip.Media(),
+                detailIDs: []
+            )
+        }
+        await core.close()
+    }
+
+    @Test @MainActor func explicitDemoModeStillWorksAndStopClearsState() async throws {
+        let root = try tempRoot()
+        let suiteName = "app.waffle.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            try? FileManager.default.removeItem(at: root)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let prefs = Preferences(defaults: defaults)
+        let store = WaffleStore(preferences: prefs, rootCacheDir: root)
+        await store.startDemo()
+
+        #expect(store.isDemoMode)
+        #expect(!store.conversations.isEmpty)
+        #expect(store.today != nil)
+
+        await store.stop()
+        #expect(!store.isDemoMode)
+        #expect(store.conversations.isEmpty)
+        #expect(store.today == nil)
+        #expect(store.details.isEmpty)
+        #expect(store.pendingUploads.isEmpty)
+    }
+
+    // MARK: - Listener bridge & Media models
+
+    @Test func listenerBridgePreservesKeyIDAndForwardsCallbacks() {
+        let rotated = Mutex<StoredSession?>(nil)
+        let scope = Mutex<String?>(nil)
+        let bridge = CoreListenerBridge(
+            dpopKeyID: "app.waffle.dpop.test",
+            onSessionChanged: { value in rotated.withLock { $0 = value } },
+            onDataChanged: { value in scope.withLock { $0 = value } }
+        )
+
+        let raw = MobileSession()
+        raw.did = "did:plc:alice"
+        raw.pdsurl = "https://pds.example.com"
+        raw.issuer = "https://pds.example.com"
+        raw.clientID = OAuthConfig.clientID
+        raw.accessToken = "new-access"
+        raw.refreshToken = "new-refresh"
+        raw.dPoPNonce = "nonce-2"
+
+        bridge.sessionChanged(raw)
+        bridge.dataChanged("all")
+
+        let captured = rotated.withLock { $0 }
+        #expect(captured?.did == "did:plc:alice")
+        #expect(captured?.accessToken == "new-access")
+        #expect(captured?.dpopKeyID == "app.waffle.dpop.test")
+        #expect(scope.withLock { $0 } == "all")
+    }
+
+    @Test func mediaSegmenterPreservesAspectRatioAndCaps720p() throws {
+        // 1080p landscape scales to 1280x720.
+        let hd = try MediaSegmenter.computeDimensions(
+            naturalSize: CGSize(width: 1920, height: 1080),
+            preferredTransform: .identity
+        )
+        #expect(hd.encodedWidth == 1280)
+        #expect(hd.encodedHeight == 720)
+        #expect(hd.displayWidth == 1280)
+        #expect(hd.displayHeight == 720)
+
+        // 4K sensor rotated 90° (portrait) caps encoded to 1280x720 and display to 720x1280.
+        let portrait4K = try MediaSegmenter.computeDimensions(
+            naturalSize: CGSize(width: 3840, height: 2160),
+            preferredTransform: CGAffineTransform(rotationAngle: .pi / 2)
+        )
+        #expect(portrait4K.encodedWidth == 1280)
+        #expect(portrait4K.encodedHeight == 720)
+        #expect(portrait4K.displayWidth == 720)
+        #expect(portrait4K.displayHeight == 1280)
+
+        // Sub-720p is never upscaled and remains even.
+        let small = try MediaSegmenter.computeDimensions(
+            naturalSize: CGSize(width: 361, height: 641),
+            preferredTransform: .identity
+        )
+        #expect(small.encodedWidth == 360)
+        #expect(small.encodedHeight == 640)
+    }
+
+    @Test func waffleClassifiesRemoteEncryptedVsLocal() {
+        let person = Person(id: "did:plc:alice", name: "Alice", handle: "alice.bsky.social", timeZoneID: "UTC", colorHex: 0)
+        let remote = Waffle(
+            id: "space|did:plc:alice|tid",
+            conversationID: "space",
+            author: person,
+            recordedAt: .now,
+            duration: 12,
+            fileURL: MediaClip.url(for: ""),
+            seen: false,
+            mediaKind: .encrypted,
+            aspectWidth: 720,
+            aspectHeight: 1280
+        )
+        #expect(remote.isRemoteEncrypted)
+
+        let local = Waffle(
+            id: "demo:anna:1",
+            conversationID: "anna",
+            author: person,
+            recordedAt: .now,
+            duration: 12,
+            fileURL: MediaClip.url(for: "demo:anna.mp4"),
+            seen: false,
+            mediaKind: .local
+        )
+        #expect(!local.isRemoteEncrypted)
+    }
+
+    @Test func uploadItemReportsTruthfulStatusAndProgress() {
+        let uploading = UploadItem(
+            id: "job-1",
+            conversationID: "conv-1",
+            state: .uploading,
+            completedSteps: 2,
+            totalSteps: 5,
+            createdAt: .now,
+            lastError: ""
+        )
+        #expect(uploading.progressFraction == 0.4)
+        #expect(uploading.statusLine == "Uploading 2 of 5…")
+
+        let failed = UploadItem(
+            id: "job-2",
+            conversationID: "conv-1",
+            state: .failed,
+            completedSteps: 1,
+            totalSteps: 5,
+            createdAt: .now,
+            lastError: "PDS rejected blob"
+        )
+        #expect(failed.statusLine == "PDS rejected blob")
+    }
+}
