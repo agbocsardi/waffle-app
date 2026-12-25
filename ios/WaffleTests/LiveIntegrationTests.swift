@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Synchronization
 import Testing
+import UserNotifications
 import WaffleCore
 @testable import Waffle
 
@@ -306,5 +307,172 @@ struct LiveIntegrationTests {
             lastError: "PDS rejected blob"
         )
         #expect(failed.statusLine == "PDS rejected blob")
+    }
+
+    // MARK: - SessionAuthority generation & sign-out ordering
+
+    @Test func sessionAuthorityRejectsStaleRotationAfterSignOutOrAccountSwitch() async throws {
+        try? SessionStore.delete()
+        defer { try? SessionStore.delete() }
+
+        let authority = SessionAuthority()
+        let alice = makeSession(did: "did:plc:alice", keyID: "app.waffle.dpop.a")
+        let genA = try await authority.activate(alice)
+
+        var aliceRotated = alice
+        aliceRotated.accessToken = "alice-rotated"
+        #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == true)
+        #expect(try SessionStore.load()?.accessToken == "alice-rotated")
+
+        // Sign out invalidates genA; a late rotation for Alice must NOT resurrect her session.
+        try await authority.deactivate()
+        #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
+        #expect(try SessionStore.load() == nil)
+
+        // New sign-in as Bob; Alice's stale rotation must NOT overwrite Bob.
+        let bob = makeSession(did: "did:plc:bob", keyID: "app.waffle.dpop.b")
+        _ = try await authority.activate(bob)
+        #expect(try await authority.persistRotation(aliceRotated, expectedGeneration: genA) == false)
+        #expect(try SessionStore.load()?.did == "did:plc:bob")
+    }
+
+    // MARK: - Upload task metadata & background registry
+
+    @Test func uploadTaskMetadataRoundTripsAndRejectsMalformedTags() {
+        let meta = UploadTaskMetadata(uploadID: "job_123", stepIndex: 4)
+        #expect(meta.encoded == "job_123|4")
+        #expect(UploadTaskMetadata(encoded: "job_123|4") == meta)
+        #expect(UploadTaskMetadata(encoded: "job_123") == nil)
+        #expect(UploadTaskMetadata(encoded: "|0") == nil)
+        #expect(UploadTaskMetadata(encoded: "job|-1") == nil)
+        #expect(UploadTaskMetadata(encoded: nil) == nil)
+    }
+
+    @Test func backgroundRegistryBuffersEventsUntilAttachAndInvokesCompletionOnce() async {
+        let registry = BackgroundUploadRegistry()
+        let id = "app.waffle.tests.bg.\(UUID().uuidString)"
+        let handlerCalls = Mutex(0)
+
+        registry.handleBackgroundEvents(identifier: id) {
+            handlerCalls.withLock { $0 += 1 }
+        }
+        let attached = registry.attach(
+            identifier: id,
+            customConfiguration: .ephemeral,
+            consumer: { _ in }
+        )
+        #expect(attached.buffered.isEmpty)
+
+        // Detach invokes and clears any pending system completion handler.
+        registry.detachAndInvalidate(identifier: id)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(handlerCalls.withLock { $0 } == 1)
+    }
+
+    // MARK: - Atomic keyring corruption & legacy migration
+
+    @Test func keyringRejectsCorruptBundleWithoutSilentlyReplacingIt() throws {
+        let did = "did:plc:corrupt-\(UUID().uuidString)"
+        defer { try? KeyringStore.delete(forDID: did) }
+
+        try Keychain.set(Data("not-json".utf8), service: KeyringStore.bundleService, account: did)
+        #expect(throws: KeyringStore.StoreError.corruptedBackup) {
+            _ = try KeyringStore.load(forDID: did)
+        }
+        #expect(throws: KeyringStore.StoreError.corruptedBackup) {
+            _ = try KeyringStore.loadOrCreate(forDID: did)
+        }
+    }
+
+    // MARK: - Bounded plaintext segment cache
+
+    @Test func boundedSegmentCacheEvictsOldestEntriesAndRespectsByteBudget() {
+        var cache = BoundedSegmentCache(maxEntries: 2, maxBytes: 10)
+        cache.set("seg0.m4s", data: Data(repeating: 1, count: 4))
+        cache.set("seg1.m4s", data: Data(repeating: 2, count: 4))
+        #expect(cache.count == 2)
+        #expect(cache.totalBytes == 8)
+
+        // Touch seg0 so seg1 becomes the oldest.
+        _ = cache.get("seg0.m4s")
+        cache.set("seg2.m4s", data: Data(repeating: 3, count: 4))
+
+        #expect(cache.count == 2)
+        #expect(cache.totalBytes == 8)
+        #expect(cache.get("seg1.m4s") == nil)
+        #expect(cache.get("seg0.m4s") != nil)
+        #expect(cache.get("seg2.m4s") != nil)
+    }
+
+    // MARK: - Same-day reminders, denied auth & sign-out clearing
+
+    @Test func reminderSchedulerSchedulesSameDayClearsOnDenialAndSignOut() async throws {
+        let fakeCenter = FakeReminderCenter(status: .authorized)
+        let scheduler = ReminderScheduler(center: fakeCenter)
+        let tz = try #require(TimeZone(identifier: "UTC"))
+
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let todayMidnight = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 0, minute: 0)))
+        let eightAM = try #require(cal.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 8, minute: 0)))
+        let nextWeekMidnight = try #require(cal.date(byAdding: .day, value: 7, to: todayMidnight))
+
+        // At 08:00 on a due day with 09:00 reminder, today MUST be scheduled.
+        await scheduler.schedule(
+            dueDayMidnights: [todayMidnight, nextWeekMidnight],
+            minutesFromMidnight: 9 * 60,
+            timeZone: tz,
+            now: eightAM
+        )
+        #expect(await fakeCenter.scheduledCount() == 2)
+
+        // If authorization is later revoked, rescheduling clears existing reminders.
+        await fakeCenter.setStatus(.denied)
+        await scheduler.schedule(
+            dueDayMidnights: [todayMidnight, nextWeekMidnight],
+            minutesFromMidnight: 9 * 60,
+            timeZone: tz,
+            now: eightAM
+        )
+        #expect(await fakeCenter.scheduledCount() == 0)
+    }
+}
+
+private actor FakeReminderCenter: ReminderNotificationCenter {
+    private var status: UNAuthorizationStatus
+    private var scheduled: [String: DateComponents] = [:]
+
+    init(status: UNAuthorizationStatus) {
+        self.status = status
+    }
+
+    func setStatus(_ newStatus: UNAuthorizationStatus) {
+        status = newStatus
+    }
+
+    func scheduledCount() -> Int {
+        scheduled.count
+    }
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        status
+    }
+
+    func requestAuthorization() async -> Bool {
+        status == .authorized
+    }
+
+    func pendingIdentifiers() async -> [String] {
+        Array(scheduled.keys)
+    }
+
+    func removePending(identifiers: [String]) async {
+        for id in identifiers {
+            scheduled.removeValue(forKey: id)
+        }
+    }
+
+    func addCalendarReminder(identifier: String, title: String, body: String, dateMatching: DateComponents) async throws {
+        scheduled[identifier] = dateMatching
     }
 }

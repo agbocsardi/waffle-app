@@ -69,6 +69,7 @@ private func runProfileBlocking<T>(_ work: ProfileBox<() throws -> T>) async thr
 /// `app.sippy.temp.profile` records and previewing explicit Bluesky imports.
 actor ProfileService {
     static let shared = ProfileService()
+    static let maxAvatarDownloadBytes = 2 * 1024 * 1024
 
     private var client: MobileProfileClient?
 
@@ -129,22 +130,67 @@ actor ProfileService {
         })
     }
 
-    /// Downloads a public Bluesky avatar image (HTTPS only, capped at 2 MB) so
-    /// the user can explicitly import it into their Sippy profile.
+    /// Fetches the user's existing public avatar blob from their PDS and
+    /// verifies its raw CID via `MobileCIDForRaw` before returning the bytes.
+    func fetchVerifiedAvatarBlob(pdsURL: String, did: String, cid: String) async -> Data? {
+        guard !cid.isEmpty,
+              var components = URLComponents(string: pdsURL),
+              components.scheme?.lowercased() == "https" else {
+            return nil
+        }
+        components.path = "/xrpc/com.atproto.sync.getBlob"
+        components.queryItems = [
+            URLQueryItem(name: "did", value: did),
+            URLQueryItem(name: "cid", value: cid),
+        ]
+        guard let url = components.url,
+              let raw = await downloadBoundedBytes(from: url, maxBytes: Self.maxAvatarDownloadBytes) else {
+            return nil
+        }
+        var error: NSError?
+        let computed = MobileCIDForRaw(raw, &error)
+        guard error == nil, computed == cid else { return nil }
+        return raw
+    }
+
+    /// Downloads a public Bluesky avatar image (HTTPS only, streaming-bounded
+    /// at 2 MB) so the user can explicitly import it into their Sippy profile.
     func downloadBlueskyAvatar(from rawURL: String) async -> Data? {
         guard let url = URL(string: rawURL), url.scheme?.lowercased() == "https" else {
             return nil
         }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              data.count <= 2 * 1024 * 1024 else {
+        guard let data = await downloadBoundedBytes(from: url, maxBytes: Self.maxAvatarDownloadBytes) else {
             return nil
         }
         return await Task.detached(priority: .userInitiated) {
             AvatarPhoto.storable(data)
         }.value
+    }
+
+    /// Streams an HTTPS response and aborts immediately if it exceeds `maxBytes`,
+    /// preventing unbounded memory growth from untrusted remote URLs.
+    private func downloadBoundedBytes(from url: URL, maxBytes: Int) async -> Data? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (bytes, response) = try? await URLSession.shared.bytes(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode) else {
+            return nil
+        }
+        if http.expectedContentLength > Int64(maxBytes) {
+            return nil
+        }
+        var buffer = Data()
+        do {
+            for try await chunk in bytes {
+                if buffer.count >= maxBytes {
+                    return nil
+                }
+                buffer.append(chunk)
+            }
+            return buffer.isEmpty ? nil : buffer
+        } catch {
+            return nil
+        }
     }
 }

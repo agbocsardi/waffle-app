@@ -17,6 +17,10 @@ enum MediaSegmenter {
     static let audioBitrate = 64_000
     static let keyframeIntervalSeconds: Double = 2.0
     static let segmentIntervalSeconds: Double = 6.0
+    static let maxSegments = 1000
+    static let maxInitBytes = 200_000
+    static let maxSegmentBytes = 5_000_000
+    static let maxSegmentDurationMs: Int64 = 60_000
 
     struct StagedMedia: Sendable, Equatable {
         let directory: URL
@@ -33,11 +37,14 @@ enum MediaSegmenter {
         let displayHeight: Int64
     }
 
-    enum SegmenterError: Error, LocalizedError {
+    enum SegmenterError: Error, LocalizedError, Equatable {
         case noVideoTrack
         case invalidDimensions
         case writerSetupFailed(String)
         case emptyOutput
+        case invalidSegmentDuration(index: Int, milliseconds: Int64)
+        case segmentLimitExceeded(count: Int)
+        case blobTooLarge(name: String, bytes: Int, limit: Int)
 
         var errorDescription: String? {
             switch self {
@@ -49,6 +56,12 @@ enum MediaSegmenter {
                 "Could not prepare video for upload: \(message)"
             case .emptyOutput:
                 "Video segmentation produced no playable segments."
+            case let .invalidSegmentDuration(index, milliseconds):
+                "Segment \(index) has an out-of-range duration (\(milliseconds) ms)."
+            case let .segmentLimitExceeded(count):
+                "Video exceeded the maximum \(MediaSegmenter.maxSegments) segments (\(count))."
+            case let .blobTooLarge(name, bytes, limit):
+                "Segment \(name) exceeded the \(limit)-byte limit (\(bytes) bytes)."
             }
         }
     }
@@ -101,7 +114,6 @@ enum MediaSegmenter {
         }
         let naturalSize = try await videoTrack.load(.naturalSize)
         let preferredTransform = try await videoTrack.load(.preferredTransform)
-        let totalDuration = try await asset.load(.duration)
         let dims = try computeDimensions(naturalSize: naturalSize, preferredTransform: preferredTransform)
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
 
@@ -209,11 +221,11 @@ enum MediaSegmenter {
             throw writer.error ?? SegmenterError.writerSetupFailed("Asset writer failed.")
         }
 
-        let result = try collector.finalize(fallbackTotalDuration: totalDuration)
+        let result = try collector.finishDurations()
         return StagedMedia(
             directory: outputDirectory,
-            segmentCount: result.durationsMs.count,
-            durationsMs: result.durationsMs,
+            segmentCount: result.count,
+            durationsMs: result,
             aspectWidth: dims.displayWidth,
             aspectHeight: dims.displayHeight
         )
@@ -339,14 +351,32 @@ private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecke
             do {
                 switch segmentType {
                 case .initialization:
+                    guard segmentData.count <= MediaSegmenter.maxInitBytes else {
+                        throw MediaSegmenter.SegmenterError.blobTooLarge(
+                            name: "init.mp4",
+                            bytes: segmentData.count,
+                            limit: MediaSegmenter.maxInitBytes
+                        )
+                    }
                     let initURL = outputDirectory.appending(path: "init.mp4")
                     try segmentData.write(to: initURL, options: .atomic)
                     state.hasInit = true
                 case .separable:
                     let index = state.durationsMs.count
-                    let segURL = outputDirectory.appending(path: "seg-\(index).m4s")
+                    guard index < MediaSegmenter.maxSegments else {
+                        throw MediaSegmenter.SegmenterError.segmentLimitExceeded(count: index + 1)
+                    }
+                    let segName = "seg-\(index).m4s"
+                    guard segmentData.count <= MediaSegmenter.maxSegmentBytes else {
+                        throw MediaSegmenter.SegmenterError.blobTooLarge(
+                            name: segName,
+                            bytes: segmentData.count,
+                            limit: MediaSegmenter.maxSegmentBytes
+                        )
+                    }
+                    let ms = try Self.strictDurationMs(from: segmentReport, index: index)
+                    let segURL = outputDirectory.appending(path: segName)
                     try segmentData.write(to: segURL, options: .atomic)
-                    let ms = Self.durationMs(from: segmentReport)
                     state.durationsMs.append(ms)
                 @unknown default:
                     break
@@ -357,7 +387,7 @@ private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecke
         }
     }
 
-    func finalize(fallbackTotalDuration: CMTime) throws -> (durationsMs: [Int64], Void) {
+    func finishDurations() throws -> [Int64] {
         let snapshot = state.withLock { $0 }
         if let error = snapshot.writeError {
             throw error
@@ -365,23 +395,30 @@ private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecke
         guard snapshot.hasInit, !snapshot.durationsMs.isEmpty else {
             throw MediaSegmenter.SegmenterError.emptyOutput
         }
-        var durations = snapshot.durationsMs
-        let fallbackMs = max(1, min(60_000, Int64((CMTimeGetSeconds(fallbackTotalDuration) * 1000).rounded())))
-        for idx in durations.indices where durations[idx] <= 0 {
-            durations[idx] = max(1, fallbackMs / Int64(durations.count))
-        }
-        let encoded = try JSONEncoder().encode(durations)
+        let encoded = try JSONEncoder().encode(snapshot.durationsMs)
         try encoded.write(to: outputDirectory.appending(path: "durations.json"), options: .atomic)
-        return (durations, ())
+        return snapshot.durationsMs
     }
 
-    private static func durationMs(from report: AVAssetSegmentReport?) -> Int64 {
-        guard let report else { return 0 }
+    /// Reads the actual segment duration from `AVAssetSegmentReport` without
+    /// fabricating or clamping out-of-range durations.
+    private static func strictDurationMs(from report: AVAssetSegmentReport?, index: Int) throws -> Int64 {
+        guard let report else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentDuration(index: index, milliseconds: 0)
+        }
         let videoReport = report.trackReports.first(where: { $0.mediaType == .video })
             ?? report.trackReports.first
-        guard let duration = videoReport?.duration else { return 0 }
+        guard let duration = videoReport?.duration else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentDuration(index: index, milliseconds: 0)
+        }
         let seconds = CMTimeGetSeconds(duration)
-        guard seconds.isFinite, seconds > 0 else { return 0 }
-        return max(1, min(60_000, Int64((seconds * 1000).rounded())))
+        guard seconds.isFinite, seconds > 0 else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentDuration(index: index, milliseconds: 0)
+        }
+        let ms = Int64((seconds * 1000).rounded())
+        guard ms >= 1, ms <= MediaSegmenter.maxSegmentDurationMs else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentDuration(index: index, milliseconds: ms)
+        }
+        return ms
     }
 }

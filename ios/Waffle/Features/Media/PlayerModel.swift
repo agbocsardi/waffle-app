@@ -251,7 +251,12 @@ final class PlayerModel {
             let source = try await store.openRemoteMedia(waffleID: waffle.id)
             guard !Task.isCancelled, index == expectedIndex else { return }
 
-            let session = EncryptedMediaSession(source: source)
+            let store = self.store
+            let session = EncryptedMediaSession(source: source, onError: { error in
+                Task { @MainActor in
+                    await store.handleRemotePlaybackError(error)
+                }
+            })
             let durationMs = await session.durationMs
             if durationMs > 0 {
                 clipDurations[waffle.id] = Double(durationMs) / 1000

@@ -5,6 +5,12 @@ import WaffleCore
 /// Profile: photo, display name, time zone (`design/sketches/settings.html`).
 /// Wired to `MobileProfileClient` for real fetch, save, and explicit Bluesky import.
 struct ProfileView: View {
+    private enum AvatarChange: Equatable {
+        case unchanged
+        case replaced
+        case removed
+    }
+
     let model: AuthModel
     @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
@@ -12,6 +18,9 @@ struct ProfileView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var blueskyPreview: ProfileSnapshot?
     @State private var fetchedHandle = ""
+    @State private var existingAvatarCID = ""
+    @State private var avatarChange: AvatarChange = .unchanged
+    @State private var hasLoadedProfile = false
     @State private var isLoadingProfile = false
     @State private var isImportingBluesky = false
     @State private var isSaving = false
@@ -19,8 +28,6 @@ struct ProfileView: View {
 
     var body: some View {
         @Bindable var preferences = preferences
-        // PhotosPicker's label closure is `@Sendable`, so it gets a plain value
-        // instead of the preferences object.
         let photoLabel = PhotoLabel(
             name: preferences.displayName,
             colorHex: store.me.colorHex,
@@ -36,6 +43,13 @@ struct ProfileView: View {
             Section {
                 PhotosPicker(selection: $photoItem, matching: .images) {
                     photoLabel
+                }
+                if preferences.photoData != nil || (!existingAvatarCID.isEmpty && avatarChange != .removed) {
+                    Button("Remove photo", role: .destructive) {
+                        preferences.photoData = nil
+                        avatarChange = .removed
+                    }
+                    .frame(maxWidth: .infinity)
                 }
             }
 
@@ -53,7 +67,6 @@ struct ProfileView: View {
             Section {
                 Toggle("Set automatically", isOn: $preferences.autoTimeZone)
                 if preferences.autoTimeZone {
-                    // Nothing to choose: the device's zone, shown, not a link.
                     HStack {
                         Text(preferences.effectiveTimeZone.wafflePlaceName)
                         Spacer()
@@ -100,25 +113,32 @@ struct ProfileView: View {
                     Button(isSaving ? "Saving…" : "Save") {
                         Task { await saveProfile() }
                     }
-                    .disabled(isSaving || isImportingBluesky)
+                    .disabled(!canSave)
                 }
             }
         }
-        .task {
+        .task(id: model.session?.did) {
             await loadLiveProfile()
         }
         .onChange(of: photoItem) { _, item in
             guard let item else { return }
+            let targetDID = model.session?.did
             Task {
                 guard let picked = try? await item.loadTransferable(type: Data.self) else { return }
                 let stored = await Task.detached(priority: .userInitiated) {
                     AvatarPhoto.storable(picked)
                 }.value
+                guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
                 if let stored {
                     preferences.photoData = stored
+                    avatarChange = .replaced
                 }
             }
         }
+    }
+
+    private var canSave: Bool {
+        hasLoadedProfile && !isLoadingProfile && !isSaving && !isImportingBluesky
     }
 
     private var displayHandle: String {
@@ -126,17 +146,33 @@ struct ProfileView: View {
         return store.me.handle
     }
 
+    private func isStillActiveAccount(_ did: String?) -> Bool {
+        if store.isDemoMode { return true }
+        guard let did, !did.isEmpty else { return false }
+        return model.session?.did == did && store.activeAccountDID == did
+    }
+
     private func loadLiveProfile() async {
-        guard !store.isDemoMode, let session = model.session else { return }
+        guard !store.isDemoMode, let session = model.session else {
+            hasLoadedProfile = true
+            return
+        }
+        let targetDID = session.did
+        hasLoadedProfile = false
         isLoadingProfile = true
+        avatarChange = .unchanged
+        existingAvatarCID = ""
         defer { isLoadingProfile = false }
 
         do {
-            let profile = try await ProfileService.shared.fetchProfile(did: session.did)
+            let profile = try await ProfileService.shared.fetchProfile(did: targetDID)
+            guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
+
             if !profile.handle.isEmpty {
                 fetchedHandle = profile.handle
             }
             if !profile.fromBluesky {
+                existingAvatarCID = profile.avatarCID
                 if !profile.displayName.isEmpty {
                     preferences.displayName = profile.displayName
                 }
@@ -145,13 +181,30 @@ struct ProfileView: View {
                     preferences.autoTimeZone = (profile.timeZone == TimeZone.current.identifier)
                 }
                 store.applyProfile(profile)
+
+                // Hydrate existing server avatar bytes so saving name/timezone
+                // alone preserves the avatar instead of clearing it.
+                if !profile.avatarCID.isEmpty, preferences.photoData == nil {
+                    let blob = await ProfileService.shared.fetchVerifiedAvatarBlob(
+                        pdsURL: session.pdsURL,
+                        did: targetDID,
+                        cid: profile.avatarCID
+                    )
+                    guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
+                    if let blob {
+                        preferences.photoData = blob
+                    }
+                }
             }
+            hasLoadedProfile = true
         } catch {
+            guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
             statusMessage = "Couldn't load your profile: \(error.localizedDescription)"
         }
 
         if !preferences.blueskyImportDismissed {
-            if let preview = try? await ProfileService.shared.previewBlueskyImport(actor: session.did) {
+            if let preview = try? await ProfileService.shared.previewBlueskyImport(actor: targetDID) {
+                guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
                 if !preview.handle.isEmpty {
                     fetchedHandle = preview.handle
                 }
@@ -163,16 +216,23 @@ struct ProfileView: View {
     }
 
     private func importFromBluesky(_ preview: ProfileSnapshot) async {
+        let targetDID = model.session?.did
         isImportingBluesky = true
         statusMessage = "Importing from Bluesky…"
         defer { isImportingBluesky = false }
 
+        var downloadedPhoto: Data?
+        if !preview.avatarURL.isEmpty {
+            downloadedPhoto = await ProfileService.shared.downloadBlueskyAvatar(from: preview.avatarURL)
+        }
+        guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
+
         if !preview.displayName.isEmpty {
             preferences.displayName = preview.displayName
         }
-        if !preview.avatarURL.isEmpty,
-           let photo = await ProfileService.shared.downloadBlueskyAvatar(from: preview.avatarURL) {
-            preferences.photoData = photo
+        if let downloadedPhoto {
+            preferences.photoData = downloadedPhoto
+            avatarChange = .replaced
         }
         preferences.blueskyImportDismissed = true
         blueskyPreview = nil
@@ -180,32 +240,56 @@ struct ProfileView: View {
     }
 
     private func saveProfile() async {
-        guard let session = model.session else { return }
+        guard hasLoadedProfile, let initialSession = model.session else { return }
+        let targetDID = initialSession.did
+
+        // Prevent silently clearing an existing server avatar if we couldn't
+        // hydrate its bytes and the user did not explicitly remove/replace it.
+        if avatarChange == .unchanged, !existingAvatarCID.isEmpty, preferences.photoData == nil {
+            statusMessage = "Couldn't load your current photo to preserve it. Choose a photo or tap Remove photo before saving."
+            return
+        }
+
         isSaving = true
         statusMessage = "Saving profile…"
         defer { isSaving = false }
 
         let name = preferences.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let tz = preferences.effectiveTimeZone.identifier
-        let avatarBytes = preferences.photoData
+        let avatarBytes: Data? = avatarChange == .removed ? nil : preferences.photoData
         let avatarMime = avatarBytes == nil ? "" : "image/jpeg"
 
         do {
+            let freshSession = try await model.freshSessionForRequest()
+            guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
+
             let saved = try await ProfileService.shared.saveProfile(
-                session: session,
+                session: freshSession,
                 displayName: name,
                 timeZone: tz,
                 avatarBytes: avatarBytes,
                 avatarMime: avatarMime
             )
+            guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
+            existingAvatarCID = saved.avatarCID
+            avatarChange = .unchanged
             store.applyProfile(saved)
             statusMessage = "Profile saved."
         } catch {
+            guard !Task.isCancelled, isStillActiveAccount(targetDID) else { return }
             let nsError = error as NSError
+            if let authError = error as? AuthError, authError == .reauthRequired || authError == .keyUnavailable {
+                statusMessage = authError.localizedDescription
+                await model.handleReauthRequired(message: authError.localizedDescription) {
+                    await store.stop()
+                }
+                return
+            }
             if MobileIsReauthRequired(nsError) {
                 statusMessage = AuthError.reauthRequired.localizedDescription
-                await store.stop()
-                await model.handleReauthRequired()
+                await model.handleReauthRequired {
+                    await store.stop()
+                }
                 return
             }
             statusMessage = "Couldn't save profile: \(error.localizedDescription)"
@@ -256,8 +340,6 @@ struct ProfileView: View {
     }
 }
 
-/// The photo picker's label: the avatar and "Change photo". Kept to plain values
-/// so `PhotosPicker`'s `@Sendable` label closure can capture it.
 private struct PhotoLabel: View {
     let name: String
     let colorHex: UInt32
@@ -275,7 +357,6 @@ private struct PhotoLabel: View {
     }
 }
 
-/// Every zone the system knows, searchable by identifier.
 private struct TimeZonePicker: View {
     @Environment(Preferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
@@ -305,7 +386,6 @@ private struct TimeZonePicker: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// Sorted once, not on every keystroke.
     private static let all = TimeZone.knownTimeZoneIdentifiers.sorted()
 
     private var filtered: [String] {
