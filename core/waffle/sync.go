@@ -144,6 +144,16 @@ func canonicalConversationSpace(ownerDID, spaceKey string) string {
 	return "at:space/" + ownerDID + "/" + SpaceType + "/" + spaceKey
 }
 
+// CanonicalConversationSpace parses uri and returns its canonical
+// "at:space/<owner>/<type>/<key>" form, reporting false when uri is invalid.
+func CanonicalConversationSpace(uri string) (string, bool) {
+	owner, key, ok := parseConversationSpace(uri)
+	if !ok {
+		return "", false
+	}
+	return canonicalConversationSpace(owner, key), true
+}
+
 // ParseConversationSpace extracts the owner DID and space key from a
 // conversation space URI, and reports whether the URI is one.
 func ParseConversationSpace(uri string) (owner, key string, ok bool) {
@@ -1630,6 +1640,9 @@ func (e *SyncEngine) PushReadState(ctx context.Context, actor spaces.Account, sp
 	if err := e.validate(); err != nil {
 		return err
 	}
+	if canonical, ok := CanonicalConversationSpace(space); ok {
+		space = canonical
+	}
 	var (
 		personal string
 		pcred    spaces.Credential
@@ -1655,8 +1668,8 @@ func (e *SyncEngine) PushReadState(ctx context.Context, actor spaces.Account, sp
 			return errors.New("waffle: personal space unavailable")
 		}
 	}
-	// Preserve monotonicity across restarts and cache evictions: if a valid
-	// remote readState already exists at or after lastSeenAt, keep it.
+	// Preserve monotonicity across restarts and cache evictions: fail closed
+	// on transient read errors; only proceed on ErrNotFound or newer timestamp.
 	var existing ReadStateRecord
 	if _, gerr := e.PDS.GetRecord(ctx, pcred, actor.DID, CollectionReadState, readStateRKey, &existing); gerr == nil {
 		if existing.Validate() == nil {
@@ -1666,6 +1679,8 @@ func (e *SyncEngine) PushReadState(ctx context.Context, actor spaces.Account, sp
 				}
 			}
 		}
+	} else if !errors.Is(gerr, spaces.ErrNotFound) {
+		return fmt.Errorf("waffle: read existing readState: %w", gerr)
 	}
 	rec := ReadStateRecord{
 		Type:       CollectionReadState,
@@ -1722,30 +1737,49 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 	if err := e.validate(); err != nil {
 		return nil, err
 	}
-	owner, _, ok := parseConversationSpace(space)
+	owner, spaceKey, ok := parseConversationSpace(space)
 	if !ok {
 		return nil, fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
+	space = canonicalConversationSpace(owner, spaceKey)
 	cred, err := e.PDS.GetSpaceCredential(ctx, viewer, space, e.Signer)
 	if err != nil {
 		return nil, fmt.Errorf("waffle: conversation credential: %w", err)
 	}
 	var members []string
+	resolvedAtgrp := false
 	if e.Groups != nil && owner != viewer.DID {
-		if _, gerr := e.Groups.GetGroup(ctx, viewer, owner); gerr == nil {
+		_, gerr := e.Groups.GetGroup(ctx, viewer, owner)
+		if gerr == nil {
 			gm, merr := e.listAtgrpMembersStrict(ctx, viewer, owner)
 			if merr != nil {
 				return nil, merr
 			}
 			members = gm
+			resolvedAtgrp = true
+		} else if !errors.Is(gerr, spaces.ErrNotFound) {
+			return nil, fmt.Errorf("waffle: get group %s: %w", owner, gerr)
 		}
 	}
-	if len(members) == 0 {
-		mergedHints := append([]string(nil), memberHints...)
-		if _, _, bm, foundBM, berr := e.findPersonalBookmark(ctx, viewer, space); berr == nil && foundBM {
-			mergedHints = append(mergedHints, bm.MemberDIDs...)
+	if !resolvedAtgrp {
+		if viewer.DID == owner {
+			listed, lerr := e.listAllMembersStrict(ctx, viewer, space)
+			if lerr != nil {
+				return nil, lerr
+			}
+			raw := make([]string, 0, len(listed)+1)
+			raw = append(raw, owner)
+			for _, m := range listed {
+				raw = append(raw, m.DID)
+			}
+			members = filterValidDIDs(raw)
+		} else {
+			mergedHints := append([]string(nil), memberHints...)
+			if _, _, bm, foundBM, berr := e.findPersonalBookmark(ctx, viewer, space); berr == nil && foundBM {
+				mergedHints = append(mergedHints, bm.MemberDIDs...)
+			}
+			members = e.discoverMembers(ctx, viewer, space, owner, cred, mergedHints)
 		}
-		members = e.discoverMembers(ctx, viewer, space, owner, cred, mergedHints)
 	}
 	recipients := make([]groupkeys.Recipient, 0, len(members))
 	for _, member := range members {

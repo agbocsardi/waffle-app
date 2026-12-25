@@ -211,8 +211,8 @@ func (m *UploadManager) verifyJobOwner(uploadID string) (uploads.Job, error) {
 	if !ok {
 		return uploads.Job{}, fmt.Errorf("mobile: unknown upload %q", uploadID)
 	}
-	if job.AuthorDID != "" && job.AuthorDID != sess.DID {
-		return uploads.Job{}, fmt.Errorf("mobile: upload %q belongs to %s, not active session %s", uploadID, job.AuthorDID, sess.DID)
+	if job.AuthorDID != sess.DID {
+		return uploads.Job{}, fmt.Errorf("mobile: upload %q belongs to %q, not active session %s", uploadID, job.AuthorDID, sess.DID)
 	}
 	return job, nil
 }
@@ -275,9 +275,11 @@ func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, 
 	if m == nil || m.queue == nil || m.coord == nil {
 		return "", errors.New("mobile: upload manager is not initialized")
 	}
-	if _, _, ok := waffle.ParseConversationSpace(conversationID); !ok {
+	canonicalConv, ok := waffle.CanonicalConversationSpace(conversationID)
+	if !ok {
 		return "", fmt.Errorf("mobile: invalid conversation space URI %q", conversationID)
 	}
+	conversationID = canonicalConv
 	var meta *media.Metadata
 	if len(bytes.TrimSpace(metadataJSON)) > 0 {
 		var decoded media.Metadata
@@ -521,7 +523,7 @@ func (m *UploadManager) PendingUploads() *UploadList {
 		return out
 	}
 	for _, job := range m.queue.Pending() {
-		if job.AuthorDID != "" && job.AuthorDID != sess.DID {
+		if job.AuthorDID != sess.DID {
 			continue
 		}
 		completed := 0

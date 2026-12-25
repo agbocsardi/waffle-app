@@ -137,7 +137,7 @@ func newWaffleClientWithCoordinator(coord *SessionCoordinator, ownsCoord bool, c
 		return nil, err
 	}
 	if snap := cache.Snapshot(); snap.ViewerDID != sess.DID &&
-		(snap.ViewerDID != "" || len(snap.Conversations) > 0 || len(snap.Videos) > 0 || len(snap.People) > 0) {
+		(snap.ViewerDID != "" || len(snap.Conversations) > 0 || len(snap.Videos) > 0 || len(snap.People) > 0 || len(cache.SeenIDs()) > 0) {
 		if err := cache.ResetForViewer(sess.DID); err != nil {
 			return nil, fmt.Errorf("mobile: reset cache for account switch: %w", err)
 		}
@@ -496,6 +496,9 @@ func (c *WaffleClient) AcceptWithHints(conversationID string, memberDIDs *String
 	if strings.TrimSpace(conversationID) == "" {
 		return nil, errors.New("mobile: Accept needs a conversation space URI")
 	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	var hints []string
 	hints = append(hints, c.memberHints(conversationID)...)
 	if memberDIDs != nil {
@@ -790,6 +793,9 @@ func (c *WaffleClient) Withdraw(conversationID, handleOrDID string) error {
 // Leave removes the viewer's bookmark and read state for a conversation and
 // drops it from the local cache. Only non-owner members may leave.
 func (c *WaffleClient) Leave(conversationID string) error {
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	err := c.runOp(ctx, func(r *remoteClient) error {
@@ -868,9 +874,11 @@ func (c *WaffleClient) PublishEncryptedMedia(conversationID, stagingDir string, 
 	if c == nil || c.remote == nil || c.store == nil {
 		return nil, errors.New("mobile: client has no signed-in session")
 	}
-	if _, _, ok := waffle.ParseConversationSpace(conversationID); !ok {
+	canonical, ok := waffle.CanonicalConversationSpace(conversationID)
+	if !ok {
 		return nil, fmt.Errorf("mobile: invalid conversation space URI %q", conversationID)
 	}
+	conversationID = canonical
 	initData, segments, durations, err := readStagingMedia(stagingDir)
 	if err != nil {
 		return nil, err

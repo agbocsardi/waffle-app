@@ -28,6 +28,7 @@ var forbiddenNames = map[string]struct{}{
 
 var notFoundNames = map[string]struct{}{
 	"BlobNotFound":   {},
+	"GroupNotFound":  {},
 	"RecordNotFound": {},
 	"RepoNotFound":   {},
 	"SpaceNotFound":  {},

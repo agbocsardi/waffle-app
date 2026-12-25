@@ -293,7 +293,11 @@ no inbound invitation inbox or "spaces shared with me" discovery endpoint, and
 non-owners cannot revoke their own entry on an owner's PDS. `Invitations()` and
 `Decline(id)` are therefore blocked upstream and intentionally not stubbed;
 invitations are shared out-of-band (space URI / native share sheet) and
-accepted via `Accept(conversationID)`.
+accepted via `Accept(conversationID)`. Additionally, `atgrp` currently exposes
+no `deleteGroup` endpoint, so if `CreateSpace` fails after
+`org.atgrp.internal.createGroup` succeeds, the newly created group cannot be
+deleted automatically (subsequent failures after `CreateSpace` clean up the
+space via `DeleteSpace`).
 
 ### Encrypted publish
 

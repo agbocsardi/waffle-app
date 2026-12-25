@@ -190,9 +190,11 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 	if q == nil {
 		return Job{}, errors.New("uploads: nil queue")
 	}
-	if _, _, ok := waffle.ParseConversationSpace(convID); !ok {
+	canonicalConv, ok := waffle.CanonicalConversationSpace(convID)
+	if !ok {
 		return Job{}, fmt.Errorf("uploads: invalid conversation space URI %q", convID)
 	}
+	convID = canonicalConv
 	if !waffle.IsValidDID(authorDID) {
 		return Job{}, fmt.Errorf("uploads: invalid author DID %q", authorDID)
 	}
