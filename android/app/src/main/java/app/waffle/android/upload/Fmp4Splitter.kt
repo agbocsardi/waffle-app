@@ -27,6 +27,7 @@ object Fmp4Splitter {
     const val MAX_SEGMENTS = 1000
     const val MIN_SEGMENT_DURATION_MS = 1L
     const val MAX_SEGMENT_DURATION_MS = 60_000L
+    const val MAX_FPS = 30L
     private const val COPY_BUFFER_BYTES = 64 * 1024
 
     // ISO-BMFF sample_flags bit 16: sample_is_non_sync_sample.
@@ -58,6 +59,9 @@ object Fmp4Splitter {
         var tracks: List<TrackInfo>? = null
         val durations = mutableListOf<Long>()
         var segmentCount = 0
+        var totalVideoTicks = 0L
+        var totalVideoSamples = 0L
+        var videoTimescale = 0L
 
         RandomAccessFile(fmp4File, "r").use { raf ->
             val fileLen = raf.length()
@@ -118,8 +122,11 @@ object Fmp4Splitter {
                             "segment $segmentCount moof exceeds $MAX_MOOF_BYTES bytes"
                         }
                         val moofData = readRange(raf, moof.offset, moof.size.toInt())
-                        val durationMs = validateAndParseMoofDurationMs(moofData, parsedTracks, segmentCount)
-                        durations += durationMs
+                        val metrics = validateAndParseMoofDurationMs(moofData, parsedTracks, segmentCount)
+                        durations += metrics.durationMs
+                        totalVideoTicks += metrics.videoTicks
+                        totalVideoSamples += metrics.videoSamples
+                        videoTimescale = metrics.videoTimescale
 
                         streamBoxesToAtomicFile(raf, fragBoxes, File(stagingDir, "seg-$segmentCount.m4s"))
                         segmentCount++
@@ -127,6 +134,16 @@ object Fmp4Splitter {
                     else -> i++
                 }
             }
+        }
+
+        require(totalVideoSamples > 0L && totalVideoTicks > 0L && videoTimescale > 0L) {
+            "fragmented MP4 has no video samples to verify frame rate"
+        }
+        // samples * timescale / totalTicks is the average video frame rate.
+        // Keep it as integer arithmetic so an exact 30 fps is accepted.
+        require(videoTimescale > 0L && totalVideoSamples * videoTimescale <= MAX_FPS * totalVideoTicks) {
+            val derivedFps = totalVideoSamples.toDouble() * videoTimescale.toDouble() / totalVideoTicks.toDouble()
+            "video frame rate ${derivedFps} fps exceeds $MAX_FPS fps limit"
         }
 
         val initBytes = initOut.toByteArray()
@@ -178,13 +195,14 @@ object Fmp4Splitter {
         val end: Int get() = offset + size
     }
 
+    private data class SampleEntryInfo(val type: String)
+
     private data class TrackInfo(
         val trackId: Int,
         val handlerType: String,
         val timescale: Long,
         val defaultSampleDuration: Long,
-        val defaultSampleFlags: Long,
-        val sampleEntries: List<String>,
+        val sampleEntries: List<SampleEntryInfo>,
     ) {
         val isVideo: Boolean get() = handlerType == "vide"
         val isAudio: Boolean get() = handlerType == "soun"
@@ -228,14 +246,12 @@ object Fmp4Splitter {
         val children = parseMemBoxes(moovData, moov.payloadOffset, moov.end)
 
         val defaultDurations = mutableMapOf<Int, Long>()
-        val defaultFlags = mutableMapOf<Int, Long>()
         children.firstOrNull { it.type == "mvex" }?.let { mvex ->
             for (trex in parseMemBoxes(moovData, mvex.payloadOffset, mvex.end).filter { it.type == "trex" }) {
                 val p = trex.payloadOffset
                 if (p + 24 <= trex.end) {
                     val trackId = readU32(moovData, p + 4).toInt()
                     defaultDurations[trackId] = readU32(moovData, p + 12)
-                    defaultFlags[trackId] = readU32(moovData, p + 20)
                 }
             }
         }
@@ -251,30 +267,33 @@ object Fmp4Splitter {
             val timescale = parseMdhdTimescale(moovData, mdhd) ?: continue
             val hdlr = mdiaChildren.firstOrNull { it.type == "hdlr" } ?: continue
             val handlerType = parseHdlrType(moovData, hdlr) ?: continue
-            val sampleEntries = parseStsdSampleEntries(moovData, mdiaChildren)
+            val sampleEntries = parseStsdSampleEntries(moovData, mdiaChildren, handlerType)
             tracks += TrackInfo(
                 trackId = trackId,
                 handlerType = handlerType,
                 timescale = timescale,
                 defaultSampleDuration = defaultDurations[trackId] ?: 0L,
-                defaultSampleFlags = defaultFlags[trackId] ?: 0L,
                 sampleEntries = sampleEntries,
             )
         }
 
         val videoTracks = tracks.filter { it.isVideo }
         require(videoTracks.isNotEmpty()) { "moov has no video track" }
-        require(videoTracks.all { "hvc1" in it.sampleEntries }) {
-            "video track must use HEVC hvc1 sample entry (found ${videoTracks.flatMap { it.sampleEntries }})"
+        require(videoTracks.all { track -> track.sampleEntries.isNotEmpty() && track.sampleEntries.all { it.type == "hvc1" } }) {
+            "video track must use HEVC hvc1 sample entry (found ${videoTracks.flatMap { it.sampleEntries }.map { it.type }})"
         }
         val audioTracks = tracks.filter { it.isAudio }
-        require(audioTracks.all { "mp4a" in it.sampleEntries }) {
-            "audio track must use AAC mp4a sample entry (found ${audioTracks.flatMap { it.sampleEntries }})"
+        require(audioTracks.all { track -> track.sampleEntries.isNotEmpty() && track.sampleEntries.all { it.type == "mp4a" } }) {
+            "audio track must use AAC mp4a sample entry (found ${audioTracks.flatMap { it.sampleEntries }.map { it.type }})"
         }
         return tracks
     }
 
-    private fun parseStsdSampleEntries(data: ByteArray, mdiaChildren: List<MemBox>): List<String> {
+    private fun parseStsdSampleEntries(
+        data: ByteArray,
+        mdiaChildren: List<MemBox>,
+        handlerType: String,
+    ): List<SampleEntryInfo> {
         val minf = mdiaChildren.firstOrNull { it.type == "minf" } ?: return emptyList()
         val stbl = parseMemBoxes(data, minf.payloadOffset, minf.end).firstOrNull { it.type == "stbl" }
             ?: return emptyList()
@@ -283,15 +302,54 @@ object Fmp4Splitter {
         val p = stsd.payloadOffset
         if (p + 8 > stsd.end) return emptyList()
         val entryCount = readU32(data, p + 4).toInt().coerceAtMost(16)
-        val entries = parseMemBoxes(data, p + 8, stsd.end)
-        return entries.take(entryCount).map { it.type }
+        val entries = parseMemBoxes(data, p + 8, stsd.end).take(entryCount)
+        return entries.map { entry ->
+            when {
+                handlerType == "vide" && entry.type == "hvc1" -> {
+                    val childStart = entry.payloadOffset + 78
+                    require(childStart <= entry.end) { "hvc1 sample entry is truncated" }
+                    val children = parseMemBoxes(data, childStart, entry.end)
+                    val hvcC = children.firstOrNull { it.type == "hvcC" }
+                        ?: throw IllegalArgumentException("hvc1 sample entry is missing hvcC codec configuration")
+                    val config = data.copyOfRange(hvcC.payloadOffset, hvcC.end)
+                    CodecContract.requireHevcMainHvcC(config)
+                    SampleEntryInfo(entry.type)
+                }
+                handlerType == "soun" && entry.type == "mp4a" -> {
+                    val payload = entry.payloadOffset
+                    require(payload + 10 <= entry.end) { "mp4a sample entry is truncated" }
+                    val version = readU16(data, payload + 8)
+                    val headerSize = when (version) {
+                        0 -> 28
+                        1 -> 44
+                        2 -> 64
+                        else -> throw IllegalArgumentException("unsupported mp4a sample entry version $version")
+                    }
+                    val childStart = payload + headerSize
+                    require(childStart <= entry.end) { "mp4a sample entry is truncated" }
+                    val children = parseMemBoxes(data, childStart, entry.end)
+                    val esds = children.firstOrNull { it.type == "esds" }
+                        ?: throw IllegalArgumentException("mp4a sample entry is missing esds audio configuration")
+                    CodecContract.requireAacLcEsds(data.copyOfRange(esds.payloadOffset, esds.end))
+                    SampleEntryInfo(entry.type)
+                }
+                else -> SampleEntryInfo(entry.type)
+            }
+        }
     }
+
+    private data class SegmentMetrics(
+        val durationMs: Long,
+        val videoTicks: Long,
+        val videoSamples: Long,
+        val videoTimescale: Long,
+    )
 
     private fun validateAndParseMoofDurationMs(
         moofData: ByteArray,
         tracks: List<TrackInfo>,
         segmentIndex: Int,
-    ): Long {
+    ): SegmentMetrics {
         val moof = parseMemBoxes(moofData, 0, moofData.size).firstOrNull { it.type == "moof" }
             ?: throw IllegalArgumentException("segment $segmentIndex missing moof")
         val videoTrack = tracks.first { it.isVideo }
@@ -299,6 +357,7 @@ object Fmp4Splitter {
 
         var foundVideoTraf = false
         var totalVideoTicks = 0L
+        var totalVideoSamples = 0L
         for (traf in trafs) {
             val children = parseMemBoxes(moofData, traf.payloadOffset, traf.end)
             val tfhd = children.firstOrNull { it.type == "tfhd" } ?: continue
@@ -307,24 +366,27 @@ object Fmp4Splitter {
             foundVideoTraf = true
 
             val defaultDuration = parsedTfhd.defaultSampleDuration ?: videoTrack.defaultSampleDuration
-            val defaultFlags = parsedTfhd.defaultSampleFlags ?: videoTrack.defaultSampleFlags
+            val fragmentDefaultFlags = parsedTfhd.defaultSampleFlags
             val truns = children.filter { it.type == "trun" }
             require(truns.isNotEmpty()) { "segment $segmentIndex video traf has no trun box" }
 
             var checkedFirstSample = false
             for (trun in truns) {
-                val parsed = parseTrun(moofData, trun, defaultDuration, defaultFlags)
+                val parsed = parseTrun(moofData, trun, defaultDuration, fragmentDefaultFlags)
                 if (!checkedFirstSample && parsed.sampleCount > 0) {
                     val firstFlags = parsed.firstSampleFlags
-                    if (firstFlags != null) {
-                        require((firstFlags and FLAG_SAMPLE_IS_NON_SYNC) == 0L) {
-                            "segment $segmentIndex does not start on a video keyframe"
-                        }
+                        ?: throw IllegalArgumentException(
+                            "segment $segmentIndex cannot prove the first video sample is a keyframe (missing sample flags)",
+                        )
+                    require((firstFlags and FLAG_SAMPLE_IS_NON_SYNC) == 0L) {
+                        "segment $segmentIndex does not start on a video keyframe"
                     }
                     checkedFirstSample = true
                 }
                 totalVideoTicks += parsed.totalDurationTicks
+                totalVideoSamples += parsed.sampleCount.toLong()
             }
+            require(checkedFirstSample) { "segment $segmentIndex video traf has no video samples" }
         }
 
         require(foundVideoTraf) { "segment $segmentIndex has no video track fragment" }
@@ -334,7 +396,12 @@ object Fmp4Splitter {
         require(durationMs in MIN_SEGMENT_DURATION_MS..MAX_SEGMENT_DURATION_MS) {
             "segment $segmentIndex duration ${durationMs}ms out of range [$MIN_SEGMENT_DURATION_MS, $MAX_SEGMENT_DURATION_MS]"
         }
-        return durationMs
+        return SegmentMetrics(
+            durationMs = durationMs,
+            videoTicks = totalVideoTicks,
+            videoSamples = totalVideoSamples,
+            videoTimescale = videoTrack.timescale,
+        )
     }
 
     private data class ParsedTfhd(
@@ -403,7 +470,7 @@ object Fmp4Splitter {
         data: ByteArray,
         box: MemBox,
         defaultDuration: Long,
-        defaultFlags: Long,
+        fragmentDefaultFlags: Long?,
     ): ParsedTrun {
         val p = box.payloadOffset
         require(p + 8 <= box.end) { "truncated trun box" }
@@ -426,7 +493,7 @@ object Fmp4Splitter {
         val hasCts = flags and 0x000800 != 0
 
         if (!hasDuration && !hasFlags) {
-            val firstFlags = explicitFirstFlags ?: defaultFlags.takeIf { it != 0L }
+            val firstFlags = explicitFirstFlags ?: fragmentDefaultFlags
             return ParsedTrun(
                 sampleCount = sampleCount,
                 totalDurationTicks = sampleCount.toLong() * defaultDuration,
@@ -459,7 +526,7 @@ object Fmp4Splitter {
                 cursor += 4
             }
         }
-        if (firstFlags == null && defaultFlags != 0L) firstFlags = defaultFlags
+        if (firstFlags == null) firstFlags = fragmentDefaultFlags
         return ParsedTrun(
             sampleCount = sampleCount,
             totalDurationTicks = totalTicks,
@@ -539,6 +606,9 @@ object Fmp4Splitter {
             }
         }
     }
+
+    private fun readU16(data: ByteArray, offset: Int): Int =
+        ((data[offset].toInt() and 0xff) shl 8) or (data[offset + 1].toInt() and 0xff)
 
     private fun readU32(data: ByteArray, offset: Int): Long =
         ((data[offset].toLong() and 0xff) shl 24) or

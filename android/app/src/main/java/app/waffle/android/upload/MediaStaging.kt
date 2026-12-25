@@ -1,5 +1,6 @@
 package app.waffle.android.upload
 
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import androidx.media3.common.C
@@ -18,10 +19,10 @@ import kotlinx.coroutines.withContext
 // whole recording in RAM).
 //
 // Enforces:
-// - HEVC video (video/hevc, hvc1 tag verified by Fmp4Splitter)
-// - AAC audio when present (audio/mp4a-latm, mp4a tag verified by Fmp4Splitter)
+// - HEVC Main profile video (video/hevc + hvcC/KEY_PROFILE proof, hvc1 tag by splitter)
+// - AAC-LC audio when present (audio/mp4a-latm + ASC/KEY_PROFILE proof, mp4a tag by splitter)
 // - Resolution <= 720p (long side <= 1280, short side <= 720), aspect preserved
-// - Frame rate <= 30 fps when declared in track metadata
+// - Frame rate <= 30 fps (declared metadata and derived from actual sample timing)
 object MediaStaging {
     private const val FRAGMENT_DURATION_MS = 6_000L
     private const val MAX_LONG_SIDE = 1280
@@ -77,11 +78,13 @@ object MediaStaging {
                 require(videoMime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
                     "Sippy requires HEVC video (got $videoMime). This device's encoder fell back to an unsupported codec."
                 }
+                requireHevcMainFormat(videoFormat)
                 if (audioFormat != null) {
                     val audioMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
                     require(audioMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
                         "Sippy requires AAC audio (got $audioMime)."
                     }
+                    requireAacLcFormat(audioFormat)
                 }
 
                 val frameRate = videoFormat.getFrameRateOrZero()
@@ -115,6 +118,10 @@ object MediaStaging {
                         .build()
 
                     val trackMap = mutableMapOf<Int, Int>()
+                    var videoSampleCount = 0L
+                    var firstVideoPtsUs = -1L
+                    var lastVideoPtsUs = -1L
+                    var lastVideoDeltaUs = 0L
                     try {
                         trackMap[videoTrackIdx] = muxer.addTrack(toMedia3Format(videoFormat, rotation))
                         extractor.selectTrack(videoTrackIdx)
@@ -145,7 +152,27 @@ object MediaStaging {
                             buffer.limit(sampleSize)
                             val info = BufferInfo(ptsUs, sampleSize, media3Flags)
                             muxer.writeSampleData(dstTrack, buffer, info)
+                            if (srcTrack == videoTrackIdx) {
+                                if (firstVideoPtsUs < 0L) {
+                                    firstVideoPtsUs = ptsUs
+                                } else if (lastVideoPtsUs >= 0L && ptsUs > lastVideoPtsUs) {
+                                    lastVideoDeltaUs = ptsUs - lastVideoPtsUs
+                                }
+                                lastVideoPtsUs = ptsUs
+                                videoSampleCount++
+                            }
                             extractor.advance()
+                        }
+                        require(videoSampleCount > 0L) { "Recorded video has no video samples." }
+                        if (firstVideoPtsUs >= 0L && lastVideoPtsUs > firstVideoPtsUs) {
+                            val durationUs = (lastVideoPtsUs - firstVideoPtsUs) +
+                                lastVideoDeltaUs.coerceAtLeast(0L)
+                            if (durationUs > 0L) {
+                                val derivedFps = videoSampleCount.toDouble() * 1_000_000.0 / durationUs.toDouble()
+                                require(derivedFps <= MAX_FRAME_RATE + 0.01) {
+                                    "Video frame rate ${derivedFps} fps exceeds $MAX_FRAME_RATE fps limit."
+                                }
+                            }
                         }
                     } finally {
                         // FragmentedMp4Muxer.close() flushes and closes the
@@ -173,18 +200,50 @@ object MediaStaging {
         }
     }
 
+    private fun requireHevcMainFormat(format: MediaFormat) {
+        val declared = format.getIntegerOrNull(MediaFormat.KEY_PROFILE)?.takeIf { it > 0 }
+        if (declared != null) {
+            require(declared == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain) {
+                "Sippy requires HEVC Main profile (got profile $declared)."
+            }
+        }
+        var csdProvedMain = false
+        for (bytes in format.csdBuffers()) {
+            val parsed = CodecContract.parseHevcProfile(bytes) ?: continue
+            require(parsed.isMain) {
+                "Sippy requires HEVC Main profile (got profile_space=${parsed.profileSpace}, profile_idc=${parsed.profileIdc})."
+            }
+            csdProvedMain = true
+        }
+        require(declared == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain || csdProvedMain) {
+            "Could not verify HEVC Main profile from the recorded video track."
+        }
+    }
+
+    private fun requireAacLcFormat(format: MediaFormat) {
+        val declared = (format.getIntegerOrNull(MediaFormat.KEY_PROFILE)
+            ?: format.getIntegerOrNull(MediaFormat.KEY_AAC_PROFILE))?.takeIf { it > 0 }
+        if (declared != null) {
+            require(declared == MediaCodecInfo.CodecProfileLevel.AACObjectLC) {
+                "Sippy requires AAC-LC audio (got profile $declared)."
+            }
+        }
+        var csdProvedLc = false
+        for (bytes in format.csdBuffers()) {
+            val objectType = CodecContract.parseAacObjectType(bytes) ?: continue
+            require(objectType == 2) {
+                "Sippy requires AAC-LC audio (object type 2, found $objectType)."
+            }
+            csdProvedLc = true
+        }
+        require(declared == MediaCodecInfo.CodecProfileLevel.AACObjectLC || csdProvedLc) {
+            "Could not verify AAC-LC audio from the recorded audio track."
+        }
+    }
+
     private fun toMedia3Format(format: MediaFormat, rotation: Int): Format {
         val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-        val initData = mutableListOf<ByteArray>()
-        var csdIndex = 0
-        while (true) {
-            val buf = format.getByteBuffer("csd-$csdIndex") ?: break
-            val dup = buf.duplicate()
-            val bytes = ByteArray(dup.remaining())
-            dup.get(bytes)
-            if (bytes.isNotEmpty()) initData += bytes
-            csdIndex++
-        }
+        val initData = format.csdBuffers().toMutableList()
         val builder = Format.Builder()
             .setSampleMimeType(mime)
             .setInitializationData(initData)
@@ -207,6 +266,23 @@ object MediaStaging {
 
     private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int =
         if (containsKey(key)) runCatching { getInteger(key) }.getOrDefault(default) else default
+
+    private fun MediaFormat.getIntegerOrNull(key: String): Int? =
+        if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
+
+    private fun MediaFormat.csdBuffers(): List<ByteArray> {
+        val out = mutableListOf<ByteArray>()
+        var index = 0
+        while (true) {
+            val buf = getByteBuffer("csd-$index") ?: break
+            val dup = buf.duplicate()
+            val bytes = ByteArray(dup.remaining())
+            dup.get(bytes)
+            if (bytes.isNotEmpty()) out += bytes
+            index++
+        }
+        return out
+    }
 
     private fun MediaFormat.getFrameRateOrZero(): Float {
         if (!containsKey(MediaFormat.KEY_FRAME_RATE)) return 0f
