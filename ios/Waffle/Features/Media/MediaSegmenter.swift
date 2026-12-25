@@ -9,6 +9,59 @@ import VideoToolbox
 ///   aspect ratio preserved, <= 30 fps, 2.5 Mbps bitrate cap, 2 s keyframes.
 /// - Audio: AAC-LC 64 kbps.
 /// - Segments: `init.mp4`, `seg-0.m4s`..`seg-(n-1).m4s`, `durations.json` (`[Int64]` ms).
+/// One segment's actual timeline data, used to enforce sync-sample starts and
+/// >= 6 s boundaries independently of AVAssetWriter's preferred interval.
+struct SegmentTimelineSample: Equatable, Sendable {
+    let index: Int
+    let startSeconds: Double
+    let durationSeconds: Double
+    let firstVideoSampleIsSync: Bool
+}
+
+enum SegmentTimelineValidator {
+    static func validate(_ samples: [SegmentTimelineSample]) throws {
+        guard !samples.isEmpty else {
+            throw MediaSegmenter.SegmenterError.emptyOutput
+        }
+        for (position, sample) in samples.enumerated() {
+            guard sample.index == position else {
+                throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                    "segment indices are not sequential"
+                )
+            }
+            guard sample.firstVideoSampleIsSync else {
+                throw MediaSegmenter.SegmenterError.nonSyncSegmentStart(index: position)
+            }
+            guard sample.startSeconds.isFinite, sample.startSeconds >= 0 else {
+                throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                    "segment \(position) has an invalid start time"
+                )
+            }
+            let durationMs = Int64((sample.durationSeconds * 1000).rounded())
+            guard sample.durationSeconds.isFinite,
+                  sample.durationSeconds > 0,
+                  durationMs >= 1,
+                  durationMs <= MediaSegmenter.maxSegmentDurationMs else {
+                throw MediaSegmenter.SegmenterError.invalidSegmentDuration(
+                    index: position,
+                    milliseconds: durationMs
+                )
+            }
+            if position > 0 {
+                let boundary = sample.startSeconds - samples[position - 1].startSeconds
+                let minimum = MediaSegmenter.segmentIntervalSeconds
+                guard boundary + 0.000_001 >= minimum else {
+                    throw MediaSegmenter.SegmenterError.segmentBoundaryTooShort(
+                        index: position,
+                        actualMs: Int64((boundary * 1000).rounded()),
+                        minimumMs: Int64((minimum * 1000).rounded())
+                    )
+                }
+            }
+        }
+    }
+}
+
 enum MediaSegmenter {
     static let maxLongSide = 1280
     static let maxShortSide = 720
@@ -43,6 +96,9 @@ enum MediaSegmenter {
         case writerSetupFailed(String)
         case emptyOutput
         case invalidSegmentDuration(index: Int, milliseconds: Int64)
+        case nonSyncSegmentStart(index: Int)
+        case segmentBoundaryTooShort(index: Int, actualMs: Int64, minimumMs: Int64)
+        case invalidSegmentTimeline(String)
         case segmentLimitExceeded(count: Int)
         case blobTooLarge(name: String, bytes: Int, limit: Int)
 
@@ -58,6 +114,12 @@ enum MediaSegmenter {
                 "Video segmentation produced no playable segments."
             case let .invalidSegmentDuration(index, milliseconds):
                 "Segment \(index) has an out-of-range duration (\(milliseconds) ms)."
+            case let .nonSyncSegmentStart(index):
+                "Segment \(index) does not start on a keyframe."
+            case let .segmentBoundaryTooShort(index, actualMs, minimumMs):
+                "Segment \(index) starts too early (\(actualMs) ms after the previous start; minimum is \(minimumMs) ms)."
+            case let .invalidSegmentTimeline(message):
+                "The segmented media is not valid: \(message)"
             case let .segmentLimitExceeded(count):
                 "Video exceeded the maximum \(MediaSegmenter.maxSegments) segments (\(count))."
             case let .blobTooLarge(name, bytes, limit):
@@ -334,7 +396,9 @@ enum MediaSegmenter {
 private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
     private struct State {
         var hasInit = false
+        var initInfo: FMP4Initialization?
         var durationsMs: [Int64] = []
+        var timeline: [SegmentTimelineSample] = []
         var writeError: Error?
     }
 
@@ -363,9 +427,15 @@ private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecke
                             limit: MediaSegmenter.maxInitBytes
                         )
                     }
+                    guard let info = FMP4Inspector.inspectInitialization(segmentData) else {
+                        throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                            "initialization segment could not be parsed"
+                        )
+                    }
                     let initURL = outputDirectory.appending(path: "init.mp4")
                     try segmentData.write(to: initURL, options: .atomic)
                     state.hasInit = true
+                    state.initInfo = info
                 case .separable:
                     let index = state.durationsMs.count
                     guard index < MediaSegmenter.maxSegments else {
@@ -380,9 +450,44 @@ private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecke
                         )
                     }
                     let ms = try Self.strictDurationMs(from: segmentReport, index: index)
+                    guard let initInfo = state.initInfo,
+                          let inspection = FMP4Inspector.inspectSegment(segmentData, initialization: initInfo) else {
+                        throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                            "segment \(index) could not be parsed for sync-sample verification"
+                        )
+                    }
+                    let reportSample = try Self.firstVideoSample(from: segmentReport, index: index)
+                    guard reportSample.isSync, inspection.firstVideoSampleIsSync else {
+                        throw MediaSegmenter.SegmenterError.nonSyncSegmentStart(index: index)
+                    }
+                    let startSeconds = inspection.firstVideoSampleStartSeconds
+                    guard startSeconds.isFinite, startSeconds >= 0 else {
+                        throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                            "segment \(index) has an invalid sync-sample start time"
+                        )
+                    }
+                    if let previous = state.timeline.last {
+                        let boundary = startSeconds - previous.startSeconds
+                        let minimum = MediaSegmenter.segmentIntervalSeconds
+                        guard boundary + 0.000_001 >= minimum else {
+                            throw MediaSegmenter.SegmenterError.segmentBoundaryTooShort(
+                                index: index,
+                                actualMs: Int64((boundary * 1000).rounded()),
+                                minimumMs: Int64((minimum * 1000).rounded())
+                            )
+                        }
+                    }
                     let segURL = outputDirectory.appending(path: segName)
                     try segmentData.write(to: segURL, options: .atomic)
                     state.durationsMs.append(ms)
+                    state.timeline.append(
+                        SegmentTimelineSample(
+                            index: index,
+                            startSeconds: startSeconds,
+                            durationSeconds: Double(ms) / 1000,
+                            firstVideoSampleIsSync: true
+                        )
+                    )
                 @unknown default:
                     break
                 }
@@ -400,9 +505,40 @@ private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecke
         guard snapshot.hasInit, !snapshot.durationsMs.isEmpty else {
             throw MediaSegmenter.SegmenterError.emptyOutput
         }
+        guard snapshot.timeline.count == snapshot.durationsMs.count else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                "segment timeline count does not match durations"
+            )
+        }
+        try SegmentTimelineValidator.validate(snapshot.timeline)
         let encoded = try JSONEncoder().encode(snapshot.durationsMs)
         try encoded.write(to: outputDirectory.appending(path: "durations.json"), options: .atomic)
         return snapshot.durationsMs
+    }
+
+    private static func firstVideoSample(
+        from report: AVAssetSegmentReport?,
+        index: Int
+    ) throws -> (isSync: Bool, presentationTimeSeconds: Double) {
+        guard let report,
+              let videoReport = report.trackReports.first(where: { $0.mediaType == .video })
+        else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                "segment \(index) has no video track report"
+            )
+        }
+        guard let first = videoReport.firstVideoSampleInformation else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                "segment \(index) has no first video sample information"
+            )
+        }
+        let seconds = CMTimeGetSeconds(first.presentationTimeStamp)
+        guard seconds.isFinite else {
+            throw MediaSegmenter.SegmenterError.invalidSegmentTimeline(
+                "segment \(index) has an invalid first video sample timestamp"
+            )
+        }
+        return (first.isSyncSample, seconds)
     }
 
     /// Reads the actual segment duration from `AVAssetSegmentReport` without
