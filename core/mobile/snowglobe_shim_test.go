@@ -7,33 +7,42 @@
 // wire as at://<did>/space/<type>/<key>, while the production core and spec
 // use at:space/<did>/<type>/<key> in space-ref parameters and record values
 // (for example bookmark records). This test-only transport rewrites both
-// directions on the XRPC paths listed below: outgoing at:space refs become
-// at://.../space/..., and incoming JSON responses become at:space/... again so
-// core validators see their expected form. Production core wire format and
-// the PDS are untouched; the coordinator owns the final decision on that
-// mismatch. DPoP htu omits the query string and body, so rewriting after the
-// client signs a request keeps the proof valid.
+// directions for requests whose destination origin is a fixture PDS origin
+// (pds-a/pds-b) and whose path is /xrpc/com.atproto.*: outgoing at:space refs
+// become at://.../space/..., and incoming JSON responses become at:space/...
+// again so core validators see their expected form. Production core wire
+// format and the PDS are untouched; the coordinator owns the final decision
+// on that mismatch. DPoP htu omits the query string and body, so rewriting
+// after the client signs a request keeps the proof valid.
 //
-// Covered paths and shapes:
-//   - /xrpc/com.atproto.* requests and JSON responses ONLY (this is the PDS
-//     boundary that expects at:// space refs).
-//   - Query key "space" on those paths (enumerated from core call sites; it is
-//     the only query key carrying a space ref).
+// Covered requests and shapes:
+//   - Destination origin must be a configured fixture PDS origin (pds-a or
+//     pds-b), and the request path must start with /xrpc/com.atproto.*.
+//     The atgrp group host origin is NEVER rewritten, even for com.atproto
+//     calls (DeleteSpace/AdmitMember/EjectMember's com.atproto.space.*
+//     requests go to the group host and use core at:space refs there).
+//   - Query key exactly "space" on those requests (enumerated from core call
+//     sites; it is the only query key carrying a space ref).
 //   - JSON string values that are a space ref or a record URI under a space
 //     (anchored to did: authorities and transformed structurally, not by raw
 //     byte regex).
 //
-// Intentionally uncovered paths: /xrpc/org.atgrp.* is NOT shimmed because the
-// Snowglobe atgrp group host already accepts core at:space refs in
-// getGroupAuth/deleteSpace/AdmitMember/EjectMember (rewriting those to at://
-// makes group creation fail with 400 InvalidRequest). Auth endpoints and
-// app.bsky endpoints are also untouched.
+// Intentionally uncovered paths: /xrpc/org.atgrp.* is NEVER shimmed (the
+// Snowglobe atgrp group host expects core at:space refs in
+// getGroupAuth/deleteSpace/AdmitMember/EjectMember), and requests to the
+// group host's com.atproto.* endpoints are skipped by the host allowlist.
+// Auth endpoints and app.bsky endpoints are untouched too.
 //
-// Known limitations: non-JSON bodies such as blobs are untouched; a JSON string
-// is rewritten only when the whole value is a space ref/record URI (a larger
-// prose string that merely contains one is not); a user-prose field whose whole
-// value happens to equal such a URI is indistinguishable structurally and is
-// rewritten; paths outside /xrpc/com.atproto.* are not shimmed.
+// Rewrite semantics and limits: JSON bodies are decoded into Go values and
+// re-encoded only when a rewrite occurred; that is semantically lossless JSON
+// for the PDS but NOT byte/order-preserving (object keys sort, whitespace is
+// normalized, and encoding/json escapes HTML characters such as <>& in
+// untouched strings). Non-JSON bodies such as blobs are untouched; a JSON
+// string is rewritten only when the whole value is a space ref/record URI (a
+// larger prose string that merely contains one is not); a user-prose field
+// whose whole value happens to equal such a URI is indistinguishable
+// structurally and is rewritten; requests outside the PDS origins or
+// /xrpc/com.atproto.* are not shimmed.
 
 package mobile
 
@@ -44,6 +53,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -53,18 +63,54 @@ import (
 const snowglobeShimMaxRewriteBody = 8 << 20
 
 type snowglobeShimTransport struct {
-	base http.RoundTripper
+	base    http.RoundTripper
+	origins map[string]bool
 }
 
 // newSnowglobeShimHTTPClient wraps the Snowglobe test HTTP client in the
-// two-way at:space <-> at:// wire shim. It is test-only (snowglobe build tag).
-func newSnowglobeShimHTTPClient(opts transport.Options) (*http.Client, error) {
+// two-way at:space <-> at:// wire shim, restricted to the given PDS origins.
+// It is test-only (snowglobe build tag).
+func newSnowglobeShimHTTPClient(opts transport.Options, pdsOrigins ...string) (*http.Client, error) {
 	client, err := transport.NewClient(opts)
 	if err != nil {
 		return nil, err
 	}
-	client.Transport = &snowglobeShimTransport{base: client.Transport}
+	origins := make(map[string]bool, len(pdsOrigins))
+	for _, origin := range pdsOrigins {
+		if normalized := snowglobeShimOriginString(origin); normalized != "" {
+			origins[normalized] = true
+		}
+	}
+	client.Transport = &snowglobeShimTransport{base: client.Transport, origins: origins}
 	return client, nil
+}
+
+// snowglobeShimBuilder returns a SessionCoordinator/WaffleClient HTTP builder
+// that shims only the given PDS origins.
+func snowglobeShimBuilder(pdsOrigins ...string) func(transport.Options) (*http.Client, error) {
+	origins := append([]string(nil), pdsOrigins...)
+	return func(opts transport.Options) (*http.Client, error) {
+		return newSnowglobeShimHTTPClient(opts, origins...)
+	}
+}
+
+func snowglobeShimOriginString(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return ""
+	}
+	return strings.ToLower(parsed.Scheme + "://" + parsed.Host)
+}
+
+func (t *snowglobeShimTransport) shims(req *http.Request) bool {
+	if req == nil || req.URL == nil || !t.origins[strings.ToLower(req.URL.Scheme+"://"+req.URL.Host)] {
+		return false
+	}
+	return strings.HasPrefix(req.URL.Path, "/xrpc/com.atproto.")
 }
 
 func (t *snowglobeShimTransport) CloseIdleConnections() {
@@ -73,19 +119,15 @@ func (t *snowglobeShimTransport) CloseIdleConnections() {
 	}
 }
 
-func snowglobeShimPath(path string) bool {
-	return strings.Contains(path, "/xrpc/com.atproto.")
-}
-
 func (t *snowglobeShimTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, errors.New("mobile: nil snowglobe request")
 	}
 	rewritten := req.Clone(req.Context())
-	shimPath := req.URL != nil && snowglobeShimPath(req.URL.Path)
+	shimmed := t.shims(req)
 	if req.URL != nil {
 		u := *req.URL
-		if shimPath {
+		if shimmed {
 			if query := u.Query(); len(query) > 0 {
 				if values, ok := query["space"]; ok {
 					changed := false
@@ -107,7 +149,7 @@ func (t *snowglobeShimTransport) RoundTrip(req *http.Request) (*http.Response, e
 		rewritten.URL = &u
 	}
 
-	if shimPath && req.Body != nil && req.Body != http.NoBody &&
+	if shimmed && req.Body != nil && req.Body != http.NoBody &&
 		strings.HasPrefix(strings.ToLower(req.Header.Get("Content-Type")), "application/json") {
 		data, err := io.ReadAll(io.LimitReader(req.Body, snowglobeShimMaxRewriteBody+1))
 		req.Body.Close()
@@ -131,7 +173,7 @@ func (t *snowglobeShimTransport) RoundTrip(req *http.Request) (*http.Response, e
 	if err != nil {
 		return nil, err
 	}
-	if !shimPath || resp == nil || resp.Body == nil ||
+	if !shimmed || resp == nil || resp.Body == nil ||
 		!strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
 		return resp, nil
 	}

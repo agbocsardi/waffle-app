@@ -96,23 +96,34 @@ the space because the member PDS has no API to drop it.
 two-way transport shim: the current Snowglobe spaces-alpha PDS validates
 space-references as `at://<did>/space/<type>/<key>`, while the production core
 and spec use `at:space/<did>/<type>/<key>`. Exact shim scope:
-- Paths `/xrpc/com.atproto.*` only, both request and JSON response.
-- Query key exactly `space` on those paths (enumerated from core call sites;
-  it is the only query key carrying a space ref).
+- Destination origin must be a fixture PDS origin (`pds-a` or `pds-b`) AND
+  the request path must start with `/xrpc/com.atproto.*`, for both request and
+  JSON response. The atgrp group host origin is NEVER rewritten, even for its
+  `com.atproto.space.*` calls (`DeleteSpace`/`AdmitMember`/`EjectMember` go to
+  the group host with core `at:space` refs).
+- Query key exactly `space` on those requests (enumerated from core call
+  sites; it is the only query key carrying a space ref).
 - JSON string values whose entire value is a space ref or record URI under a
   space, anchored to `did:` authorities and rewritten structurally (not by raw
   byte regex): outgoing `at:space/...` becomes `at://.../space/...`, incoming
   `at://.../space/...` becomes `at:space/...` including embedded record values.
 
-Intentionally uncovered paths: `/xrpc/org.atgrp.*` is NOT shimmed because the
-Snowglobe atgrp group host already accepts core `at:space` refs in
-`getGroupAuth`/`deleteSpace`/`AdmitMember`/`EjectMember` (rewriting them to
-`at://` makes group creation fail with 400 InvalidRequest); auth and `app.bsky`
-endpoints are untouched too. Known shim limitations: non-JSON bodies such as
-blobs are untouched; a JSON string is rewritten only when its whole value is a
-space/record ref, so a larger prose string containing one is left alone, while
-a user-prose field whose whole value happens to equal such a URI is
-indistinguishable and would be rewritten. DPoP
+Intentionally uncovered paths: `/xrpc/org.atgrp.*` and any request to the group
+host are NOT shimmed because the Snowglobe atgrp group host expects core
+`at:space` refs in `getGroupAuth`/`deleteSpace`/`AdmitMember`/`EjectMember` and
+its `com.atproto.*` endpoints (rewriting them to `at://` makes group creation
+fail with 400 InvalidRequest); auth and `app.bsky` endpoints are untouched too.
+Rewrite semantics: JSON bodies are decoded to Go values and re-encoded only
+when a value changed; this is semantically lossless for the PDS but not
+byte/order-preserving (object keys sort, whitespace normalizes, and
+`encoding/json` HTML-escapes `<>&` in untouched strings). Other known shim
+limitations: non-JSON bodies such as blobs are untouched; a JSON string is
+rewritten only when its whole value is a space/record ref, so a larger prose
+string containing one is left alone, while a user-prose field whose whole value
+happens to equal such a URI is indistinguishable and would be rewritten. When
+`WAFFLE_SNOWGLOBE_GROUP_HOST` is set, the live smoke also exercises group
+creation plus `RequestJoin`/`AdmitMember`/`EjectMember`/`DeleteSpace` through
+the shim. DPoP
 proofs stay valid because htu omits the query and body. Live fixture tests
 using this shim prove **shimmed wire behavior only, not production wire
 conformance**; the production core wire format and the PDS are unchanged

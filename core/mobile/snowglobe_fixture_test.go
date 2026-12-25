@@ -162,7 +162,7 @@ func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 		t.Fatalf("Snowglobe fixture needs two different PDSes, both are %q", pdsA)
 	}
 
-	httpClient, err := newSnowglobeShimHTTPClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile})
+	httpClient, err := newSnowglobeShimHTTPClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile}, pdsA, pdsB)
 	if err != nil {
 		t.Fatalf("transport.NewClient: %v", err)
 	}
@@ -231,7 +231,7 @@ func snowglobeFixturePDSSetting(primary, alias, fallback string) string {
 // points over a Snowglobe-only loopback public client. Loopback clients let a
 // local fixture request the spaces-alpha permission scope without changing the
 // production native client metadata.
-func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
+func newSnowglobeFixtureOAuthClient(scope string, pdsOrigins ...string) (*OAuthClient, error) {
 	config := oauth.ClientConfig{LoopbackAddr: snowglobeFixtureLoopbackAddr, Scope: scope}
 	doc, err := config.MetadataDocument()
 	if err != nil {
@@ -248,7 +248,7 @@ func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
 		return nil, errors.New("mobile: loopback client metadata is incomplete")
 	}
 	opts, plcURL := devNetworkConfig()
-	httpClient, err := newSnowglobeShimHTTPClient(opts)
+	httpClient, err := newSnowglobeShimHTTPClient(opts, pdsOrigins...)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +284,7 @@ func snowglobeFixtureCredentials(t *testing.T, prefix string) (identifier, passw
 func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pdsURL string) *SnowglobeAccount {
 	f.t.Helper()
 
-	oauthClient, err := newSnowglobeFixtureOAuthClient(snowglobeFixtureScope())
+	oauthClient, err := newSnowglobeFixtureOAuthClient(snowglobeFixtureScope(), f.PDSA, f.PDSB)
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s OAuth client: %v", name, err)
 	}
@@ -329,7 +329,7 @@ func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pds
 		f.t.Fatalf("snowglobe fixture: %s session DID = %q, want %s_DID %q", name, session.DID, prefix, want)
 	}
 
-	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, newSnowglobeShimHTTPClient)
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, snowglobeShimBuilder(f.PDSA, f.PDSB))
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s NewSessionCoordinator: %v", name, err)
 	}
@@ -1000,7 +1000,44 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 		t.Fatalf("bookmark round-trip through two-way wire shim failed: conversation %s missing after Sync", spaceURI)
 	}
 
-	t.Logf("fixture ready: alice %s on %s, bob %s on %s; bookmark round-trip ok", f.Alice.DID, f.PDSA, f.Bob.DID, f.PDSB)
+	groupOpsProved := 0
+	for _, rawHost := range strings.Split(os.Getenv("WAFFLE_SNOWGLOBE_GROUP_HOST"), ",") {
+		host := strings.TrimRight(strings.TrimSpace(rawHost), "/")
+		if host == "" {
+			continue
+		}
+		if err := f.Alice.Client.SetGroupHost(host); err != nil {
+			t.Fatalf("SetGroupHost(%s): %v", host, err)
+		}
+		groupSpace, err := f.Alice.Client.CreateGroup("Fixture group ops", 1<<3)
+		if err != nil {
+			t.Fatalf("CreateGroup via group host %s: %v", host, err)
+		}
+		groupDID, _, ok := waffle.ParseConversationSpace(groupSpace)
+		if !ok {
+			t.Fatalf("group conversation space %q is not canonical", groupSpace)
+		}
+		groupClient := &groups.Client{HTTP: f.HTTP, Spaces: f.Spaces, Host: host}
+		bobAccount, err := f.Bob.SpacesAccount(ctx)
+		if err != nil {
+			t.Fatalf("bob SpacesAccount for group ops: %v", err)
+		}
+		if err := groupClient.RequestJoin(ctx, bobAccount, groupDID); err != nil {
+			t.Fatalf("group RequestJoin via %s: %v", host, err)
+		}
+		if err := groupClient.AdmitMember(ctx, aliceAccount, groupDID, f.Bob.DID); err != nil {
+			t.Fatalf("group AdmitMember via %s: %v", host, err)
+		}
+		if err := groupClient.EjectMember(ctx, aliceAccount, groupDID, f.Bob.DID); err != nil {
+			t.Fatalf("group EjectMember via %s: %v", host, err)
+		}
+		if err := groupClient.DeleteSpace(ctx, aliceAccount, groupDID, groupSpace); err != nil {
+			t.Fatalf("group DeleteSpace via %s: %v", host, err)
+		}
+		groupOpsProved++
+	}
+
+	t.Logf("fixture ready: alice %s on %s, bob %s on %s; bookmark round-trip ok; group ops via shim hosts=%d", f.Alice.DID, f.PDSA, f.Bob.DID, f.PDSB, groupOpsProved)
 
 	revoked := []struct {
 		name   string
