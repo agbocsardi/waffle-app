@@ -21,24 +21,186 @@ private func runUploadBlocking<T>(_ work: UploadBox<() throws -> T>) async throw
     return result.value
 }
 
+/// Metadata stored in `URLSessionTask.taskDescription` so every upload task
+/// carries both its upload job ID and exact step index across app relaunches.
+struct UploadTaskMetadata: Equatable, Sendable {
+    let uploadID: String
+    let stepIndex: Int
+
+    var encoded: String {
+        "\(uploadID)|\(stepIndex)"
+    }
+
+    init(uploadID: String, stepIndex: Int) {
+        self.uploadID = uploadID
+        self.stepIndex = stepIndex
+    }
+
+    init?(encoded: String?) {
+        guard let encoded, let sep = encoded.lastIndex(of: "|") else { return nil }
+        let id = String(encoded[..<sep])
+        let stepStr = String(encoded[encoded.index(after: sep)...])
+        guard !id.isEmpty, let step = Int(stepStr), step >= 0 else { return nil }
+        self.uploadID = id
+        self.stepIndex = step
+    }
+}
+
+/// One completed background `URLSessionUploadTask` event.
+struct UploadTaskCompletion: Sendable {
+    let metadata: UploadTaskMetadata
+    let statusCode: Int
+    let body: Data
+    let dpopNonce: String
+    let transportErrorMessage: String?
+    let wasCancelled: Bool
+}
+
+/// Process-wide registry that reconnects background `URLSession` instances at
+/// launch (`application(_:handleEventsForBackgroundURLSession:completionHandler:)`),
+/// buffers any completions that arrive before `UploadCoordinator` attaches, and
+/// invokes the system completion handler exactly once when
+/// `urlSessionDidFinishEvents(forBackgroundURLSession:)` fires.
+final class BackgroundUploadRegistry: Sendable {
+    static let shared = BackgroundUploadRegistry()
+
+    private struct Entry {
+        var session: URLSession?
+        var delegate: UploadSessionDelegate?
+        var completionHandler: (@Sendable () -> Void)?
+        var bufferedEvents: [UploadTaskCompletion] = []
+        var consumer: (@Sendable (UploadTaskCompletion) -> Void)?
+    }
+
+    private let entries = Mutex<[String: Entry]>([:])
+
+    static func sessionIdentifier(forDID did: String) -> String {
+        "app.waffle.ios.uploads.\(AccountStorage.accountHash(forDID: did).prefix(16))"
+    }
+
+    /// Called by `WaffleAppDelegate` at launch when iOS wakes the app for a
+    /// background upload session. Reconnects the `URLSession` immediately so
+    /// pending delegate callbacks can be delivered.
+    func handleBackgroundEvents(identifier: String, completionHandler: @escaping () -> Void) {
+        let boxed = UploadBox(value: completionHandler)
+        let sendableHandler: @Sendable () -> Void = {
+            DispatchQueue.main.async {
+                boxed.value()
+            }
+        }
+        entries.withLock { table in
+            var entry = table[identifier] ?? Entry()
+            entry.completionHandler = sendableHandler
+            if entry.session == nil {
+                let (session, delegate) = Self.makeBackgroundSession(identifier: identifier, registry: self)
+                entry.session = session
+                entry.delegate = delegate
+            }
+            table[identifier] = entry
+        }
+    }
+
+    /// Attaches an active `UploadCoordinator` consumer to `identifier`, returning
+    /// the live `URLSession` and any events buffered before attachment.
+    func attach(
+        identifier: String,
+        customConfiguration: URLSessionConfiguration?,
+        consumer: @escaping @Sendable (UploadTaskCompletion) -> Void
+    ) -> (session: URLSession, buffered: [UploadTaskCompletion]) {
+        entries.withLock { table in
+            var entry = table[identifier] ?? Entry()
+            entry.consumer = consumer
+            if entry.session == nil {
+                if let customConfiguration {
+                    let delegate = UploadSessionDelegate(identifier: identifier, registry: self)
+                    let session = URLSession(configuration: customConfiguration, delegate: delegate, delegateQueue: nil)
+                    entry.session = session
+                    entry.delegate = delegate
+                } else {
+                    let (session, delegate) = Self.makeBackgroundSession(identifier: identifier, registry: self)
+                    entry.session = session
+                    entry.delegate = delegate
+                }
+            }
+            let buffered = entry.bufferedEvents
+            entry.bufferedEvents.removeAll()
+            table[identifier] = entry
+            return (entry.session!, buffered)
+        }
+    }
+
+    /// Detaches the coordinator and invalidates the session on sign-out/close.
+    func detachAndInvalidate(identifier: String) {
+        let removed: Entry? = entries.withLock { table in
+            table.removeValue(forKey: identifier)
+        }
+        removed?.session?.invalidateAndCancel()
+        removed?.completionHandler?()
+    }
+
+    fileprivate func recordCompletion(_ event: UploadTaskCompletion, for identifier: String) {
+        let consumer: (@Sendable (UploadTaskCompletion) -> Void)? = entries.withLock { table in
+            var entry = table[identifier] ?? Entry()
+            if let consumer = entry.consumer {
+                return consumer
+            }
+            entry.bufferedEvents.append(event)
+            table[identifier] = entry
+            return nil
+        }
+        consumer?(event)
+    }
+
+    fileprivate func finishBackgroundEvents(for identifier: String) {
+        let handler: (@Sendable () -> Void)? = entries.withLock { table in
+            guard var entry = table[identifier] else { return nil }
+            let handler = entry.completionHandler
+            entry.completionHandler = nil
+            table[identifier] = entry
+            return handler
+        }
+        handler?()
+    }
+
+    private static func makeBackgroundSession(
+        identifier: String,
+        registry: BackgroundUploadRegistry
+    ) -> (URLSession, UploadSessionDelegate) {
+        let config = URLSessionConfiguration.background(withIdentifier: identifier)
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+        config.waitsForConnectivity = true
+        let delegate = UploadSessionDelegate(identifier: identifier, registry: registry)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        return (session, delegate)
+    }
+}
+
 /// Drives `MobileUploadManager` with a native background `URLSession`,
 /// streaming sealed ciphertext files from disk (`uploadTask(with:fromFile:)`)
-/// and persisting retry/resume state across app suspension and relaunch.
+/// with step-identity validation, launch-time task reconciliation, cancel
+/// fencing, and truthful status reporting.
 actor UploadCoordinator {
-    private let session: StoredSession
+    private var session: StoredSession
     private let signer: KeychainSigner
-    private let keyring: KeyringHandle
+    private var keyring: KeyringHandle
     private let cacheDir: URL
     private let listener: CoreListenerBridge
+    private let sessionIdentifier: String
     private let customSessionConfig: URLSessionConfiguration?
+    private let registry: BackgroundUploadRegistry
     private let onJobsChanged: @Sendable ([UploadItem]) -> Void
     private let onUploadCompleted: @Sendable () -> Void
     private let onReauthRequired: @Sendable () -> Void
 
     private var manager: MobileUploadManager?
     private var urlSession: URLSession?
-    private var delegateProxy: UploadSessionDelegate?
-    private var inFlightUploadIDs: Set<String> = []
+    /// Tracks active step index per upload ID so duplicate tasks are never started.
+    private var inFlightSteps: [String: Int] = [:]
+    /// Synchronous cancel fence: set BEFORE any await in `cancelUpload`.
+    private var cancelledUploadIDs: Set<String> = []
+    /// Local non-retryable error messages when core leaves `lastError` empty.
+    private var localErrors: [String: String] = [:]
     private var retryTasks: [String: Task<Void, Never>] = [:]
     private var retryAttempts: [String: Int] = [:]
     private var isClosed = false
@@ -49,7 +211,9 @@ actor UploadCoordinator {
         keyring: KeyringHandle,
         cacheDir: URL,
         listener: CoreListenerBridge,
+        sessionIdentifier: String? = nil,
         sessionConfiguration: URLSessionConfiguration? = nil,
+        registry: BackgroundUploadRegistry = .shared,
         onJobsChanged: @escaping @Sendable ([UploadItem]) -> Void,
         onUploadCompleted: @escaping @Sendable () -> Void,
         onReauthRequired: @escaping @Sendable () -> Void
@@ -59,24 +223,51 @@ actor UploadCoordinator {
         self.keyring = keyring
         self.cacheDir = cacheDir
         self.listener = listener
+        self.sessionIdentifier = sessionIdentifier ?? BackgroundUploadRegistry.sessionIdentifier(forDID: session.did)
         self.customSessionConfig = sessionConfiguration
+        self.registry = registry
         self.onJobsChanged = onJobsChanged
         self.onUploadCompleted = onUploadCompleted
         self.onReauthRequired = onReauthRequired
     }
 
-    /// Initializes `MobileUploadManager` and the background `URLSession`, then
-    /// resumes any unfinished jobs persisted on disk.
+    /// Initializes `MobileUploadManager`, attaches to the background `URLSession`,
+    /// reconciles any existing/restored tasks, replays buffered launch events,
+    /// and resumes remaining queued jobs without issuing duplicates.
     func start() async {
         guard !isClosed else { return }
         do {
             _ = try await ensureManager()
-            ensureURLSession()
+            guard !isClosed else { return }
+            let buffered = attachSession()
+            await reconcileInFlightTasks()
+            for event in buffered {
+                await handleCompletion(event)
+            }
             publishPending()
             await resumePendingUploads()
         } catch {
             print("waffle: upload manager init failed: \(error)")
         }
+    }
+
+    /// Updates the Go `UploadManager`'s session when a peer client (e.g.
+    /// `WaffleClient` or `AuthService`) rotates the OAuth token, keeping the
+    /// persisted queue and background `URLSession` intact.
+    func updateSession(_ updated: StoredSession) {
+        guard !isClosed, updated.did == session.did, updated != session else { return }
+        session = updated
+        // Rebuild manager lazily on next call so it picks up the rotated
+        // access/refresh tokens without interrupting in-flight URLSession tasks.
+        manager?.close()
+        manager = nil
+    }
+
+    /// Attaches a restored keyring to the upload manager.
+    func updateKeyring(_ updated: KeyringHandle) {
+        guard !isClosed else { return }
+        keyring = updated
+        manager?.attach(updated.raw)
     }
 
     func close() {
@@ -85,16 +276,21 @@ actor UploadCoordinator {
             task.cancel()
         }
         retryTasks.removeAll()
-        inFlightUploadIDs.removeAll()
-        urlSession?.invalidateAndCancel()
-        urlSession = nil
-        delegateProxy = nil
+        inFlightSteps.removeAll()
+        cancelledUploadIDs.removeAll()
+        localErrors.removeAll()
+        if urlSession != nil {
+            registry.detachAndInvalidate(identifier: sessionIdentifier)
+            urlSession = nil
+        }
         manager?.close()
         manager = nil
     }
 
     /// Prepares sealed blobs for `stagingDir` via `UploadManager.PrepareSend`,
     /// persists the queue entry, and starts background transfer of step 0.
+    /// Rechecks `isClosed` after awaits so an account switch/sign-out mid-staging
+    /// immediately cancels and discards the orphaned job.
     func enqueue(
         conversationID: String,
         stagingDir: URL,
@@ -102,8 +298,10 @@ actor UploadCoordinator {
         aspectHeight: Int64,
         metadataJSON: Data? = nil
     ) async throws -> String {
+        guard !isClosed else { throw CancellationError() }
         let manager = try await ensureManager()
-        ensureURLSession()
+        guard !isClosed else { throw CancellationError() }
+        _ = attachSession()
 
         let stagingPath = stagingDir.path(percentEncoded: false)
         let uploadID = try await runUploadBlocking(UploadBox {
@@ -125,6 +323,16 @@ actor UploadCoordinator {
             return id
         })
 
+        // If closed/signed out while PrepareSend was running, cancel immediately.
+        if isClosed {
+            try? await runUploadBlocking(UploadBox {
+                try manager.cancelUpload(uploadID)
+            })
+            throw CancellationError()
+        }
+
+        cancelledUploadIDs.remove(uploadID)
+        localErrors.removeValue(forKey: uploadID)
         retryAttempts[uploadID] = 0
         publishPending()
         await driveNextStep(uploadID: uploadID)
@@ -135,6 +343,10 @@ actor UploadCoordinator {
         guard let manager, let list = manager.pendingUploads() else { return [] }
         return (0..<list.len()).compactMap { index in
             guard let raw = list.get(index) else { return nil }
+            if cancelledUploadIDs.contains(raw.id_) {
+                return nil
+            }
+            let mergedError = raw.lastError.isEmpty ? (localErrors[raw.id_] ?? "") : raw.lastError
             return UploadItem(
                 id: raw.id_,
                 conversationID: raw.conversationID,
@@ -142,42 +354,57 @@ actor UploadCoordinator {
                 completedSteps: Int(raw.completedSteps),
                 totalSteps: Int(raw.totalSteps),
                 createdAt: Date(timeIntervalSince1970: TimeInterval(raw.createdAtMs) / 1000),
-                lastError: raw.lastError
+                lastError: mergedError
             )
         }
     }
 
-    /// Resumes every non-failed pending upload job that is not already in flight.
+    /// Reconciles active `URLSession` tasks and resumes every non-failed,
+    /// non-cancelled pending upload job that is not already in flight.
     func resumePendingUploads() async {
         guard !isClosed else { return }
+        await reconcileInFlightTasks()
         let items = pendingItems()
         for item in items where item.state != .failed && item.state != .done {
             await driveNextStep(uploadID: item.id)
         }
     }
 
-    /// Retries a specific pending or failed upload job on explicit user request.
+    /// Retries a pending/stalled upload job on explicit user request.
+    /// Permanent `.failed` jobs are not retried because `core/uploads` does not
+    /// currently expose a requeue API.
     func retryUpload(_ uploadID: String) async {
-        guard !isClosed else { return }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
+        if let job = pendingItems().first(where: { $0.id == uploadID }), job.state == .failed {
+            return
+        }
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = nil
         retryAttempts[uploadID] = 0
+        localErrors.removeValue(forKey: uploadID)
         await driveNextStep(uploadID: uploadID)
     }
 
+    /// Marks `uploadID` cancelled synchronously BEFORE any await so no in-flight
+    /// completion or retry can advance or publish it while tasks are torn down.
     func cancelUpload(_ uploadID: String) async {
+        cancelledUploadIDs.insert(uploadID)
         retryTasks[uploadID]?.cancel()
         retryTasks[uploadID] = nil
         retryAttempts[uploadID] = nil
-        inFlightUploadIDs.remove(uploadID)
+        inFlightSteps.removeValue(forKey: uploadID)
+        localErrors.removeValue(forKey: uploadID)
+        publishPending()
 
         if let urlSession {
             let tasks = await urlSession.allTasks
-            for task in tasks where task.taskDescription == uploadID {
-                task.cancel()
+            for task in tasks {
+                if let meta = UploadTaskMetadata(encoded: task.taskDescription), meta.uploadID == uploadID {
+                    task.cancel()
+                }
             }
         }
-        if let manager {
+        if let manager = try? await ensureManager() {
             try? await runUploadBlocking(UploadBox {
                 try manager.cancelUpload(uploadID)
             })
@@ -186,25 +413,46 @@ actor UploadCoordinator {
         publishPending()
     }
 
-    // MARK: - Transfer driver
+    // MARK: - Reconciliation & transfer driver
+
+    private func reconcileInFlightTasks() async {
+        guard let urlSession else { return }
+        let tasks = await urlSession.allTasks
+        var active: [String: Int] = [:]
+        for task in tasks {
+            guard task.state == .running || task.state == .suspended else { continue }
+            guard let meta = UploadTaskMetadata(encoded: task.taskDescription) else { continue }
+            if cancelledUploadIDs.contains(meta.uploadID) {
+                task.cancel()
+                continue
+            }
+            active[meta.uploadID] = meta.stepIndex
+        }
+        inFlightSteps = active
+    }
 
     private func driveNextStep(uploadID: String) async {
-        guard !isClosed, !inFlightUploadIDs.contains(uploadID) else { return }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID), inFlightSteps[uploadID] == nil else {
+            return
+        }
         guard let manager = try? await ensureManager() else { return }
-        ensureURLSession()
+        _ = attachSession()
         guard let urlSession else { return }
 
-        inFlightUploadIDs.insert(uploadID)
+        // Reserve slot before awaiting UploadRequest so concurrent drives cannot duplicate.
+        inFlightSteps[uploadID] = -1
         do {
             let requestSpec = try await runUploadBlocking(UploadBox {
                 try manager.uploadRequest(uploadID)
             })
-            guard !isClosed else {
-                inFlightUploadIDs.remove(uploadID)
+            guard !isClosed, !cancelledUploadIDs.contains(uploadID) else {
+                inFlightSteps.removeValue(forKey: uploadID)
                 return
             }
             guard let url = URL(string: requestSpec.url) else {
-                inFlightUploadIDs.remove(uploadID)
+                inFlightSteps.removeValue(forKey: uploadID)
+                localErrors[uploadID] = "Invalid upload URL."
+                publishPending()
                 return
             }
 
@@ -233,17 +481,25 @@ actor UploadCoordinator {
                 fileURL = recordFile
             }
 
+            guard !isClosed, !cancelledUploadIDs.contains(uploadID) else {
+                inFlightSteps.removeValue(forKey: uploadID)
+                return
+            }
+
+            let metadata = UploadTaskMetadata(uploadID: uploadID, stepIndex: requestSpec.stepIndex)
+            inFlightSteps[uploadID] = metadata.stepIndex
             let task = urlSession.uploadTask(with: request, fromFile: fileURL)
-            task.taskDescription = uploadID
+            task.taskDescription = metadata.encoded
             task.resume()
             publishPending()
         } catch {
-            inFlightUploadIDs.remove(uploadID)
+            inFlightSteps.removeValue(forKey: uploadID)
             let nsError = error as NSError
             if MobileIsReauthRequired(nsError) {
                 onReauthRequired()
                 return
             }
+            localErrors[uploadID] = error.localizedDescription
             publishPending()
             if MobileIsUploadRetryable(nsError) {
                 scheduleRetry(uploadID: uploadID, immediate: false)
@@ -251,35 +507,45 @@ actor UploadCoordinator {
         }
     }
 
-    fileprivate func handleCompletion(
-        uploadID: String,
-        statusCode: Int,
-        body: Data,
-        dpopNonce: String,
-        transportError: Error?
-    ) async {
-        inFlightUploadIDs.remove(uploadID)
-        guard !isClosed, let manager else { return }
+    func handleCompletion(_ event: UploadTaskCompletion) async {
+        let uploadID = event.metadata.uploadID
+        let completedStep = event.metadata.stepIndex
 
-        if let urlError = transportError as? URLError, urlError.code == .cancelled {
+        if inFlightSteps[uploadID] == completedStep {
+            inFlightSteps.removeValue(forKey: uploadID)
+        }
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
+        if event.wasCancelled { return }
+
+        guard let manager = try? await ensureManager() else { return }
+
+        // Step-identity guard: verify this completion matches the job's current
+        // first incomplete step (`completedSteps`) so a late/duplicate response
+        // can NEVER advance step N+1 or falsely complete a record step.
+        guard let currentJob = pendingItems().first(where: { $0.id == uploadID }),
+              currentJob.state != .done,
+              currentJob.state != .failed,
+              currentJob.completedSteps == completedStep else {
             return
         }
 
-        let effectiveStatus = transportError != nil ? 0 : statusCode
+        let effectiveStatus = event.transportErrorMessage != nil ? 0 : event.statusCode
         do {
             let done = try await runUploadBlocking(UploadBox {
                 var finished: ObjCBool = false
                 try manager.completeUpload(
                     uploadID,
                     status: effectiveStatus,
-                    body: body,
-                    dpopNonce: dpopNonce,
+                    body: event.body,
+                    dpopNonce: event.dpopNonce,
                     ret0_: &finished
                 )
                 return finished.boolValue
             })
 
+            guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
             retryAttempts[uploadID] = 0
+            localErrors.removeValue(forKey: uploadID)
             publishPending()
 
             if done {
@@ -290,23 +556,29 @@ actor UploadCoordinator {
             }
         } catch {
             let nsError = error as NSError
-            publishPending()
             if MobileIsReauthRequired(nsError) {
+                publishPending()
                 onReauthRequired()
                 return
             }
             if MobileIsUploadRetryable(nsError) {
-                let isNonceChallenge = !dpopNonce.isEmpty && (effectiveStatus == 400 || effectiveStatus == 401)
+                localErrors[uploadID] = event.transportErrorMessage ?? error.localizedDescription
+                publishPending()
+                let isNonceChallenge = !event.dpopNonce.isEmpty && (effectiveStatus == 400 || effectiveStatus == 401)
                 scheduleRetry(uploadID: uploadID, immediate: isNonceChallenge)
+            } else {
+                // Surface non-retryable errors (e.g. receipt mismatch / decode
+                // error) truthfully even if core leaves `lastError` blank.
+                localErrors[uploadID] = error.localizedDescription
+                publishPending()
             }
         }
     }
 
     private func scheduleRetry(uploadID: String, immediate: Bool) {
+        guard !isClosed, !cancelledUploadIDs.contains(uploadID) else { return }
         let attempt = (retryAttempts[uploadID] ?? 0) + 1
         retryAttempts[uploadID] = attempt
-        // Cap automatic retries per foreground cycle so offline devices don't spin;
-        // foregrounding or tapping Retry resets the counter and resumes.
         guard attempt <= 6 else { return }
 
         let delaySeconds: Double = immediate && attempt <= 2
@@ -328,6 +600,7 @@ actor UploadCoordinator {
             return manager
         }
         await CoreSetup.ready()
+        guard !isClosed else { throw CancellationError() }
         if let manager {
             return manager
         }
@@ -345,36 +618,27 @@ actor UploadCoordinator {
             mgr.attach(keyring.raw)
             return mgr
         })
+        if isClosed {
+            created.close()
+            throw CancellationError()
+        }
         manager = created
         return created
     }
 
-    private func ensureURLSession() {
-        guard urlSession == nil else { return }
-        let config: URLSessionConfiguration
-        if let customSessionConfig {
-            config = customSessionConfig
-        } else {
-            let id = "app.waffle.ios.uploads.\(AccountStorage.accountHash(forDID: session.did).prefix(16))"
-            let bg = URLSessionConfiguration.background(withIdentifier: id)
-            bg.sessionSendsLaunchEvents = true
-            bg.isDiscretionary = false
-            bg.waitsForConnectivity = true
-            config = bg
-        }
-        let proxy = UploadSessionDelegate { [weak self] uploadID, status, data, nonce, error in
-            Task { [weak self] in
-                await self?.handleCompletion(
-                    uploadID: uploadID,
-                    statusCode: status,
-                    body: data,
-                    dpopNonce: nonce,
-                    transportError: error
-                )
+    private func attachSession() -> [UploadTaskCompletion] {
+        if urlSession != nil { return [] }
+        let attached = registry.attach(
+            identifier: sessionIdentifier,
+            customConfiguration: customSessionConfig,
+            consumer: { [weak self] event in
+                Task { [weak self] in
+                    await self?.handleCompletion(event)
+                }
             }
-        }
-        delegateProxy = proxy
-        urlSession = URLSession(configuration: config, delegate: proxy, delegateQueue: nil)
+        )
+        urlSession = attached.session
+        return attached.buffered
     }
 
     private func publishPending() {
@@ -394,13 +658,13 @@ actor UploadCoordinator {
 }
 
 private final class UploadSessionDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
-    typealias CompletionHandler = @Sendable (String, Int, Data, String, Error?) -> Void
-
-    private let onComplete: CompletionHandler
+    private let identifier: String
+    private let registry: BackgroundUploadRegistry
     private let responseBuffers = Mutex<[Int: Data]>([:])
 
-    init(onComplete: @escaping CompletionHandler) {
-        self.onComplete = onComplete
+    init(identifier: String, registry: BackgroundUploadRegistry) {
+        self.identifier = identifier
+        self.registry = registry
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -411,10 +675,23 @@ private final class UploadSessionDelegate: NSObject, URLSessionDataDelegate, URL
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
         let body = responseBuffers.withLock { $0.removeValue(forKey: task.taskIdentifier) } ?? Data()
-        guard let uploadID = task.taskDescription, !uploadID.isEmpty else { return }
+        guard let metadata = UploadTaskMetadata(encoded: task.taskDescription) else { return }
         let http = task.response as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         let nonce = http?.value(forHTTPHeaderField: "DPoP-Nonce") ?? ""
-        onComplete(uploadID, status, body, nonce, error)
+        let wasCancelled = (error as? URLError)?.code == .cancelled
+        let event = UploadTaskCompletion(
+            metadata: metadata,
+            statusCode: status,
+            body: body,
+            dpopNonce: nonce,
+            transportErrorMessage: error?.localizedDescription,
+            wasCancelled: wasCancelled
+        )
+        registry.recordCompletion(event, for: identifier)
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        registry.finishBackgroundEvents(for: identifier)
     }
 }

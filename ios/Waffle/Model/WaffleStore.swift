@@ -70,19 +70,27 @@ actor WaffleCore {
     private var client: MobileWaffleClient?
     /// Retained while the live Go client is open so listener callbacks remain alive.
     private var listener: CoreListenerBridge?
+    /// Monotonic generation incremented on every `openLive`, `seedDemo`, and `close`.
+    /// Prevents a superseded async `openLive` from installing a stale client.
+    private var openGeneration: UInt64 = 0
     /// Valid only after a live open or explicit demo seed succeeds; late
     /// requests from another account must not read or mutate the active client.
     private var activeViewerDID = ""
     /// People the current snapshot has been asked about, so one screen does not
     /// ask the core for the same author twice.
     private var people: [String: Person] = [:]
+    /// Serializes `markSeenAndSync` calls so concurrent read-state pushes never
+    /// race out of order to the PDS.
+    private var markSeenBusy = false
+    private var markSeenWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(rootCacheDir: URL = AccountStorage.defaultRootDirectory()) {
         self.rootCacheDir = rootCacheDir
     }
 
-    /// Closes any active core client and clears in-memory state.
+    /// Closes any active core client and invalidates any in-flight `openLive`.
     func close() {
+        openGeneration &+= 1
         client?.close()
         client = nil
         listener = nil
@@ -91,10 +99,18 @@ actor WaffleCore {
         mode = .closed
     }
 
+    /// Attaches a restored/rotated keyring to the active live client.
+    func attachKeyring(_ keyring: KeyringHandle) {
+        guard case .live = mode else { return }
+        client?.attach(keyring.raw)
+    }
+
     /// Opens a signed-in live `MobileWaffleClient` with the account's isolated
     /// cache directory, DPoP signer, callbacks, and persisted PQ keyring.
     /// Returns whatever cached snapshot already exists on disk (empty on first
-    /// launch; never sample data).
+    /// launch; never sample data). If superseded by another open or `close()`
+    /// while awaiting Go initialization, closes the stale client and throws
+    /// `CancellationError`.
     func openLive(
         session: StoredSession,
         signer: KeychainSigner,
@@ -104,8 +120,11 @@ actor WaffleCore {
         tz: String,
         detailIDs: [String]
     ) async throws -> (me: Person?, snapshot: Snapshot) {
-        await CoreSetup.ready()
         close()
+        let myGen = openGeneration
+
+        await CoreSetup.ready()
+        guard myGen == openGeneration else { throw CancellationError() }
 
         let accountDir = AccountStorage.cacheDirectory(forDID: session.did, under: rootCacheDir)
         try AccountStorage.ensureDirectory(accountDir)
@@ -120,6 +139,11 @@ actor WaffleCore {
             client.attach(keyring.raw)
             return client
         })
+
+        guard myGen == openGeneration else {
+            created.close()
+            throw CancellationError()
+        }
 
         client = created
         self.listener = listener
@@ -141,12 +165,14 @@ actor WaffleCore {
         detailIDs: [String]
     ) async throws -> (me: Person?, snapshot: Snapshot) {
         try requireViewer(viewerDID)
+        let myGen = openGeneration
         guard case .live = mode, let client else {
             throw CoreError.unavailable("sync")
         }
         try await runCoreBlocking(UncheckedBox {
             try client.sync()
         })
+        guard myGen == openGeneration else { throw CancellationError() }
         try requireViewer(viewerDID)
         people.removeAll()
         let me = person(viewerDID)
@@ -157,12 +183,15 @@ actor WaffleCore {
     /// Opens an encrypted remote waffle from the network via `OpenRemoteMedia`.
     func openRemoteMedia(viewerDID: String, waffleID: String) async throws -> MediaSourceHandle {
         try requireViewer(viewerDID)
+        let myGen = openGeneration
         guard case .live = mode, let client else {
             throw CoreError.unavailable("remote playback")
         }
-        return try await runCoreBlocking(UncheckedBox {
+        let handle = try await runCoreBlocking(UncheckedBox {
             MediaSourceHandle(raw: try client.openRemoteMedia(waffleID))
         })
+        guard myGen == openGeneration else { throw CancellationError() }
+        return handle
     }
 
     /// Upcoming due-day local midnights from `NextReminders`.
@@ -247,8 +276,6 @@ actor WaffleCore {
         )
     }
 
-    /// Every conversation for Friends, or a failure: no conversations at all is
-    /// an answer, not the same thing as the core not answering.
     func conversations() throws -> [Conversation] {
         let client = try requireClient()
         guard let list = client.conversations() else {
@@ -282,7 +309,6 @@ actor WaffleCore {
         return ConversationDetailData(conversation: conversation(raw, client), rounds: rounds)
     }
 
-    /// Other members' unseen waffles of the current round, in play order.
     func unseen(conversationID: String, now: Date, tz: String) throws -> [Waffle] {
         let client = try requireClient()
         let list = try client.unseen(conversationID, nowMs: ms(now), tz: tz)
@@ -298,21 +324,13 @@ actor WaffleCore {
 
     // MARK: - Whole operations
 
-    /// Everything the app keeps on screen, read in one turn of the actor, so a
-    /// change and the screens it makes stale come back together and the main
-    /// actor is touched once. Nil means that read failed.
     struct Snapshot: Sendable {
-        /// Increases with every read, in the order the actor ran them, so the
-        /// store can drop an answer that arrives after a newer one.
         let sequence: Int
-        /// The temporal context of cached unseen results, not a round rule.
         let readAt: Date
         let timeZoneID: String
         var today: TodayData?
-        /// Each New conversation's unseen waffles, in play order.
         var unseen: [String: [Waffle]]
         var conversations: [Conversation]?
-        /// The conversation screens the store asked to keep fresh.
         var details: [String: ConversationDetailData]
     }
 
@@ -346,9 +364,9 @@ actor WaffleCore {
         )
     }
 
-    /// Marks waffles seen locally, and when signed in pushes `readState` via
-    /// `MarkSeenAndSync`. Local state is always saved first; any remote push
-    /// error is returned alongside the refreshed snapshot.
+    /// Marks waffles seen locally and, when signed in, pushes `readState` via
+    /// `MarkSeenAndSync`. Serialized behind a FIFO gate so concurrent `markSeen`
+    /// calls never push older readState cursors out of order to the PDS.
     func markSeen(
         viewerDID: String,
         ids: [String],
@@ -356,7 +374,11 @@ actor WaffleCore {
         tz: String,
         detailIDs: [String]
     ) async throws -> (snapshot: Snapshot, syncError: Error?) {
+        await acquireMarkSeenGate()
+        defer { releaseMarkSeenGate() }
+
         try requireViewer(viewerDID)
+        let myGen = openGeneration
         let client = try requireClient()
         let list = MobileNewStringList()
         for id in ids {
@@ -370,8 +392,6 @@ actor WaffleCore {
                     try client.markSeenAndSync(list)
                 })
             } catch {
-                // MarkSeenAndSync commits locally before pushing remote readState;
-                // keep the local update and report the remote push error.
                 syncError = error
             }
         case .demo:
@@ -379,9 +399,29 @@ actor WaffleCore {
         case .closed:
             throw CoreError.unavailable("the current account")
         }
+        guard myGen == openGeneration else { throw CancellationError() }
         try requireViewer(viewerDID)
         let snap = try snapshot(viewerDID: viewerDID, now: now, tz: tz, detailIDs: detailIDs)
         return (snap, syncError)
+    }
+
+    private func acquireMarkSeenGate() async {
+        if !markSeenBusy {
+            markSeenBusy = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            markSeenWaiters.append(continuation)
+        }
+    }
+
+    private func releaseMarkSeenGate() {
+        if markSeenWaiters.isEmpty {
+            markSeenBusy = false
+        } else {
+            let next = markSeenWaiters.removeFirst()
+            next.resume()
+        }
     }
 
     /// Demo-only local waffle insertion. Rejected in live mode so a signed-in
@@ -422,7 +462,6 @@ actor WaffleCore {
         return try unseen(conversationID: conversationID, now: now, tz: tz)
     }
 
-    /// One conversation's screen, with the sequence it was read at.
     func detail(viewerDID: String, id: String, now: Date, tz: String) -> (sequence: Int, detail: ConversationDetailData?) {
         guard viewerDID == activeViewerDID else { return (nextSequence(), nil) }
         return (nextSequence(), try? conversation(id: id, now: now, tz: tz))
@@ -464,8 +503,6 @@ actor WaffleCore {
         return Conversation(
             id: raw.id_,
             kind: kind,
-            // The core names it (a 1:1 after the peer, a group after its title);
-            // the screens show that name as given (`spec/conversations.md`).
             title: raw.displayName,
             members: members,
             daysMask: raw.daysMask,
@@ -504,8 +541,6 @@ actor WaffleCore {
         Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
     }
 
-    /// A stable avatar colour per person, from the DID, so the same face keeps
-    /// the same colour across launches.
     private static func color(for did: String) -> UInt32 {
         let palette: [UInt32] = [
             0xC97B63, 0x6E8BB0, 0xB08BB5, 0x8A9A74,
@@ -546,45 +581,37 @@ final class WaffleStore {
     private(set) var isSyncing = false
     private(set) var syncError: String?
     private(set) var lastSyncedAt: Date?
+    /// True when the local keyring for the signed-in account could not be unlocked
+    /// (corrupt/partial) and needs explicit passphrase restore.
+    private(set) var keyringNeedsRestore = false
 
     private(set) var me = Person(id: "", name: "", handle: "", timeZoneID: "", colorHex: 0xD2A24C)
     private(set) var today: TodayData?
     private(set) var conversations: [Conversation] = [] {
         didSet { conversationsByID = Dictionary(conversations.map { ($0.id, $0) }) { first, _ in first } }
     }
-    /// Tiles look their conversation up on every render.
     @ObservationIgnored private var conversationsByID: [Conversation.ID: Conversation] = [:]
-
-    /// Conversation screens already read, so opening one again draws at once;
-    /// the screen still refreshes it.
     private(set) var details: [Conversation.ID: ConversationDetailData] = [:]
-
-    /// Active and failed background uploads for the current signed-in account.
     private(set) var pendingUploads: [UploadItem] = []
 
-    /// Each New conversation's unseen waffles in play order, read with Today,
-    /// so tapping a New tile opens the player without asking the core first.
     @ObservationIgnored private var unseenByConversation: [Conversation.ID: [Waffle]] = [:]
     @ObservationIgnored private var unseenReadAt: Date?
     @ObservationIgnored private var unseenZone: String?
 
-    /// Why Today has nothing to show: the core could not open the cache or read
-    /// the day.
     private(set) var todayError: String?
-
-    /// Why Friends may be short of rows: the core could not read the
-    /// conversations.
     private(set) var friendsError: String?
 
-    /// Explicit demo viewer constants (used only by `startDemo`).
     static let demoViewerDID = "did:demo:robin"
     static let demoViewerHandle = "robin.bsky.social"
 
     @ObservationIgnored private var appliedSequence = 0
     @ObservationIgnored private var detailSequence: [Conversation.ID: Int] = [:]
-    @ObservationIgnored private var requestedViewerDID = ""
+    @ObservationIgnored private var lifecycleGeneration: UInt64 = 0
+    @ObservationIgnored private var isLiveOpen = false
+    @ObservationIgnored private var needsResync = false
     @ObservationIgnored private var activeSession: StoredSession?
-    @ObservationIgnored private var onSessionRotated: (@MainActor (StoredSession) -> Void)?
+    @ObservationIgnored private var activeSessionGeneration: UInt64 = 0
+    @ObservationIgnored private var onSessionRotated: (@MainActor (StoredSession, UInt64) async -> Void)?
     @ObservationIgnored private var onReauthRequired: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var uploadCoordinator: UploadCoordinator?
     @ObservationIgnored private var reminderScheduler: ReminderScheduler?
@@ -594,36 +621,50 @@ final class WaffleStore {
     private var loadedDay: Date?
     private var loadedZone: String?
 
+    var activeAccountDID: String { viewerDID }
+
     init(
         preferences: Preferences,
-        rootCacheDir: URL = AccountStorage.defaultRootDirectory()
+        rootCacheDir: URL = AccountStorage.defaultRootDirectory(),
+        reminderScheduler: ReminderScheduler? = nil
     ) {
         self.preferences = preferences
         self.rootCacheDir = rootCacheDir
         self.core = WaffleCore(rootCacheDir: rootCacheDir)
+        self.reminderScheduler = reminderScheduler
     }
 
-    /// My time zone, which every rule is asked for in.
     private var zone: TimeZone { preferences.effectiveTimeZone }
 
     /// Starts the store for a signed-in live account using `NewWaffleClient`,
-    /// its Keychain DPoP signer, and persisted PQ keyring. Never seeds sample data.
+    /// its Keychain DPoP signer, and persisted PQ keyring. Never seeds sample
+    /// data. If an earlier open attempt failed, calling `startLive` or `retry()`
+    /// retries cleanly.
     func startLive(
         session: StoredSession,
-        onSessionRotated: @escaping @MainActor (StoredSession) -> Void,
+        sessionGeneration: UInt64 = 0,
+        onSessionRotated: @escaping @MainActor (StoredSession, UInt64) async -> Void,
         onReauthRequired: @escaping @MainActor (String) async -> Void
     ) async {
         self.onSessionRotated = onSessionRotated
         self.onReauthRequired = onReauthRequired
 
-        if session.did == requestedViewerDID, !isDemoMode, activeSession != nil {
+        // Only skip reopen when this account is already cleanly open.
+        if isLiveOpen, !isDemoMode, session.did == viewerDID {
             activeSession = session
+            activeSessionGeneration = sessionGeneration
+            await uploadCoordinator?.updateSession(session)
             return
         }
 
+        lifecycleGeneration &+= 1
+        let myGen = lifecycleGeneration
+        isLiveOpen = false
+
         await resetAccountState(forDID: session.did, handle: "", isDemo: false)
-        requestedViewerDID = session.did
+        guard myGen == lifecycleGeneration else { return }
         activeSession = session
+        activeSessionGeneration = sessionGeneration
 
         let signer: KeychainSigner
         do {
@@ -641,24 +682,32 @@ final class WaffleStore {
         let keyring: KeyringHandle
         do {
             keyring = KeyringHandle(raw: try KeyringStore.loadOrCreate(forDID: session.did))
+            keyringNeedsRestore = false
         } catch {
+            keyringNeedsRestore = true
             todayError = "Couldn't unlock your encryption keys: \(error.localizedDescription)"
             return
         }
 
         let did = session.did
+        let capturedSessionGen = sessionGeneration
         let listener = CoreListenerBridge(
             dpopKeyID: session.dpopKeyID,
             onSessionChanged: { [weak self] rotated in
                 Task { @MainActor [weak self] in
-                    guard let self, self.viewerDID == rotated.did else { return }
+                    guard let self,
+                          self.lifecycleGeneration == myGen,
+                          self.viewerDID == rotated.did else { return }
                     self.activeSession = rotated
-                    self.onSessionRotated?(rotated)
+                    await self.onSessionRotated?(rotated, capturedSessionGen)
+                    await self.uploadCoordinator?.updateSession(rotated)
                 }
             },
             onDataChanged: { [weak self] scope in
                 Task { @MainActor [weak self] in
-                    guard let self, self.viewerDID == did else { return }
+                    guard let self,
+                          self.lifecycleGeneration == myGen,
+                          self.viewerDID == did else { return }
                     if scope == "uploads" {
                         await self.refreshPendingUploads()
                     } else {
@@ -680,7 +729,8 @@ final class WaffleStore {
                 tz: tz,
                 detailIDs: Array(details.keys)
             )
-            guard did == viewerDID else { return }
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
+            isLiveOpen = true
             loadedDay = dayStart(now)
             loadedZone = tz
             if let fetchedMe = opened.me {
@@ -688,6 +738,11 @@ final class WaffleStore {
                 syncPreferencesFromMe(fetchedMe)
             }
             apply(opened.snapshot, for: did)
+
+            // Update reminders from cached data right away so offline launches
+            // still keep reminders accurate.
+            await scheduleRemindersIfEnabled()
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
 
             let accountCacheDir = AccountStorage.cacheDirectory(forDID: did, under: rootCacheDir)
             let coordinator = UploadCoordinator(
@@ -698,30 +753,60 @@ final class WaffleStore {
                 listener: listener,
                 onJobsChanged: { [weak self] items in
                     Task { @MainActor [weak self] in
-                        guard let self, self.viewerDID == did else { return }
+                        guard let self,
+                              self.lifecycleGeneration == myGen,
+                              self.viewerDID == did else { return }
                         self.pendingUploads = items
                     }
                 },
                 onUploadCompleted: { [weak self] in
                     Task { @MainActor [weak self] in
-                        guard let self, self.viewerDID == did else { return }
+                        guard let self,
+                              self.lifecycleGeneration == myGen,
+                              self.viewerDID == did else { return }
                         await self.sync()
                     }
                 },
                 onReauthRequired: { [weak self] in
                     Task { @MainActor [weak self] in
-                        guard let self, self.viewerDID == did else { return }
+                        guard let self,
+                              self.lifecycleGeneration == myGen,
+                              self.viewerDID == did else { return }
                         await self.onReauthRequired?(AuthError.reauthRequired.localizedDescription)
                     }
                 }
             )
             self.uploadCoordinator = coordinator
             await coordinator.start()
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
 
             await sync()
+        } catch is CancellationError {
+            return
         } catch {
-            guard did == viewerDID else { return }
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
+            isLiveOpen = false
             todayError = "Couldn't open your account: \(error.localizedDescription)"
+        }
+    }
+
+    /// Re-attaches a freshly restored keyring to the live client and upload
+    /// coordinator (and retries opening the account if startup previously failed).
+    func applyRestoredKeyring(_ keyring: MobileKeyring) async {
+        keyringNeedsRestore = false
+        let handle = KeyringHandle(raw: keyring)
+        if isLiveOpen {
+            await core.attachKeyring(handle)
+            await uploadCoordinator?.updateKeyring(handle)
+        } else if let session = activeSession,
+                  let onSessionRotated,
+                  let onReauthRequired {
+            await startLive(
+                session: session,
+                sessionGeneration: activeSessionGeneration,
+                onSessionRotated: onSessionRotated,
+                onReauthRequired: onReauthRequired
+            )
         }
     }
 
@@ -731,22 +816,29 @@ final class WaffleStore {
         viewerDID did: String = demoViewerDID,
         viewerHandle handle: String = demoViewerHandle
     ) async {
-        guard !(isDemoMode && did == requestedViewerDID) else { return }
+        guard !(isDemoMode && did == viewerDID) else { return }
+        lifecycleGeneration &+= 1
+        isLiveOpen = false
         await resetAccountState(forDID: did, handle: handle, isDemo: true)
-        requestedViewerDID = did
         await seedDemo(viewerDID: did, viewerHandle: handle)
     }
 
-    /// Stops any live client and clears all in-memory account state (used on sign-out).
+    /// Stops any live client, background uploads and pending notifications, and
+    /// clears all in-memory account state. Must be awaited BEFORE deleting
+    /// Keychain credentials or account cache directories on sign-out.
     func stop() async {
+        lifecycleGeneration &+= 1
+        isLiveOpen = false
+        needsResync = false
         let previousDID = viewerDID
-        requestedViewerDID = ""
         activeSession = nil
+        activeSessionGeneration = 0
         if let coordinator = uploadCoordinator {
             await coordinator.close()
             uploadCoordinator = nil
         }
         await core.close()
+        await clearReminders()
         if !previousDID.isEmpty, !isDemoMode {
             preferences.clearAccount(did: previousDID)
         }
@@ -755,58 +847,77 @@ final class WaffleStore {
     }
 
     /// Syncs the signed-in live account with PDSes and bookmarked conversation
-    /// spaces. No-op in demo mode.
+    /// spaces. Coalesces concurrent requests so an upload completion during an
+    /// active sync always triggers a follow-up sync.
     func sync() async {
-        guard !isDemoMode, !viewerDID.isEmpty else { return }
-        guard !isSyncing else { return }
+        guard !isDemoMode, isLiveOpen, !viewerDID.isEmpty else { return }
+        if isSyncing {
+            needsResync = true
+            return
+        }
         let did = viewerDID
+        let myGen = lifecycleGeneration
         isSyncing = true
         defer { isSyncing = false }
 
-        let now = Date.now
-        let tz = zone.identifier
-        do {
-            let result = try await core.sync(
-                viewerDID: did,
-                now: now,
-                tz: tz,
-                detailIDs: Array(details.keys)
-            )
-            guard did == viewerDID else { return }
-            loadedDay = dayStart(now)
-            loadedZone = tz
-            syncError = nil
-            lastSyncedAt = .now
-            if let syncedMe = result.me {
-                me = syncedMe
-                syncPreferencesFromMe(syncedMe)
-            }
-            apply(result.snapshot, for: did)
-            await scheduleRemindersIfEnabled()
-        } catch {
-            guard did == viewerDID else { return }
-            let nsError = error as NSError
-            if MobileIsReauthRequired(nsError) {
-                syncError = AuthError.reauthRequired.localizedDescription
-                await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+        repeat {
+            needsResync = false
+            let now = Date.now
+            let tz = zone.identifier
+            do {
+                let result = try await core.sync(
+                    viewerDID: did,
+                    now: now,
+                    tz: tz,
+                    detailIDs: Array(details.keys)
+                )
+                guard myGen == lifecycleGeneration, did == viewerDID else { return }
+                loadedDay = dayStart(now)
+                loadedZone = tz
+                syncError = nil
+                lastSyncedAt = .now
+                if let syncedMe = result.me {
+                    me = syncedMe
+                    syncPreferencesFromMe(syncedMe)
+                }
+                apply(result.snapshot, for: did)
+                await scheduleRemindersIfEnabled()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard myGen == lifecycleGeneration, did == viewerDID else { return }
+                let nsError = error as NSError
+                if MobileIsReauthRequired(nsError) {
+                    syncError = AuthError.reauthRequired.localizedDescription
+                    await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+                    return
+                }
+                syncError = "Couldn't sync: \(error.localizedDescription)"
+                if today == nil {
+                    todayError = syncError
+                }
                 return
             }
-            syncError = "Couldn't sync: \(error.localizedDescription)"
-            if today == nil {
-                todayError = syncError
-            }
-        }
+        } while needsResync && !isDemoMode && isLiveOpen && myGen == lifecycleGeneration && did == viewerDID
     }
 
-    /// Returning to the foreground: in live mode, triggers foreground sync,
-    /// resumes any pending background uploads, and refreshes day state if the
-    /// date or time zone changed. In demo mode, re-seeds if the day changed.
+    /// Returning to the foreground: in live mode, retries failed open or triggers
+    /// foreground sync, resumes pending background uploads, and refreshes day state.
     func handleForeground() async {
         guard !viewerDID.isEmpty else { return }
         if isDemoMode {
             guard let loadedDay, let loadedZone else { return }
             guard dayStart(.now) != loadedDay || zone.identifier != loadedZone else { return }
             await seedDemo(viewerDID: viewerDID, viewerHandle: viewerHandle)
+            return
+        }
+        if !isLiveOpen, let session = activeSession, let onSessionRotated, let onReauthRequired {
+            await startLive(
+                session: session,
+                sessionGeneration: activeSessionGeneration,
+                onSessionRotated: onSessionRotated,
+                onReauthRequired: onReauthRequired
+            )
             return
         }
         if let loadedDay, let loadedZone,
@@ -817,11 +928,19 @@ final class WaffleStore {
         await sync()
     }
 
-    /// Today's Retry: syncs live data when signed in, or re-seeds in demo mode.
+    /// Today's Retry: retries failed live open, syncs live data when open, or
+    /// re-seeds in demo mode.
     func retry() async {
         guard !viewerDID.isEmpty else { return }
         if isDemoMode {
             await seedDemo(viewerDID: viewerDID, viewerHandle: viewerHandle)
+        } else if !isLiveOpen, let session = activeSession, let onSessionRotated, let onReauthRequired {
+            await startLive(
+                session: session,
+                sessionGeneration: activeSessionGeneration,
+                onSessionRotated: onSessionRotated,
+                onReauthRequired: onReauthRequired
+            )
         } else {
             await sync()
         }
@@ -856,31 +975,59 @@ final class WaffleStore {
 
     /// Opens an encrypted remote waffle through `OpenRemoteMedia` for playback.
     func openRemoteMedia(waffleID: String) async throws -> MediaSourceHandle {
-        try await core.openRemoteMedia(viewerDID: viewerDID, waffleID: waffleID)
+        do {
+            return try await core.openRemoteMedia(viewerDID: viewerDID, waffleID: waffleID)
+        } catch {
+            await handleRemotePlaybackError(error)
+            throw error
+        }
+    }
+
+    /// Classifies a remote playback error (open or on-demand segment fetch) and
+    /// triggers the sign-out/reauth flow if the session was definitively rejected.
+    func handleRemotePlaybackError(_ error: Error) async {
+        let nsError = error as NSError
+        if MobileIsReauthRequired(nsError) {
+            await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+        }
     }
 
     /// Schedules local due-day reminders via `NextReminders` when enabled.
+    /// Queries from just before today's local midnight so today's due-day
+    /// reminder is included whenever `todayMidnight + reminderMinutes > now`.
     func scheduleRemindersIfEnabled() async {
         guard !viewerDID.isEmpty else { return }
-        if reminderScheduler == nil {
-            reminderScheduler = ReminderScheduler()
-        }
-        guard let scheduler = reminderScheduler else { return }
+        let scheduler = resolvedReminderScheduler()
         guard preferences.reminderOn else {
             await scheduler.clearPending()
             return
         }
+        let queryOrigin = dayStart(.now).addingTimeInterval(-0.001)
         guard let dates = try? await core.nextReminders(
             viewerDID: viewerDID,
-            now: .now,
+            now: queryOrigin,
             tz: zone.identifier,
-            count: 14
+            count: 15
         ) else { return }
         await scheduler.schedule(
             dueDayMidnights: dates,
             minutesFromMidnight: preferences.reminderMinutes,
             timeZone: zone
         )
+    }
+
+    private func clearReminders() async {
+        let scheduler = resolvedReminderScheduler()
+        await scheduler.clearPending()
+    }
+
+    private func resolvedReminderScheduler() -> ReminderScheduler {
+        if let reminderScheduler {
+            return reminderScheduler
+        }
+        let created = ReminderScheduler()
+        reminderScheduler = created
+        return created
     }
 
     // MARK: - Uploads
@@ -909,6 +1056,7 @@ final class WaffleStore {
             uploadCoordinator = nil
         }
         await core.close()
+        await clearReminders()
         preferences.setAccount(did: did, isDemo: isDemo)
         clearInMemoryState(viewerDID: did, handle: handle, isDemo: isDemo)
     }
@@ -918,6 +1066,7 @@ final class WaffleStore {
         isSyncing = false
         syncError = nil
         lastSyncedAt = nil
+        keyringNeedsRestore = false
         viewerDID = did
         viewerHandle = handle
         me = Person(id: did, name: "", handle: handle, timeZoneID: zone.identifier, colorHex: 0xD2A24C)
@@ -964,8 +1113,6 @@ final class WaffleStore {
         }
     }
 
-    /// Re-reads the screens the app keeps up to date: Today, Friends and the
-    /// conversations already opened.
     private func reload() async {
         let viewer = viewerDID
         guard !viewer.isEmpty,
@@ -975,9 +1122,6 @@ final class WaffleStore {
         apply(snapshot, for: viewer)
     }
 
-    /// Publishes a snapshot, all at once. A failed read leaves that screen's
-    /// last good rows in place and sets its error, so an empty list keeps
-    /// meaning "nothing here".
     private func apply(_ snapshot: WaffleCore.Snapshot, for viewer: String) {
         guard viewer == viewerDID, snapshot.sequence > appliedSequence else { return }
         appliedSequence = snapshot.sequence
@@ -1005,7 +1149,6 @@ final class WaffleStore {
         prefetchThumbnails()
     }
 
-    /// Starts on the frames Today and Friends are about to draw (local files only).
     private func prefetchThumbnails() {
         var urls = conversations.compactMap { $0.latest }.filter { !$0.isRemoteEncrypted }.map(\.fileURL)
         if let today {
@@ -1021,8 +1164,6 @@ final class WaffleStore {
         conversationsByID[id]
     }
 
-    /// Reads one conversation's rounds into `details`. False when the core
-    /// could not answer, which leaves what was there.
     @discardableResult
     func refreshDetail(_ id: Conversation.ID) async -> Bool {
         let viewer = viewerDID
@@ -1036,7 +1177,6 @@ final class WaffleStore {
         return true
     }
 
-    /// A Friends row came on screen: read its conversation ahead of the tap.
     func prefetchDetail(_ id: Conversation.ID) async {
         if details[id] == nil {
             await refreshDetail(id)
@@ -1049,8 +1189,6 @@ final class WaffleStore {
         ThumbnailCache.shared.prefetch(localURLs)
     }
 
-    /// The conversation's unseen waffles, in play order: what a New tile opens.
-    /// Nil when the core could not answer, which is not the same as none left.
     func unseen(in conversationID: Conversation.ID) async -> [Waffle]? {
         if let ready = readyUnseen(in: conversationID) {
             return ready
@@ -1060,7 +1198,6 @@ final class WaffleStore {
         return viewer == viewerDID ? result : nil
     }
 
-    /// The same, when it was already read with Today: no wait at all.
     func readyUnseen(in conversationID: Conversation.ID) -> [Waffle]? {
         guard unseenZone == zone.identifier, let unseenReadAt,
               dayStart(unseenReadAt) == dayStart(.now),
@@ -1070,13 +1207,12 @@ final class WaffleStore {
 
     // MARK: - Changes
 
-    /// Marks waffles as watched locally and, when signed in, pushes readState
-    /// through `MarkSeenAndSync`.
     func markSeen(_ ids: [Waffle.ID]) {
         guard !ids.isEmpty else { return }
         let seen = Set(ids)
         unseenByConversation = unseenByConversation.mapValues { $0.filter { !seen.contains($0.id) } }
         let viewer = viewerDID
+        let myGen = lifecycleGeneration
         let now = Date.now
         let tz = zone.identifier
         let detailIDs = Array(details.keys)
@@ -1089,6 +1225,7 @@ final class WaffleStore {
                     tz: tz,
                     detailIDs: detailIDs
                 )
+                guard myGen == lifecycleGeneration, viewer == viewerDID else { return }
                 apply(result.snapshot, for: viewer)
                 if let syncError = result.syncError {
                     let nsError = syncError as NSError
@@ -1098,6 +1235,8 @@ final class WaffleStore {
                         print("waffle: readState sync failed (local state saved): \(syncError)")
                     }
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 print("waffle: mark seen failed: \(error)")
             }
@@ -1111,11 +1250,12 @@ final class WaffleStore {
     /// - In explicit demo mode: inserts into the demo cache via `AddLocalWaffle`.
     func send(to conversationID: Conversation.ID, fileURL: URL) async -> SendOutcome {
         let viewer = viewerDID
+        let myGen = lifecycleGeneration
         guard !viewer.isEmpty else { return .failed("Not signed in.") }
 
         if isDemoMode {
             let media = await LocalClip.inspect(fileURL)
-            guard viewer == viewerDID else { return .failed("Account changed.") }
+            guard myGen == lifecycleGeneration, viewer == viewerDID else { return .failed("Account changed.") }
             do {
                 let snapshot = try await core.addDemoLocalWaffle(
                     viewerDID: viewer,
@@ -1143,17 +1283,23 @@ final class WaffleStore {
 
         do {
             let staged = try await MediaSegmenter.segment(inputURL: fileURL, outputDirectory: stagingDir)
-            guard viewer == viewerDID else { return .failed("Account changed.") }
+            guard myGen == lifecycleGeneration, viewer == viewerDID else {
+                return .failed("Account changed.")
+            }
             let uploadID = try await coordinator.enqueue(
                 conversationID: conversationID,
                 stagingDir: stagingDir,
                 aspectWidth: staged.aspectWidth,
                 aspectHeight: staged.aspectHeight
             )
-            // The source recording is now sealed and staged inside UploadManager;
-            // remove the raw recording copy.
+            guard myGen == lifecycleGeneration, viewer == viewerDID else {
+                await coordinator.cancelUpload(uploadID)
+                return .failed("Account changed.")
+            }
             try? FileManager.default.removeItem(at: fileURL)
             return .queuedForUpload(uploadID: uploadID)
+        } catch is CancellationError {
+            return .failed("Upload cancelled.")
         } catch {
             let nsError = error as NSError
             if MobileIsReauthRequired(nsError) {
@@ -1166,7 +1312,6 @@ final class WaffleStore {
 
     // MARK: - Wording built from the core's fields
 
-    /// "Already sent" or "Nobody yet today" for a 1:1, "N of M in" for a group.
     func subtitle(for turn: Turn) -> String {
         let conversation = turn.conversation
         let base: String
@@ -1185,22 +1330,17 @@ final class WaffleStore {
         return base
     }
 
-    /// A friend's current local time, or nil when it is the same as mine.
     func localTimeText(for person: Person) -> String? {
         guard person.zone.identifier != zone.identifier else { return nil }
         return Formats.time(.now, in: person.zone)
     }
 
-    /// When a waffle was recorded where its sender lives, e.g. "8:10 am their
-    /// time". Nothing when it is my own, or their zone is mine: one clock is
-    /// enough (`design/ui-build.md`, screen 10).
     func recordedTimeText(for waffle: Waffle) -> String? {
         guard waffle.author.id != me.id else { return nil }
         guard waffle.author.zone.identifier != zone.identifier else { return nil }
         return "\(Formats.time(waffle.recordedAt, in: waffle.author.zone)) their time"
     }
 
-    /// The Friends row: "Wednesdays · 48 weeks" or "Wed & Sun · 5 people".
     func archiveSubtitle(for conversation: Conversation) -> String {
         let schedule = Schedule.short(conversation.daysMask)
         if conversation.kind == .group {
@@ -1210,17 +1350,13 @@ final class WaffleStore {
         return "\(schedule) · \(weeks) week\(weeks == 1 ? "" : "s")"
     }
 
-    /// A conversation's days spelled out: "Wednesday and Sunday".
     func scheduleName(for conversation: Conversation) -> String {
         Schedule.name(conversation.daysMask)
     }
 
-    /// The place a person's zone names, e.g. "Hong Kong".
     func placeName(for person: Person) -> String {
         person.placeName
     }
-
-    // MARK: - Calendar
 
     private func dayStart(_ date: Date) -> Date {
         var calendar = Calendar(identifier: .gregorian)
