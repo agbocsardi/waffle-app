@@ -42,6 +42,15 @@ final class Preferences {
             defaults.set(photoData, forKey: profileKey("photo"))
         }
     }
+    /// The remote avatar CID the cached `photoData` was hydrated from or saved
+    /// as, so a changed remote avatar is never silently overwritten by stale
+    /// local bytes.
+    var photoCID: String {
+        didSet {
+            guard !isRestoringScope else { return }
+            defaults.set(photoCID, forKey: profileKey("photoCID"))
+        }
+    }
 
     /// On: the device's zone. Off: `timeZoneID`.
     var autoTimeZone: Bool { didSet { defaults.set(autoTimeZone, forKey: Key.autoTimeZone) } }
@@ -70,6 +79,7 @@ final class Preferences {
         pauseWhileTyping = defaults.bool(forKey: Key.pauseWhileTyping)
         displayName = ""
         photoData = nil
+        photoCID = ""
         autoTimeZone = defaults.bool(forKey: Key.autoTimeZone)
         timeZoneID = defaults.string(forKey: Key.timeZoneID) ?? TimeZone.current.identifier
         blueskyImportDismissed = false
@@ -93,12 +103,14 @@ final class Preferences {
         if nextScope.isEmpty {
             displayName = ""
             photoData = nil
+            photoCID = ""
             blueskyImportDismissed = false
             return
         }
         let defaultName = isDemo ? "Robin" : ""
         displayName = defaults.string(forKey: profileKey("displayName")) ?? defaultName
         photoData = defaults.data(forKey: profileKey("photo"))
+        photoCID = defaults.string(forKey: profileKey("photoCID")) ?? ""
         blueskyImportDismissed = defaults.bool(forKey: profileKey("blueskyImportDismissed"))
     }
 
@@ -107,6 +119,7 @@ final class Preferences {
         let scope = AccountStorage.accountHash(forDID: did)
         defaults.removeObject(forKey: "preferences.profile.\(scope).displayName")
         defaults.removeObject(forKey: "preferences.profile.\(scope).photo")
+        defaults.removeObject(forKey: "preferences.profile.\(scope).photoCID")
         defaults.removeObject(forKey: "preferences.profile.\(scope).blueskyImportDismissed")
         if accountScope == scope {
             setAccount(did: nil)

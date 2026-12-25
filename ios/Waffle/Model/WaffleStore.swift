@@ -68,6 +68,9 @@ actor WaffleCore {
     private let rootCacheDir: URL
     private var mode: Mode = .closed
     private var client: MobileWaffleClient?
+    /// One shared refresh authority/DPoP prover per live account, shared by the
+    /// WaffleClient, UploadManager and coordinated Profile save.
+    private var coordinator: CoordinatorHandle?
     /// Retained while the live Go client is open so listener callbacks remain alive.
     private var listener: CoreListenerBridge?
     /// Monotonic generation incremented on every `openLive`, `seedDemo`, and `close`.
@@ -93,16 +96,18 @@ actor WaffleCore {
         openGeneration &+= 1
         client?.close()
         client = nil
+        coordinator?.close()
+        coordinator = nil
         listener = nil
         activeViewerDID = ""
         people.removeAll()
         mode = .closed
     }
 
-    /// Attaches a restored/rotated keyring to the active live client.
-    func attachKeyring(_ keyring: KeyringHandle) {
+    /// Attaches (or detaches) a restored/rotated keyring on the active live client.
+    func attachKeyring(_ keyring: KeyringHandle?) {
         guard case .live = mode else { return }
-        client?.attach(keyring.raw)
+        client?.attach(keyring?.raw)
     }
 
     /// Opens a signed-in live `MobileWaffleClient` with the account's isolated
@@ -114,12 +119,13 @@ actor WaffleCore {
     func openLive(
         session: StoredSession,
         signer: KeychainSigner,
-        keyring: KeyringHandle,
+        keyring: KeyringHandle?,
         listener: CoreListenerBridge,
         now: Date,
         tz: String,
-        detailIDs: [String]
-    ) async throws -> (me: Person?, snapshot: Snapshot) {
+        detailIDs: [String],
+        groupHost: String? = nil
+    ) async throws -> (me: Person?, snapshot: Snapshot, coordinator: CoordinatorHandle) {
         close()
         let myGen = openGeneration
 
@@ -131,21 +137,46 @@ actor WaffleCore {
 
         let coreSession = session.coreSession()
         let path = accountDir.path(percentEncoded: false)
-        let created = try await runCoreBlocking(UncheckedBox {
+        let coord = try await runCoreBlocking(UncheckedBox {
             var error: NSError?
-            guard let client = MobileNewWaffleClient(coreSession, signer, path, listener, &error) else {
+            guard let coord = MobileNewSessionCoordinator(coreSession, signer, listener, &error) else {
                 throw error ?? CoreError.unavailable("your account")
             }
-            client.attach(keyring.raw)
-            return client
+            return CoordinatorHandle(raw: coord, dpopKeyID: session.dpopKeyID)
         })
+        let created: MobileWaffleClient
+        do {
+            created = try await runCoreBlocking(UncheckedBox {
+                var error: NSError?
+                guard let client = MobileNewWaffleClientWithCoordinator(
+                    coord.raw,
+                    path,
+                    listener,
+                    &error
+                ) else {
+                    throw error ?? CoreError.unavailable("your account")
+                }
+                if let keyring {
+                    client.attach(keyring.raw)
+                }
+                if let groupHost, !groupHost.isEmpty {
+                    try client.setGroupHost(groupHost)
+                }
+                return client
+            })
+        } catch {
+            coord.close()
+            throw error
+        }
 
         guard myGen == openGeneration else {
             created.close()
+            coord.close()
             throw CancellationError()
         }
 
         client = created
+        coordinator = coord
         self.listener = listener
         mode = .live(did: session.did)
         activeViewerDID = session.did
@@ -153,7 +184,49 @@ actor WaffleCore {
 
         let me = person(session.did)
         let snap = try snapshot(viewerDID: session.did, now: now, tz: tz, detailIDs: detailIDs)
-        return (me, snap)
+        return (me, snap, coord)
+    }
+
+    /// Key-backup lookup/publish calls over the active coordinated client.
+    func fetchKeyBackup(viewerDID: String) async throws -> Data {
+        try requireViewer(viewerDID)
+        let myGen = openGeneration
+        let client = try requireClient()
+        let data = try await runCoreBlocking(UncheckedBox {
+            try client.fetchKeyBackup()
+        })
+        guard myGen == openGeneration else { throw CancellationError() }
+        return data
+    }
+
+    func publishDeclaration(viewerDID: String) async throws {
+        try requireViewer(viewerDID)
+        let myGen = openGeneration
+        let client = try requireClient()
+        try await runCoreBlocking(UncheckedBox {
+            try client.publishDeclaration()
+        })
+        guard myGen == openGeneration else { throw CancellationError() }
+    }
+
+    func publishKeyBackup(viewerDID: String, backupJSON: Data) async throws {
+        try requireViewer(viewerDID)
+        let myGen = openGeneration
+        let client = try requireClient()
+        try await runCoreBlocking(UncheckedBox {
+            try client.publishKeyBackup(backupJSON)
+        })
+        guard myGen == openGeneration else { throw CancellationError() }
+    }
+
+    func publishMemberKey(viewerDID: String, conversationID: String) async throws {
+        try requireViewer(viewerDID)
+        let myGen = openGeneration
+        let client = try requireClient()
+        try await runCoreBlocking(UncheckedBox {
+            try client.publishMemberKey(conversationID)
+        })
+        guard myGen == openGeneration else { throw CancellationError() }
     }
 
     /// Syncs the active live account with its PDS and bookmarked conversation
@@ -576,14 +649,19 @@ final class WaffleStore {
     let preferences: Preferences
     private let core: WaffleCore
     private let rootCacheDir: URL
+    private let groupHost: String?
+    private let errorClassifier: CoreErrorClassifier
 
     private(set) var isDemoMode = false
     private(set) var isSyncing = false
     private(set) var syncError: String?
     private(set) var lastSyncedAt: Date?
     /// True when the local keyring for the signed-in account could not be unlocked
-    /// (corrupt/partial) and needs explicit passphrase restore.
+    /// (corrupt/partial) or a remote backup exists and needs explicit restore.
     private(set) var keyringNeedsRestore = false
+    private(set) var keyringRestoreMessage: String?
+    private(set) var keyringSetupError: String?
+    private(set) var keyPublicationError: String?
 
     private(set) var me = Person(id: "", name: "", handle: "", timeZoneID: "", colorHex: 0xD2A24C)
     private(set) var today: TodayData?
@@ -615,6 +693,9 @@ final class WaffleStore {
     @ObservationIgnored private var onSessionRotated: (@MainActor (StoredSession, UInt64) async -> Void)?
     @ObservationIgnored private var onReauthRequired: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var uploadCoordinator: UploadCoordinator?
+    @ObservationIgnored private var sessionCoordinator: CoordinatorHandle?
+    @ObservationIgnored private var keyManager: KeyMaterialManager?
+    @ObservationIgnored private var keyringHandle: KeyringHandle?
     @ObservationIgnored private var reminderScheduler: ReminderScheduler?
 
     private var viewerDID = ""
@@ -627,20 +708,24 @@ final class WaffleStore {
     init(
         preferences: Preferences,
         rootCacheDir: URL = AccountStorage.defaultRootDirectory(),
-        reminderScheduler: ReminderScheduler? = nil
+        reminderScheduler: ReminderScheduler? = nil,
+        groupHost: String? = CoreConfiguration.groupHost(),
+        errorClassifier: CoreErrorClassifier = .live
     ) {
         self.preferences = preferences
         self.rootCacheDir = rootCacheDir
         self.core = WaffleCore(rootCacheDir: rootCacheDir)
         self.reminderScheduler = reminderScheduler
+        self.groupHost = groupHost
+        self.errorClassifier = errorClassifier
     }
 
     private var zone: TimeZone { preferences.effectiveTimeZone }
 
-    /// Starts the store for a signed-in live account using `NewWaffleClient`,
-    /// its Keychain DPoP signer, and persisted PQ keyring. Never seeds sample
-    /// data. If an earlier open attempt failed, calling `startLive` or `retry()`
-    /// retries cleanly.
+    /// Starts the store for a signed-in live account using one shared
+    /// `MobileSessionCoordinator` for the WaffleClient, UploadManager and
+    /// coordinated Profile saves. Never seeds sample data and never silently
+    /// creates a new keyring when a remote backup exists or local state is bad.
     func startLive(
         session: StoredSession,
         sessionGeneration: UInt64 = 0,
@@ -654,7 +739,6 @@ final class WaffleStore {
         if isLiveOpen, !isDemoMode, session.did == viewerDID {
             activeSession = session
             activeSessionGeneration = sessionGeneration
-            await uploadCoordinator?.updateSession(session)
             return
         }
 
@@ -686,17 +770,13 @@ final class WaffleStore {
             return
         }
 
-        let keyring: KeyringHandle
-        do {
-            keyring = KeyringHandle(raw: try KeyringStore.loadOrCreate(forDID: session.did))
-            keyringNeedsRestore = false
-        } catch {
-            BackgroundUploadRegistry.shared.detachAndInvalidate(
-                identifier: BackgroundUploadRegistry.sessionIdentifier(forDID: session.did)
-            )
-            keyringNeedsRestore = true
-            todayError = "Couldn't unlock your encryption keys: \(error.localizedDescription)"
-            return
+        // Load only. A missing/corrupt local keyring is resolved by
+        // KeyMaterialManager after the client is open (remote backup discovery).
+        let loadedKeyring: KeyringHandle?
+        if let local = try? KeyringStore.load(forDID: session.did) {
+            loadedKeyring = KeyringHandle(raw: local)
+        } else {
+            loadedKeyring = nil
         }
 
         let did = session.did
@@ -708,9 +788,15 @@ final class WaffleStore {
                     guard let self,
                           self.lifecycleGeneration == myGen,
                           self.viewerDID == rotated.did else { return }
+                    // The coordinator is the single refresh authority. Drop a
+                    // superseded notification if it has already moved on.
+                    guard let coord = self.sessionCoordinator,
+                          let current = coord.currentSession(),
+                          current.refreshToken == rotated.refreshToken,
+                          current.accessToken == rotated.accessToken else { return }
+                    guard rotated != self.activeSession else { return }
                     self.activeSession = rotated
                     await self.onSessionRotated?(rotated, capturedSessionGen)
-                    await self.uploadCoordinator?.updateSession(rotated)
                 }
             },
             onDataChanged: { [weak self] scope in
@@ -733,13 +819,27 @@ final class WaffleStore {
             let opened = try await core.openLive(
                 session: session,
                 signer: signer,
-                keyring: keyring,
+                keyring: loadedKeyring,
                 listener: listener,
                 now: now,
                 tz: tz,
-                detailIDs: Array(details.keys)
+                detailIDs: Array(details.keys),
+                groupHost: groupHost
             )
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
+            sessionCoordinator = opened.coordinator
+
+            let manager = KeyMaterialManager(
+                did: did,
+                backend: CoreAccountKeyBackend(core: core, viewerDID: did),
+                classifier: errorClassifier
+            )
+            self.keyManager = manager
+            let keyOutcome = await manager.bootstrap()
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
+            await applyKeyOutcome(keyOutcome, manager: manager, loadedLocalKeyring: loadedKeyring, did: did)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
+
             isLiveOpen = true
             loadedDay = dayStart(now)
             loadedZone = tz
@@ -756,11 +856,11 @@ final class WaffleStore {
 
             let accountCacheDir = AccountStorage.cacheDirectory(forDID: did, under: rootCacheDir)
             let coordinator = UploadCoordinator(
-                session: session,
-                signer: signer,
-                keyring: keyring,
+                coordinator: opened.coordinator,
+                keyring: keyringHandle,
                 cacheDir: accountCacheDir,
                 listener: listener,
+                groupHost: groupHost,
                 onJobsChanged: { [weak self] items in
                     Task { @MainActor [weak self] in
                         guard let self,
@@ -791,10 +891,13 @@ final class WaffleStore {
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
 
             // Return immediately with the cached snapshot so launch is never
-            // blocked by a slow/offline PDS; run the initial network sync asynchronously.
+            // blocked by a slow/offline PDS; run the initial network sync and
+            // pending key-material publication asynchronously.
             Task { @MainActor [weak self] in
                 guard let self, self.lifecycleGeneration == myGen, self.viewerDID == did else { return }
                 await self.sync()
+                guard self.lifecycleGeneration == myGen, self.viewerDID == did, self.isLiveOpen else { return }
+                await self.publishKeyMaterialIfNeeded()
             }
         } catch is CancellationError {
             return
@@ -808,27 +911,83 @@ final class WaffleStore {
         }
     }
 
-    /// Propagates a token refresh performed outside `WaffleClient` (e.g.
-    /// `ProfileView` calling `AuthModel.freshSessionForRequest`) to peer live
-    /// clients so they do not hold a stale single-use refresh token.
+    private func applyKeyOutcome(
+        _ outcome: KeyMaterialManager.BootstrapOutcome,
+        manager: KeyMaterialManager,
+        loadedLocalKeyring: KeyringHandle?,
+        did: String
+    ) async {
+        switch outcome {
+        case .ready:
+            guard let handle = await manager.currentKeyring() else {
+                keyringHandle = nil
+                keyringNeedsRestore = true
+                keyringRestoreMessage = "Your encryption keys are unavailable."
+                return
+            }
+            keyringHandle = handle
+            keyringNeedsRestore = false
+            keyringRestoreMessage = nil
+            keyringSetupError = nil
+            if loadedLocalKeyring == nil {
+                await core.attachKeyring(handle)
+            }
+        case .restoreRequired(let reason):
+            keyringHandle = nil
+            keyringNeedsRestore = true
+            keyringRestoreMessage = reason
+            keyringSetupError = nil
+            await core.attachKeyring(nil)
+        case .failed(let message):
+            keyringHandle = nil
+            keyringNeedsRestore = false
+            keyringRestoreMessage = nil
+            keyringSetupError = message
+            await core.attachKeyring(nil)
+        }
+    }
+
+    /// Applies a rotated session produced outside the coordinator (for example
+    /// a legacy caller) only through the coordinator's CAS `UpdateSession` API.
     func notifyExternalSessionRotation(_ rotated: StoredSession, sessionGeneration: UInt64) async {
         guard isLiveOpen,
               viewerDID == rotated.did,
-              activeSessionGeneration == sessionGeneration else { return }
-        activeSession = rotated
-        await uploadCoordinator?.updateSession(rotated)
+              activeSessionGeneration == sessionGeneration,
+              let coord = sessionCoordinator,
+              let current = coord.currentSession() else { return }
+        if rotated == current {
+            activeSession = rotated
+            return
+        }
+        do {
+            let adopted = try coord.updateSessionCAS(
+                expectedRefreshToken: current.refreshToken,
+                next: rotated
+            )
+            guard adopted else { return }
+            activeSession = rotated
+        } catch {
+            return
+        }
     }
 
-    /// Re-attaches a freshly restored keyring to the live client and upload
-    /// coordinator (only if `did` is still the active account) and triggers a
-    /// sync so previously undecryptable items become playable immediately.
+    /// Re-attaches a freshly restored keyring to the live client, upload
+    /// manager, and profile path, then publishes any pending public key records
+    /// and syncs so previously undecryptable items become playable.
     func applyRestoredKeyring(_ keyring: MobileKeyring, forDID did: String) async {
         guard !did.isEmpty, viewerDID == did else { return }
-        keyringNeedsRestore = false
         let handle = KeyringHandle(raw: keyring)
+        if let manager = keyManager {
+            await manager.adoptRestored(handle)
+        }
+        keyringHandle = handle
+        keyringNeedsRestore = false
+        keyringRestoreMessage = nil
+        keyringSetupError = nil
         if isLiveOpen {
             await core.attachKeyring(handle)
             await uploadCoordinator?.updateKeyring(handle)
+            await publishKeyMaterialIfNeeded()
             await sync()
         } else if let session = activeSession,
                   session.did == did,
@@ -840,6 +999,99 @@ final class WaffleStore {
                 onSessionRotated: onSessionRotated,
                 onReauthRequired: onReauthRequired
             )
+        }
+    }
+
+    /// Restores the account's remote key backup with a passphrase. Returns nil
+    /// on success, or a user-facing inline error message.
+    func restoreKeyringFromRemote(passphrase: String) async -> String? {
+        guard !isDemoMode, isLiveOpen, !viewerDID.isEmpty else {
+            return "Sign in to restore your encryption keys."
+        }
+        guard let manager = keyManager else {
+            return "Encryption key service is not ready yet."
+        }
+        let did = viewerDID
+        let myGen = lifecycleGeneration
+        do {
+            let handle = try await manager.restoreRemote(passphrase: passphrase)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            keyringHandle = handle
+            keyringNeedsRestore = false
+            keyringRestoreMessage = nil
+            keyringSetupError = nil
+            await core.attachKeyring(handle)
+            await uploadCoordinator?.updateKeyring(handle)
+            await publishKeyMaterialIfNeeded()
+            await sync()
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            if errorClassifier.isReauthRequired(error) {
+                await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+            }
+            return "Couldn't restore encryption keys: \(error.localizedDescription)"
+        }
+    }
+
+    /// Publishes a user-created passphrase-protected backup record to the
+    /// account's personal space. Returns nil on success or an inline message.
+    func publishPassphraseBackup(_ backupJSON: Data) async -> String? {
+        guard isLiveOpen, let manager = keyManager, keyringHandle != nil else {
+            return "Unlock your encryption keys before backing them up."
+        }
+        let did = viewerDID
+        let myGen = lifecycleGeneration
+        do {
+            try await manager.publishPassphraseBackup(backupJSON)
+            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            return nil
+        } catch {
+            guard myGen == lifecycleGeneration, did == viewerDID else { return nil }
+            if errorClassifier.isReauthRequired(error) {
+                await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+            }
+            return "Couldn't publish the encrypted backup: \(error.localizedDescription)"
+        }
+    }
+
+    /// Ensures pending declaration/backup/memberKey records are published for
+    /// the current keyring and cached conversations. Transient failures stay
+    /// pending for the next sync/foreground attempt.
+    func publishKeyMaterialIfNeeded() async {
+        guard isLiveOpen, !isDemoMode, let manager = keyManager, keyringHandle != nil else { return }
+        let did = viewerDID
+        let myGen = lifecycleGeneration
+        let conversationIDs = conversations.map(\.id)
+        if let error = await manager.publishPending(conversationIDs: conversationIDs) {
+            guard myGen == lifecycleGeneration, did == viewerDID else { return }
+            if errorClassifier.isReauthRequired(error) {
+                await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+            } else {
+                keyPublicationError = error.localizedDescription
+            }
+        } else if myGen == lifecycleGeneration, did == viewerDID {
+            keyPublicationError = nil
+        }
+    }
+
+    /// Retries a transient key-setup failure (keys stay unusable until this
+    /// succeeds or the user restores from a backup).
+    func retryKeyringSetup() async {
+        guard isLiveOpen, !isDemoMode, keyringHandle == nil, !keyringNeedsRestore,
+              let manager = keyManager else { return }
+        let did = viewerDID
+        let myGen = lifecycleGeneration
+        let loadedLocal = (try? KeyringStore.load(forDID: did)).map { KeyringHandle(raw: $0) }
+        let outcome = await manager.bootstrap()
+        guard myGen == lifecycleGeneration, did == viewerDID else { return }
+        await applyKeyOutcome(outcome, manager: manager, loadedLocalKeyring: loadedLocal, did: did)
+        guard myGen == lifecycleGeneration, did == viewerDID else { return }
+        if keyringHandle != nil {
+            await uploadCoordinator?.updateKeyring(keyringHandle!)
+            await publishKeyMaterialIfNeeded()
         }
     }
 
@@ -874,6 +1126,9 @@ final class WaffleStore {
         let wasDemo = isDemoMode
         let coordinator = uploadCoordinator
         uploadCoordinator = nil
+        sessionCoordinator = nil
+        keyManager = nil
+        keyringHandle = nil
         activeSession = nil
         activeSessionGeneration = 0
         clearInMemoryState(viewerDID: "", handle: "", isDemo: false)
@@ -930,12 +1185,13 @@ final class WaffleStore {
                 }
                 apply(result.snapshot, for: did)
                 await scheduleRemindersIfEnabled()
+                guard myGen == lifecycleGeneration, did == viewerDID else { return }
+                await publishKeyMaterialIfNeeded()
             } catch is CancellationError {
                 return
             } catch {
                 guard myGen == lifecycleGeneration, did == viewerDID else { return }
-                let nsError = error as NSError
-                if MobileIsReauthRequired(nsError) {
+                if errorClassifier.isReauthRequired(error) {
                     syncError = AuthError.reauthRequired.localizedDescription
                     await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
                     return
@@ -973,12 +1229,14 @@ final class WaffleStore {
             await reload()
             await scheduleRemindersIfEnabled()
         }
+        await retryKeyringSetup()
         await uploadCoordinator?.resumePendingUploads()
         await sync()
+        await publishKeyMaterialIfNeeded()
     }
 
-    /// Today's Retry: retries failed live open, syncs live data when open, or
-    /// re-seeds in demo mode.
+    /// Today's Retry: retries failed live open/key setup, syncs live data when
+    /// open, or re-seeds in demo mode.
     func retry() async {
         guard !viewerDID.isEmpty else { return }
         if isDemoMode {
@@ -991,7 +1249,9 @@ final class WaffleStore {
                 onReauthRequired: onReauthRequired
             )
         } else {
+            await retryKeyringSetup()
             await sync()
+            await publishKeyMaterialIfNeeded()
         }
     }
 
@@ -1017,26 +1277,71 @@ final class WaffleStore {
             avatarCID: profile.avatarCID,
             avatarURL: profile.avatarURL
         )
-        if !profile.displayName.isEmpty {
-            preferences.displayName = profile.displayName
+    }
+
+    /// Saves the public profile through the shared account SessionCoordinator,
+    /// so profile saves never rotate refresh tokens independently of sync/upload.
+    func saveProfile(
+        displayName: String,
+        timeZone: String,
+        avatarBytes: Data?,
+        avatarMime: String,
+        removeAvatar: Bool
+    ) async throws -> ProfileSnapshot {
+        guard isLiveOpen, !isDemoMode, let coordinator = sessionCoordinator else {
+            throw CoreError.unavailable("profile saving")
         }
+        return try await ProfileService.shared.saveProfile(
+            coordinator: coordinator,
+            displayName: displayName,
+            timeZone: timeZone,
+            avatarBytes: avatarBytes,
+            avatarMime: avatarMime,
+            removeAvatar: removeAvatar
+        )
     }
 
     /// Opens an encrypted remote waffle through `OpenRemoteMedia` for playback.
     func openRemoteMedia(waffleID: String) async throws -> MediaSourceHandle {
+        let context = currentRemotePlaybackContext()
         do {
-            return try await core.openRemoteMedia(viewerDID: viewerDID, waffleID: waffleID)
+            let viewer = context?.viewerDID ?? viewerDID
+            return try await core.openRemoteMedia(viewerDID: viewer, waffleID: waffleID)
         } catch {
-            await handleRemotePlaybackError(error)
+            if let context {
+                await handleRemotePlaybackError(error, context: context)
+            }
             throw error
         }
     }
 
+    func currentRemotePlaybackContext() -> RemotePlaybackContext? {
+        guard !isDemoMode, !viewerDID.isEmpty else { return nil }
+        return RemotePlaybackContext(
+            viewerDID: viewerDID,
+            lifecycleGeneration: lifecycleGeneration,
+            sessionGeneration: activeSessionGeneration
+        )
+    }
+
     /// Classifies a remote playback error (open or on-demand segment fetch) and
-    /// triggers the sign-out/reauth flow if the session was definitively rejected.
-    func handleRemotePlaybackError(_ error: Error) async {
-        let nsError = error as NSError
-        if MobileIsReauthRequired(nsError) {
+    /// triggers the sign-out/reauth flow only when it still belongs to the
+    /// active account lifecycle. A stale error from a previous account can never
+    /// sign out the newly signed-in account.
+    func handleRemotePlaybackError(
+        _ error: Error,
+        context: RemotePlaybackContext,
+        isReauthRequired: Bool? = nil
+    ) async {
+        guard context.matches(
+            viewerDID: viewerDID,
+            lifecycleGeneration: lifecycleGeneration,
+            sessionGeneration: activeSessionGeneration
+        ) else {
+            return
+        }
+        let rejected = isReauthRequired ?? errorClassifier.isReauthRequired(error)
+        if rejected {
             await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
         }
     }
@@ -1117,6 +1422,9 @@ final class WaffleStore {
             await coordinator.close()
             uploadCoordinator = nil
         }
+        sessionCoordinator = nil
+        keyManager = nil
+        keyringHandle = nil
         await core.close()
         await clearReminders()
         preferences.setAccount(did: did, isDemo: isDemo)
@@ -1129,6 +1437,9 @@ final class WaffleStore {
         syncError = nil
         lastSyncedAt = nil
         keyringNeedsRestore = false
+        keyringRestoreMessage = nil
+        keyringSetupError = nil
+        keyPublicationError = nil
         viewerDID = did
         viewerHandle = handle
         me = Person(id: did, name: "", handle: handle, timeZoneID: zone.identifier, colorHex: 0xD2A24C)
@@ -1294,8 +1605,7 @@ final class WaffleStore {
                 guard myGen == lifecycleGeneration, viewer == viewerDID else { return }
                 apply(result.snapshot, for: viewer)
                 if let syncError = result.syncError {
-                    let nsError = syncError as NSError
-                    if MobileIsReauthRequired(nsError) {
+                    if errorClassifier.isReauthRequired(syncError) {
                         await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
                     } else {
                         print("waffle: readState sync failed (local state saved): \(syncError)")
@@ -1342,6 +1652,18 @@ final class WaffleStore {
             }
         }
 
+        guard keyringHandle != nil else {
+            return .failed(
+                keyringNeedsRestore
+                    ? "Restore your encryption keys before sending."
+                    : "Encryption keys aren’t ready yet."
+            )
+        }
+        if conversation(id: conversationID)?.kind == .group {
+            guard let groupHost, !groupHost.isEmpty else {
+                return .failed("Group conversations need a configured group host.")
+            }
+        }
         guard let coordinator = uploadCoordinator else {
             return .failed("Upload queue is not ready.")
         }
@@ -1368,10 +1690,12 @@ final class WaffleStore {
             try? FileManager.default.removeItem(at: fileURL)
             return .queuedForUpload(uploadID: uploadID)
         } catch is CancellationError {
+            if myGen != lifecycleGeneration || viewer != viewerDID {
+                return .failed("Account changed.")
+            }
             return .failed("Upload cancelled.")
         } catch {
-            let nsError = error as NSError
-            if MobileIsReauthRequired(nsError) {
+            if errorClassifier.isReauthRequired(error) {
                 await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
                 return .failed(AuthError.reauthRequired.localizedDescription)
             }

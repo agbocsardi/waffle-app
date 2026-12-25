@@ -68,9 +68,6 @@ private func offPool<T>(_ work: CoreHandoff<() throws -> T>) async throws -> T {
 /// refresh may be in flight per session (spec/oauth.md §7).
 actor AuthService {
     private var client: MobileOAuthClient?
-    /// The refresh in flight and its unique token so a stale unwinding refresh
-    /// can never clear a newer session's in-flight refresh task.
-    private var refreshing: (id: UUID, task: Task<StoredSession, Error>)?
 
     private func oauthClient() async throws -> MobileOAuthClient {
         if let client {
@@ -160,46 +157,10 @@ actor AuthService {
         return stored
     }
 
-    /// Rotates the session's tokens without writing to Keychain directly; the
-    /// caller persists through `SessionAuthority` with its generation guard so
-    /// a stale refresh can never resurrect a signed-out session.
-    func refresh(_ session: StoredSession) async throws -> StoredSession {
-        if let current = refreshing {
-            return try await current.task.value
-        }
-        let id = UUID()
-        let task = Task { try await self.performRefresh(session) }
-        refreshing = (id, task)
-        defer {
-            if refreshing?.id == id {
-                refreshing = nil
-            }
-        }
-        return try await task.value
-    }
-
-    private func performRefresh(_ session: StoredSession) async throws -> StoredSession {
-        let client = try await oauthClient()
-        guard let signer = try? KeychainSigner.load(keyID: session.dpopKeyID) else {
-            throw AuthError.keyUnavailable
-        }
-
-        let refreshed: MobileSession
-        do {
-            let core = session.coreSession()
-            refreshed = try await offPool(CoreHandoff { try client.refresh(core, signer: signer) })
-        } catch {
-            throw AuthError.from(error)
-        }
-
-        return StoredSession(session: refreshed, dpopKeyID: session.dpopKeyID)
-    }
-
-    /// Sign-out in the order §8 requires: cancel any in-flight refresh, then
-    /// remove the session record, DPoP key and pending login.
+    /// Sign-out in the order §8 requires: remove the session record, DPoP key
+    /// and pending login. Token refresh is owned solely by the shared core
+    /// SessionCoordinator, so there is no independent refresh task to cancel here.
     func signOut(_ session: StoredSession?) {
-        refreshing?.task.cancel()
-        refreshing = nil
         try? SessionStore.delete()
         if let keyID = session?.dpopKeyID {
             try? KeychainSigner.delete(keyID: keyID)

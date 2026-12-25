@@ -120,10 +120,11 @@ enum PendingLoginStore {
     }
 }
 
-/// Serializes all Keychain session reads, rotations and deletions behind a
-/// monotonic account generation so a slow or out-of-order rotation can never
-/// overwrite a newer token, resurrect a signed-out session, or clobber a newly
-/// signed-in account.
+/// Serializes Keychain session activation, persistence of coordinator-reported
+/// rotations, and deletion behind a monotonic account generation so a slow or
+/// out-of-order callback can never overwrite a newer token, resurrect a
+/// signed-out session, or clobber a newly signed-in account. It is not a token
+/// refresh authority: the shared Go SessionCoordinator refreshes tokens.
 actor SessionAuthority {
     static let shared = SessionAuthority()
 

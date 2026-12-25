@@ -5,12 +5,6 @@ import WaffleCore
 /// Profile: photo, display name, time zone (`design/sketches/settings.html`).
 /// Wired to `MobileProfileClient` for real fetch, save, and explicit Bluesky import.
 struct ProfileView: View {
-    private enum AvatarChange: Equatable {
-        case unchanged
-        case replaced
-        case removed
-    }
-
     let model: AuthModel
     @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
@@ -22,11 +16,12 @@ struct ProfileView: View {
     @State private var fetchedHandle = ""
     @State private var existingAvatarCID = ""
     @State private var avatarMimeType = "image/jpeg"
-    @State private var avatarChange: AvatarChange = .unchanged
+    @State private var avatarChange: ProfileAvatarSelection = .unchanged
     @State private var hasLoadedProfile = false
     @State private var isLoadingProfile = false
     @State private var isImportingBluesky = false
     @State private var isSaving = false
+    @State private var loadFailed = false
     @State private var statusMessage: String?
 
     var body: some View {
@@ -50,7 +45,9 @@ struct ProfileView: View {
                 .disabled(isSaving || isImportingBluesky)
                 if preferences.photoData != nil || (!existingAvatarCID.isEmpty && avatarChange != .removed) {
                     Button("Remove photo", role: .destructive) {
+                        photoPickSequence += 1
                         preferences.photoData = nil
+                        preferences.photoCID = ""
                         avatarChange = .removed
                     }
                     .frame(maxWidth: .infinity)
@@ -109,6 +106,15 @@ struct ProfileView: View {
                     }
                 }
             }
+
+            if loadFailed, !store.isDemoMode, model.session != nil {
+                Section {
+                    Button("Reload profile") {
+                        Task { await loadLiveProfile() }
+                    }
+                    .disabled(isSaving || isLoadingProfile || isImportingBluesky)
+                }
+            }
         }
         .navigationTitle("Profile")
         .navigationBarTitleDisplayMode(.inline)
@@ -141,6 +147,7 @@ struct ProfileView: View {
                       isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
                 if let stored {
                     preferences.photoData = stored
+                    preferences.photoCID = ""
                     avatarMimeType = "image/jpeg"
                     avatarChange = .replaced
                 }
@@ -167,12 +174,14 @@ struct ProfileView: View {
 
     private func loadLiveProfile() async {
         statusMessage = nil
+        loadFailed = false
         fetchedHandle = ""
         blueskyPreview = nil
         photoItem = nil
 
         guard !store.isDemoMode, let session = model.session else {
             hasLoadedProfile = true
+            isLoadingProfile = false
             return
         }
         let targetDID = session.did
@@ -184,6 +193,11 @@ struct ProfileView: View {
         avatarChange = .unchanged
         existingAvatarCID = ""
         avatarMimeType = "image/jpeg"
+
+        let initialName = preferences.displayName
+        let initialAutoTZ = preferences.autoTimeZone
+        let initialTZ = preferences.timeZoneID
+        let loadPhotoSeq = photoPickSequence
 
         do {
             let profile = try await ProfileService.shared.fetchProfile(did: targetDID)
@@ -198,31 +212,63 @@ struct ProfileView: View {
             }
             if !profile.fromBluesky {
                 existingAvatarCID = profile.avatarCID
-                if !profile.displayName.isEmpty {
-                    preferences.displayName = profile.displayName
-                }
-                if !profile.timeZone.isEmpty, TimeZone(identifier: profile.timeZone) != nil {
-                    preferences.timeZoneID = profile.timeZone
-                    preferences.autoTimeZone = (profile.timeZone == TimeZone.current.identifier)
+                let photoUnedited = photoPickSequence == loadPhotoSeq && avatarChange == .unchanged
+                if photoUnedited {
+                    if preferences.displayName == initialName {
+                        preferences.displayName = profile.displayName
+                    }
+                    if preferences.autoTimeZone == initialAutoTZ,
+                       preferences.timeZoneID == initialTZ,
+                       !profile.timeZone.isEmpty,
+                       TimeZone(identifier: profile.timeZone) != nil {
+                        preferences.timeZoneID = profile.timeZone
+                        preferences.autoTimeZone = (profile.timeZone == TimeZone.current.identifier)
+                    }
                 }
                 store.applyProfile(profile)
 
-                // Hydrate existing server avatar bytes and MIME type so saving
-                // name/timezone alone preserves the avatar instead of clearing it.
-                if !profile.avatarCID.isEmpty, preferences.photoData == nil {
-                    let blob = await ProfileService.shared.fetchVerifiedAvatarBlob(
-                        pdsURL: session.pdsURL,
-                        did: targetDID,
-                        cid: profile.avatarCID
+                // Remote CID is authoritative: never keep stale local bytes that
+                // differ from the published avatar, and never upload cached old
+                // bytes for an unchanged avatar (core preserves the remote one).
+                if photoUnedited {
+                    let decision = ProfileAvatarPolicy.hydrationDecision(
+                        remoteCID: profile.avatarCID,
+                        cachedCID: preferences.photoCID,
+                        cachedData: preferences.photoData,
+                        computedCID: { data in
+                            var error: NSError?
+                            let cid = MobileCIDForRaw(data, &error)
+                            return error == nil ? cid : nil
+                        }
                     )
-                    guard !Task.isCancelled,
-                          loadSeq == profileLoadSequence,
-                          isStillActiveAccount(did: targetDID, generation: targetGen) else {
-                        return
-                    }
-                    if let blob {
-                        preferences.photoData = blob.data
-                        avatarMimeType = blob.mimeType
+                    switch decision {
+                    case .clear:
+                        preferences.photoData = nil
+                        preferences.photoCID = ""
+                    case .keep:
+                        preferences.photoCID = profile.avatarCID
+                    case .download:
+                        let blob = await ProfileService.shared.fetchVerifiedAvatarBlob(
+                            pdsURL: session.pdsURL,
+                            did: targetDID,
+                            cid: profile.avatarCID
+                        )
+                        guard !Task.isCancelled,
+                              loadSeq == profileLoadSequence,
+                              isStillActiveAccount(did: targetDID, generation: targetGen) else {
+                            return
+                        }
+                        if photoPickSequence == loadPhotoSeq, avatarChange == .unchanged {
+                            if let blob {
+                                preferences.photoData = blob.data
+                                preferences.photoCID = profile.avatarCID
+                                avatarMimeType = blob.mimeType
+                            } else {
+                                preferences.photoData = nil
+                                preferences.photoCID = ""
+                                statusMessage = "Couldn't load your current photo. Saving will keep the existing photo."
+                            }
+                        }
                     }
                 }
             }
@@ -233,6 +279,8 @@ struct ProfileView: View {
                   loadSeq == profileLoadSequence,
                   isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
             isLoadingProfile = false
+            hasLoadedProfile = false
+            loadFailed = true
             statusMessage = "Couldn't load your profile: \(error.localizedDescription)"
             return
         }
@@ -257,6 +305,7 @@ struct ProfileView: View {
         let targetGen = model.sessionGeneration
         isImportingBluesky = true
         statusMessage = "Importing from Bluesky…"
+        photoPickSequence += 1
         defer { isImportingBluesky = false }
 
         var downloadedPhoto: Data?
@@ -270,6 +319,7 @@ struct ProfileView: View {
         }
         if let downloadedPhoto {
             preferences.photoData = downloadedPhoto
+            preferences.photoCID = ""
             avatarMimeType = "image/jpeg"
             avatarChange = .replaced
         }
@@ -279,42 +329,47 @@ struct ProfileView: View {
     }
 
     private func saveProfile() async {
-        guard hasLoadedProfile, let initialSession = model.session else { return }
-        let targetDID = initialSession.did
+        guard hasLoadedProfile, model.session != nil else { return }
+        let targetDID = store.activeAccountDID
         let targetGen = model.sessionGeneration
 
-        // Prevent silently clearing an existing server avatar if we couldn't
-        // hydrate its bytes and the user did not explicitly remove/replace it.
-        if avatarChange == .unchanged, !existingAvatarCID.isEmpty, preferences.photoData == nil {
-            statusMessage = "Couldn't load your current photo to preserve it. Choose a photo or tap Remove photo before saving."
+        let name = preferences.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tz = preferences.effectiveTimeZone.identifier
+        guard let plan = ProfileAvatarPolicy.savePlan(
+            selection: avatarChange,
+            photoData: preferences.photoData,
+            avatarMime: avatarMimeType
+        ) else {
+            statusMessage = "Choose a photo again before saving."
             return
         }
+        let avatarBytes = plan.avatarBytes
+        let avatarMime = plan.avatarMime
+        let removeAvatar = plan.removeAvatar
 
         isSaving = true
         statusMessage = "Saving profile…"
         defer { isSaving = false }
 
-        let name = preferences.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tz = preferences.effectiveTimeZone.identifier
-        let avatarBytes: Data? = avatarChange == .removed ? nil : preferences.photoData
-        let avatarMime = avatarBytes == nil ? "" : avatarMimeType
-
         do {
-            let fresh = try await model.freshSessionForRequest()
-            guard !Task.isCancelled, isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
-            if fresh.rotated {
-                await store.notifyExternalSessionRotation(fresh.session, sessionGeneration: targetGen)
-            }
-
-            let saved = try await ProfileService.shared.saveProfile(
-                session: fresh.session,
+            let saved = try await store.saveProfile(
                 displayName: name,
                 timeZone: tz,
                 avatarBytes: avatarBytes,
-                avatarMime: avatarMime
+                avatarMime: avatarMime,
+                removeAvatar: removeAvatar
             )
             guard !Task.isCancelled, isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
             existingAvatarCID = saved.avatarCID
+            switch avatarChange {
+            case .replaced:
+                preferences.photoCID = saved.avatarCID
+            case .removed:
+                preferences.photoData = nil
+                preferences.photoCID = ""
+            case .unchanged:
+                break
+            }
             avatarChange = .unchanged
             store.applyProfile(saved)
             await store.scheduleRemindersIfEnabled()
@@ -323,7 +378,6 @@ struct ProfileView: View {
             return
         } catch {
             guard !Task.isCancelled, isStillActiveAccount(did: targetDID, generation: targetGen) else { return }
-            let nsError = error as NSError
             if let authError = error as? AuthError, authError == .reauthRequired || authError == .keyUnavailable {
                 statusMessage = authError.localizedDescription
                 await model.handleReauthRequired(message: authError.localizedDescription, expectedGeneration: targetGen) {
@@ -331,7 +385,7 @@ struct ProfileView: View {
                 }
                 return
             }
-            if MobileIsReauthRequired(nsError) {
+            if MobileIsReauthRequired(error as NSError) {
                 statusMessage = AuthError.reauthRequired.localizedDescription
                 await model.handleReauthRequired(expectedGeneration: targetGen) {
                     await store.stop()

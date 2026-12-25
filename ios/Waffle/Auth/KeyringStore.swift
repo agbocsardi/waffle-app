@@ -44,8 +44,10 @@ enum KeyringStore {
         }
     }
 
-    /// Loads an existing keyring for `did`, or returns nil when none is stored.
-    /// Throws on corrupt or partial Keychain state instead of silently replacing it.
+    /// Loads the stored keyring for `did`, or returns nil when no keyring exists
+    /// locally. Callers that need a new identity must explicitly check for a
+    /// remote key backup first and then call `createAndSave`. Throws on corrupt
+    /// or partial Keychain state instead of silently replacing it.
     static func load(forDID did: String) throws -> MobileKeyring? {
         let trimmed = did.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw StoreError.invalidDID }
@@ -94,14 +96,27 @@ enum KeyringStore {
         return created
     }
 
-    /// Loads the stored keyring for `did`, or generates and persists a fresh one
-    /// when no keyring exists locally. Throws (never overwrites) if stored data
-    /// is corrupt.
-    static func loadOrCreate(forDID did: String) throws -> MobileKeyring {
-        if let existing = try load(forDID: did) {
-            return existing
+    /// Returns the recovery-key-sealed backup JSON stored alongside the local
+    /// keyring bundle, or nil when no local bundle exists.
+    static func sealedBackupJSON(forDID did: String) throws -> Data? {
+        let trimmed = did.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw StoreError.invalidDID }
+        // Run load first so legacy bundles migrate and corruption is surfaced
+        // rather than reading an unvalidated partial record.
+        _ = try load(forDID: trimmed)
+        guard let data = try Keychain.data(service: bundleService, account: trimmed) else {
+            return nil
         }
-        return try createAndSave(forDID: did)
+        let bundle: StoredBundle
+        do {
+            bundle = try JSONDecoder().decode(StoredBundle.self, from: data)
+        } catch {
+            throw StoreError.corruptedBackup
+        }
+        guard bundle.version == 1, !bundle.backupJSON.isEmpty else {
+            throw StoreError.corruptedBackup
+        }
+        return bundle.backupJSON
     }
 
     /// Seals `keyring` with a fresh recovery key and writes both halves

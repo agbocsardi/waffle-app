@@ -155,7 +155,7 @@ struct TodayView: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 8)
-                if job.state != .failed && !job.lastError.isEmpty {
+                if job.state == .failed || !job.lastError.isEmpty {
                     Button("Retry") {
                         Task { await store.retryUpload(job.id) }
                     }

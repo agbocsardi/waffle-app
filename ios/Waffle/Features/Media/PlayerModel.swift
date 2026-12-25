@@ -248,13 +248,15 @@ final class PlayerModel {
 
     private func loadRemoteEncrypted(_ waffle: Waffle, at expectedIndex: Int, autoplay: Bool) async {
         do {
+            let context = store.currentRemotePlaybackContext()
             let source = try await store.openRemoteMedia(waffleID: waffle.id)
             guard !Task.isCancelled, index == expectedIndex else { return }
 
             let store = self.store
             let session = EncryptedMediaSession(source: source, onError: { error in
                 Task { @MainActor in
-                    await store.handleRemotePlaybackError(error)
+                    guard let context else { return }
+                    await store.handleRemotePlaybackError(error, context: context)
                 }
             })
             let durationMs = await session.durationMs

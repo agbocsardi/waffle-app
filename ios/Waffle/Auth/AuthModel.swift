@@ -105,15 +105,14 @@ final class AuthModel {
         self.authority = authority
     }
 
-    /// Runs on launch: loads the stored session and refreshes it BEFORE starting
-    /// live Go clients (`onStored`) when near expiry, so `AuthService.refresh`
-    /// never races with `WaffleClient.sync` on a single-use refresh token.
+    /// Runs on launch: loads the stored session, resolves the background-upload
+    /// account state (releasing orphaned session completion handlers), and then
+    /// starts the live core. Token refresh is owned by the shared SessionCoordinator
+    /// created with that live core, never by this model.
     func load(onStored: @escaping @MainActor () async -> Void = {}) async {
         defer { hasLoaded = true }
         await readStored()
-        if let current = session, current.needsRefresh {
-            await refresh(current)
-        }
+        BackgroundUploadRegistry.shared.resolveActiveAccount(session?.did)
         await onStored()
     }
 
@@ -160,6 +159,7 @@ final class AuthModel {
             }
             session = completed
             sessionGeneration = gen
+            BackgroundUploadRegistry.shared.resolveActiveAccount(completed.did)
             status = nil
             input = ""
         } catch OAuthBrowserError.cancelled {
@@ -196,29 +196,7 @@ final class AuthModel {
         }
         session = nil
         status = nil
-    }
-
-    /// Returns a fresh session for one-shot PDS calls (such as `ProfileClient.SaveProfile`),
-    /// refreshing through `AuthService` if near expiry and persisting strictly
-    /// through `SessionAuthority.persistRotation` with generation checks.
-    func freshSessionForRequest() async throws -> (session: StoredSession, rotated: Bool) {
-        guard let current = session else {
-            throw AuthError.reauthRequired
-        }
-        let expectedGen = sessionGeneration
-        if !current.needsRefresh {
-            return (current, false)
-        }
-        let refreshed = try await service.refresh(current)
-        guard sessionGeneration == expectedGen, session?.did == current.did else {
-            throw CancellationError()
-        }
-        let persisted = try await authority.persistRotation(refreshed, expectedGeneration: expectedGen)
-        guard persisted, sessionGeneration == expectedGen, session?.did == refreshed.did else {
-            throw CancellationError()
-        }
-        session = refreshed
-        return (refreshed, true)
+        BackgroundUploadRegistry.shared.resolveActiveAccount(nil)
     }
 
     /// Applies a token rotation reported by a core `Listener.sessionChanged`
@@ -226,9 +204,8 @@ final class AuthModel {
     /// generation + DID checks so stale rotations are dropped safely.
     func applyRotatedSession(_ updated: StoredSession, generation: UInt64) async {
         guard sessionGeneration == generation, session?.did == updated.did else { return }
-        if session != updated {
-            session = updated
-        }
+        guard session != updated else { return }
+        session = updated
         _ = try? await authority.persistRotation(updated, expectedGeneration: generation)
     }
 
@@ -255,34 +232,7 @@ final class AuthModel {
         AccountStorage.clearCache(forDID: current.did)
         session = nil
         status = message
+        BackgroundUploadRegistry.shared.resolveActiveAccount(nil)
     }
 
-    /// Rotates the tokens of `current` during launch. Persists strictly through
-    /// `SessionAuthority.persistRotation` so sign-out can never be resurrected.
-    private func refresh(_ current: StoredSession) async {
-        let expectedGen = sessionGeneration
-        isBusy = true
-        defer { isBusy = false }
-
-        do {
-            let refreshed = try await service.refresh(current)
-            guard sessionGeneration == expectedGen, session?.did == current.did else { return }
-            let persisted = try await authority.persistRotation(refreshed, expectedGeneration: expectedGen)
-            guard persisted, sessionGeneration == expectedGen else { return }
-            session = refreshed
-            status = nil
-        } catch {
-            guard sessionGeneration == expectedGen else { return }
-            if let failure = error as? AuthError, failure == .reauthRequired || failure == .keyUnavailable {
-                try? await authority.deactivate()
-                sessionGeneration = await authority.generation
-                await service.signOut(current)
-                AccountStorage.clearCache(forDID: current.did)
-                session = nil
-                status = failure.localizedDescription
-            } else {
-                status = "Couldn't refresh your session. It will retry next launch."
-            }
-        }
-    }
 }

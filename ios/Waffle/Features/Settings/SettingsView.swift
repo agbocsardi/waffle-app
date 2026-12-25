@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(WaffleStore.self) private var store
     @Environment(Preferences.self) private var preferences
     @Environment(\.dismiss) private var dismiss
+    @State private var showKeyringRestore = false
 
     #if DEBUG
     @State private var showEncryptedPlayback = false
@@ -74,8 +75,18 @@ struct SettingsView: View {
                 Section("Account") {
                     LabeledContent("Signed in", value: providerHost)
                     if !store.isDemoMode, model.session != nil {
+                        if store.keyringNeedsRestore {
+                            Button("Restore encryption keys…") {
+                                showKeyringRestore = true
+                            }
+                        }
                         NavigationLink("Encryption key backup") {
                             KeyringBackupView(model: model)
+                        }
+                        if let setupError = store.keyringSetupError {
+                            Text(setupError)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.Today.sub)
                         }
                     }
                     Button("Sign out", role: .destructive) {
@@ -116,6 +127,9 @@ struct SettingsView: View {
             }
             .onChange(of: preferences.timeZoneID) { _, _ in
                 Task { await store.scheduleRemindersIfEnabled() }
+            }
+            .sheet(isPresented: $showKeyringRestore) {
+                KeyringRestoreView(model: model)
             }
             #if DEBUG
             .fullScreenCover(isPresented: $showEncryptedPlayback) {

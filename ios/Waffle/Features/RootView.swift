@@ -15,6 +15,7 @@ struct RootView: View {
     @State private var store: WaffleStore
     @State private var tab = AppTab.today
     @State private var hasStartedStore = false
+    @State private var showKeyringRestore = false
 
     @MainActor
     init() {
@@ -78,6 +79,19 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             Task { await store.handleForeground() }
+        }
+        .onChange(of: store.keyringNeedsRestore) { _, needs in
+            showKeyringRestore = needs && model.session != nil
+        }
+        .onChange(of: model.session?.did) { _, did in
+            if did == nil {
+                showKeyringRestore = false
+            } else if store.keyringNeedsRestore {
+                showKeyringRestore = true
+            }
+        }
+        .sheet(isPresented: $showKeyringRestore) {
+            KeyringRestoreView(model: model)
         }
     }
 

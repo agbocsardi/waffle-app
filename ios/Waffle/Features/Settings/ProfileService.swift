@@ -105,26 +105,29 @@ actor ProfileService {
         })
     }
 
+    /// Saves the profile through the account's shared SessionCoordinator so
+    /// OAuth refresh and DPoP nonce handling are never duplicated by a
+    /// separate ProfileClient refresh authority. Avatar semantics are explicit:
+    /// non-empty bytes replace, empty bytes + removeAvatar clears, empty bytes
+    /// + !removeAvatar preserves the published remote avatar.
     func saveProfile(
-        session: StoredSession,
+        coordinator: CoordinatorHandle,
         displayName: String,
         timeZone: String,
         avatarBytes: Data?,
-        avatarMime: String
+        avatarMime: String,
+        removeAvatar: Bool
     ) async throws -> ProfileSnapshot {
         let client = try await profileClient()
-        guard let signer = try KeychainSigner.load(keyID: session.dpopKeyID) else {
-            throw AuthError.keyUnavailable
-        }
-        let coreSession = session.coreSession()
+        let coord = coordinator.raw
         return try await runProfileBlocking(ProfileBox {
             let raw = try client.saveProfile(
-                coreSession,
-                signer: signer,
+                with: coord,
                 displayName: displayName,
                 timeZone: timeZone,
                 avatarBytes: avatarBytes,
-                avatarMime: avatarMime
+                avatarMime: avatarMime,
+                removeAvatar: removeAvatar
             )
             return ProfileSnapshot(mobile: raw)
         })

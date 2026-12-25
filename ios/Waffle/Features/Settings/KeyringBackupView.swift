@@ -78,7 +78,11 @@ struct KeyringBackupView: View {
             guard model.session?.did == did else { return }
             exportedBackup = String(decoding: data, as: UTF8.self)
             exportPassphrase = ""
-            statusMessage = "Encrypted backup created. Tap Copy backup JSON to save it."
+            if let publishError = await store.publishPassphraseBackup(data) {
+                statusMessage = "Encrypted backup created. Tap Copy backup JSON to save it. Publishing failed: \(publishError)"
+            } else {
+                statusMessage = "Encrypted backup created and published to your account. Tap Copy backup JSON to save it too."
+            }
         } catch {
             statusMessage = "Couldn't create backup: \(error.localizedDescription)"
         }
