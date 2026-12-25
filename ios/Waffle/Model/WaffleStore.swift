@@ -1699,6 +1699,9 @@ final class WaffleStore {
                 await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
                 return .failed(AuthError.reauthRequired.localizedDescription)
             }
+            if errorClassifier.isGroupHostRequired(error) {
+                return .failed("This group's host isn't configured or couldn't be resolved.")
+            }
             return .failed(error.localizedDescription)
         }
     }

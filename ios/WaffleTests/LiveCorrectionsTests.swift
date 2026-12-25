@@ -663,6 +663,41 @@ struct LiveCorrectionsTests {
         try SegmentTimelineValidator.validate(samples)
     }
 
+    @Test func runtimeSegmentationProducesSyncBoundariesAtOrAfterSixSeconds() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let input = repoRoot.appending(path: "fixtures/videos/demo/leo.mp4")
+        let output = try tempRoot()
+        defer { try? FileManager.default.removeItem(at: output) }
+
+        let staged = try await MediaSegmenter.segment(inputURL: input, outputDirectory: output)
+        #expect(staged.segmentCount >= 2)
+        #expect(staged.durationsMs.count == staged.segmentCount)
+        #expect(staged.durationsMs.allSatisfy { $0 >= 1 && $0 <= MediaSegmenter.maxSegmentDurationMs })
+
+        let initData = try Data(contentsOf: output.appending(path: "init.mp4"))
+        let initInfo = try #require(FMP4Inspector.inspectInitialization(initData))
+        var samples: [SegmentTimelineSample] = []
+        for index in 0..<staged.segmentCount {
+            let segmentData = try Data(contentsOf: output.appending(path: "seg-\(index).m4s"))
+            let inspection = try #require(FMP4Inspector.inspectSegment(segmentData, initialization: initInfo))
+            #expect(inspection.firstVideoSampleIsSync)
+            samples.append(
+                SegmentTimelineSample(
+                    index: index,
+                    startSeconds: inspection.firstVideoSampleStartSeconds,
+                    durationSeconds: Double(staged.durationsMs[index]) / 1000,
+                    firstVideoSampleIsSync: inspection.firstVideoSampleIsSync
+                )
+            )
+        }
+        try SegmentTimelineValidator.validate(samples)
+        #expect(samples.count >= 2)
+        #expect(samples[1].startSeconds >= MediaSegmenter.segmentIntervalSeconds)
+    }
+
     // MARK: - Stale remote playback reauth cannot sign out a new account
 
     @Test @MainActor func staleRemotePlaybackReauthErrorCannotSignOutNewAccount() async throws {

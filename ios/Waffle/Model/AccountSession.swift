@@ -39,10 +39,24 @@ struct CoordinatorHandle: @unchecked Sendable {
 struct CoreErrorClassifier: Sendable {
     let isReauthRequired: @Sendable (Error) -> Bool
     let isUploadRetryable: @Sendable (Error) -> Bool
+    let isGroupHostRequired: @Sendable (Error) -> Bool
+
+    init(
+        isReauthRequired: @escaping @Sendable (Error) -> Bool,
+        isUploadRetryable: @escaping @Sendable (Error) -> Bool,
+        isGroupHostRequired: @escaping @Sendable (Error) -> Bool = {
+            MobileIsGroupHostRequired($0 as NSError)
+        }
+    ) {
+        self.isReauthRequired = isReauthRequired
+        self.isUploadRetryable = isUploadRetryable
+        self.isGroupHostRequired = isGroupHostRequired
+    }
 
     static let live = CoreErrorClassifier(
         isReauthRequired: { MobileIsReauthRequired($0 as NSError) },
-        isUploadRetryable: { MobileIsUploadRetryable($0 as NSError) }
+        isUploadRetryable: { MobileIsUploadRetryable($0 as NSError) },
+        isGroupHostRequired: { MobileIsGroupHostRequired($0 as NSError) }
     )
 
     /// The core exposes no `IsNotFound` Go helper. `FetchKeyBackup` wraps
