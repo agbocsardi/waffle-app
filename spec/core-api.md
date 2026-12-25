@@ -17,14 +17,22 @@ talks to PDSes and the group host directly. Status: **draft**; built in waves.
 ## Calls
 
 ```go
-// lifecycle
+// lifecycle & session coordination
 OpenWaffleClient(cacheDir string) (*WaffleClient, error) // wave 2a: cache only
 ImportSnapshot(snapshotJSON []byte) error
 LoadSample(viewerDID, viewerHandle string, nowMs int64, tz string) error // wave 3a: demo data, temporary
+NewSessionCoordinator(session *Session, signer DPoPSigner, l Listener) (*SessionCoordinator, error)
+  (sc) Session() *Session / Generation() int64 / RefreshIfNeeded() (*Session, error) / Close()
+  (sc) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
 NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, l Listener) (*WaffleClient, error) // wave 2b
+NewWaffleClientWithCoordinator(coord *SessionCoordinator, cacheDir string, l Listener) (*WaffleClient, error)
 type Listener interface { SessionChanged(s *Session); DataChanged(scope string) } // wave 2b
-(c) Sync() error // wave 2b: personal space + bookmarked conversations
+(c) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
+(c) SetGroupHost(hostURL string) error
+(c) Sync() error // wave 2b: personal space + bookmarked conversations (serialized with cache commit)
 (c) AttachKeyring(kr *Keyring) // wave 2b: viewer PQ keys for publish
+(c) PublishDeclaration() error / PublishMemberKey(conversationID string) error
+(c) PublishKeyBackup(backupJSON []byte) error / FetchKeyBackup() ([]byte, error)
 (c) Close()
 
 // Today
@@ -75,6 +83,7 @@ DemoMediaKey() []byte                 // TEMPORARY: the committed demo fixture's
 (c) StartDirect(handleOrDID string) (*Conversation, error)
 (c) CreateGroup(title string, daysMask int) (string, error)
 (c) Accept(conversationID string) (*Conversation, error) // verifies space credential + bookmarks
+(c) AcceptWithHints(conversationID string, memberDIDs *StringList) (*Conversation, error)
 (c) Rename(conversationID, title string) error           // group owner only
 (c) SetDays(conversationID string, daysMask int) error
 (c) Invite(conversationID, handleOrDID string) error     // group owner only
@@ -381,10 +390,14 @@ survive app suspension and process restarts without holding a whole clip in RAM:
 
 ```go
 NewUploadManager(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*UploadManager, error)
+NewUploadManagerWithCoordinator(coord *SessionCoordinator, cacheDir string, listener Listener) (*UploadManager, error)
+(m) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
 (m) AttachKeyring(kr *Keyring)
 (m) PrepareSend(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (string, error)
 (m) UploadRequest(uploadID string) (*HTTPRequest, error)
 (m) CompleteUpload(uploadID string, status int, body []byte, dpopNonce string) (bool, error)
+(m) CompleteUploadStep(uploadID string, stepIndex int, status int, body []byte, dpopNonce string) (bool, error)
+(m) RetryUpload(uploadID string) error
 (m) PendingUploads() *UploadList
 (m) CancelUpload(uploadID string) error
 (m) Close()
@@ -401,11 +414,25 @@ IsUploadRetryable(err error) bool
   proof for the next incomplete step: file-backed `BodyPath` for
   `com.atproto.repo.uploadBlob` steps, then JSON `BodyBytes` for
   `com.atproto.space.createRecord`.
-- `CompleteUpload` caches any returned `DPoP-Nonce` header on the PDS origin,
-  verifies exact blob receipt equality (`CID`, `size`, `mimeType`, `$type`)
-  before advancing, treats `status <= 0` / `401` / `400 use_dpop_nonce` / `408`
-  / `429` / `5xx` as retryable without advancing, and deletes staged blobs once
-  the record step completes (or on `CancelUpload`).
+- `CompleteUploadStep` (preferred over `CompleteUpload`) takes
+  `HTTPRequest.StepIndex`, ignores duplicate completions for already-completed
+  steps idempotently, rejects out-of-order steps without mutating state,
+  validates exact blob receipts AND non-empty `uri`/`cid` record receipts,
+  caches any returned `DPoP-Nonce` header on the PDS origin, treats
+  `status <= 0` / `401` / `400 use_dpop_nonce` / `408` / `429` / `5xx` as
+  retryable without advancing, persists permanent 4xx / bad-receipt failures as
+  `failed` with `LastError`, and deletes staged blobs once the record step
+  completes (or on `CancelUpload`).
+- `RetryUpload(uploadID)` clears permanent failure on a `failed` job after
+  verifying remaining staged blobs exist on disk, restoring it to `pending` /
+  `uploading` / `publishing` for the next run.
+- `core/uploads.Queue` reloads `queue.json` under an advisory directory lock
+  (`.queue.lock`) before every read/mutation so multiple instances over the
+  same directory stay coherent.
+- `ProfileClient.SaveProfileWithCoordinator(coord, displayName, timeZone, avatarBytes, avatarMime, removeAvatar)`
+  refreshes tokens via `coord`, shares its DPoP prover/nonces, preserves the
+  existing published avatar when `avatarBytes` is empty and `removeAvatar` is
+  false, and clears it only when `removeAvatar` is true.
 
 ## Media spike: the player's read path
 

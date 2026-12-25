@@ -351,6 +351,8 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
 			"cid": "cid-" + req.RKey,
 		})
+	case "/xrpc/com.atproto.repo.getRecord":
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "RecordNotFound"})
 	default:
 		f.t.Errorf("unexpected upload fake PDS request: %s %s", r.Method, r.URL.Path)
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "NotFound"})

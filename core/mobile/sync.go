@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
-	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
@@ -56,18 +56,16 @@ type Listener interface {
 type remoteClient struct {
 	mu sync.Mutex
 
-	session     *Session
-	listener    Listener
-	httpClient  *http.Client
-	oauth       *oauth.Client
-	pds         *spaces.Client
-	spaceSigner spaces.RequestSigner
-	account     spaces.Account
-	prover      *dpop.Prover
-	dpopSigner  dpop.Signer
-	keyringMu   sync.RWMutex
-	keyring     *Keyring
-	closeOnce   sync.Once
+	coord               *SessionCoordinator
+	ownsCoord           bool
+	listener            Listener
+	spaceSigner         spaces.RequestSigner
+	account             spaces.Account
+	groupHost           string
+	lastPushedReadState map[string]time.Time
+	keyringMu           sync.RWMutex
+	keyring             *Keyring
+	closeOnce           sync.Once
 }
 
 func cloneSession(s *Session) *Session {
@@ -102,51 +100,47 @@ func oauthConfigForSession(session *Session) oauth.ClientConfig {
 	return fallback
 }
 
-// NewWaffleClient opens the cache and wires a signed-in session's OAuth
-// refresher, SSRF-guarded transport, DID resolver, space client, request
-// signer and optional Listener. Close releases network resources.
+// NewWaffleClient opens the cache (resetting it if bound to a different
+// account DID) and wires a signed-in session's OAuth refresher, SSRF-guarded
+// transport, DID resolver, space client, request signer and optional Listener.
+// Close releases network resources.
 func NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*WaffleClient, error) {
-	if session == nil {
-		return nil, errors.New("mobile: NewWaffleClient needs a session")
-	}
-	switch {
-	case strings.TrimSpace(session.DID) == "":
-		return nil, errors.New("mobile: session is missing its DID")
-	case strings.TrimSpace(session.PDSURL) == "":
-		return nil, errors.New("mobile: session is missing its PDS URL")
-	case strings.TrimSpace(session.Issuer) == "":
-		return nil, errors.New("mobile: session is missing its issuer")
-	case strings.TrimSpace(session.ClientID) == "":
-		return nil, errors.New("mobile: session is missing its client id")
-	case strings.TrimSpace(session.AccessToken) == "":
-		return nil, errors.New("mobile: session is missing its access token")
-	}
-	adapter, err := newSignerAdapter(signer)
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, listener, syncHTTPClientBuilder)
 	if err != nil {
 		return nil, err
+	}
+	client, err := newWaffleClientWithCoordinator(coord, true, cacheDir, listener)
+	if err != nil {
+		coord.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// NewWaffleClientWithCoordinator opens the cache (resetting it if bound to a
+// different account DID) and shares coord's single refresh authority and DPoP
+// prover with UploadManager and ProfileClient.
+func NewWaffleClientWithCoordinator(coord *SessionCoordinator, cacheDir string, listener Listener) (*WaffleClient, error) {
+	if coord == nil {
+		return nil, errors.New("mobile: NewWaffleClientWithCoordinator needs a SessionCoordinator")
+	}
+	return newWaffleClientWithCoordinator(coord, false, cacheDir, listener)
+}
+
+func newWaffleClientWithCoordinator(coord *SessionCoordinator, ownsCoord bool, cacheDir string, listener Listener) (*WaffleClient, error) {
+	sess := coord.Session()
+	if sess == nil {
+		return nil, errors.New("mobile: coordinator has no session")
 	}
 	cache, err := store.Open(cacheDir)
 	if err != nil {
 		return nil, err
 	}
-
-	opts, plcURL := devNetworkConfig()
-	httpClient, err := syncHTTPClientBuilder(opts)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build sync transport: %w", err)
+	if snap := cache.Snapshot(); snap.ViewerDID != "" && snap.ViewerDID != sess.DID {
+		if err := cache.ResetForViewer(sess.DID); err != nil {
+			return nil, fmt.Errorf("mobile: reset cache for account switch: %w", err)
+		}
 	}
-	resolver, err := identity.NewResolver(httpClient, plcURL)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build sync resolver: %w", err)
-	}
-	cfg := oauthConfigForSession(session)
-	oauthClient := &oauth.Client{
-		HTTP:       httpClient,
-		ResolveDID: resolver.PDSEndpoint,
-		Config:     cfg,
-		LookupTXT:  lookupTXT,
-	}
-	pds := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
 	key, err := dpop.GenerateKey()
 	if err != nil {
 		return nil, fmt.Errorf("mobile: generate space request key: %w", err)
@@ -155,35 +149,25 @@ func NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, liste
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build space request signer: %w", err)
 	}
-	prover, err := dpop.NewProverWithSigner(adapter)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build DPoP prover: %w", err)
-	}
-	if session.DPoPNonce != "" {
-		prover.SetNonce(session.Issuer, session.DPoPNonce)
-	}
 	acct := spaces.Account{
-		DID:       session.DID,
-		PDS:       session.PDSURL,
-		AccessJWT: session.AccessToken,
-		DPoP:      prover,
+		DID:       sess.DID,
+		PDS:       sess.PDSURL,
+		AccessJWT: sess.AccessToken,
+		DPoP:      coord.prover,
 	}
 	remote := &remoteClient{
-		session:     cloneSession(session),
-		listener:    listener,
-		httpClient:  httpClient,
-		oauth:       oauthClient,
-		pds:         pds,
-		spaceSigner: spaceSigner,
-		account:     acct,
-		prover:      prover,
-		dpopSigner:  adapter,
+		coord:               coord,
+		ownsCoord:           ownsCoord,
+		listener:            listener,
+		spaceSigner:         spaceSigner,
+		account:             acct,
+		lastPushedReadState: make(map[string]time.Time),
 	}
 	return &WaffleClient{
 		store:    cache,
 		cacheDir: cacheDir,
 		remote:   remote,
-		social:   &social.Client{HTTP: httpClient, BaseURL: social.PublicAppView},
+		social:   &social.Client{HTTP: coord.httpClient, BaseURL: social.PublicAppView},
 	}, nil
 }
 
@@ -192,12 +176,40 @@ func (r *remoteClient) close() {
 		return
 	}
 	r.closeOnce.Do(func() {
-		if r.httpClient != nil {
-			if closer, ok := r.httpClient.Transport.(interface{ CloseIdleConnections() }); ok {
-				closer.CloseIdleConnections()
-			}
+		if r.ownsCoord && r.coord != nil {
+			r.coord.Close()
 		}
 	})
+}
+
+// UpdateSession adopts an externally rotated session if expectedRefreshToken
+// matches the current refresh token (CAS-safe).
+func (c *WaffleClient) UpdateSession(expectedRefreshToken string, next *Session) (bool, error) {
+	if c == nil || c.remote == nil || c.remote.coord == nil {
+		return false, errors.New("mobile: client has no signed-in session")
+	}
+	return c.remote.coord.UpdateSession(expectedRefreshToken, next)
+}
+
+// SetGroupHost configures the atgrp group host origin (https://...) used for
+// creating and managing named group conversations. Passing an empty string
+// clears the group host.
+func (c *WaffleClient) SetGroupHost(hostURL string) error {
+	if c == nil || c.remote == nil {
+		return errors.New("mobile: client has no signed-in session")
+	}
+	trimmed := strings.TrimSpace(hostURL)
+	if trimmed != "" {
+		origin, err := uploadPDSOrigin(trimmed)
+		if err != nil {
+			return fmt.Errorf("mobile: invalid group host: %w", err)
+		}
+		trimmed = origin
+	}
+	c.remote.mu.Lock()
+	c.remote.groupHost = trimmed
+	c.remote.mu.Unlock()
+	return nil
 }
 
 // AttachKeyring attaches the user's unlocked PQ account keyring so publishing
@@ -239,49 +251,6 @@ func (k *Keyring) activeRecipient(did string) (groupkeys.Recipient, bool) {
 	return groupkeys.Recipient{}, false
 }
 
-// refreshIfNeededLocked rotates tokens when the session is expired or within
-// 60 seconds of expiry. It returns a copy of the new session when rotation
-// happened, so the caller can notify the Listener after unlocking.
-func (r *remoteClient) refreshIfNeededLocked(ctx context.Context) (*Session, error) {
-	if r.session == nil {
-		return nil, errors.New("mobile: no session")
-	}
-	if r.session.AccessToken != "" && r.session.ExpiresAtUnix > time.Now().Add(refreshSkew).Unix() {
-		return nil, nil
-	}
-	if strings.TrimSpace(r.session.RefreshToken) == "" || strings.TrimSpace(r.session.Issuer) == "" ||
-		strings.TrimSpace(r.session.ClientID) == "" {
-		return nil, fmt.Errorf("mobile: session cannot be refreshed: %w", oauth.ErrReauthRequired)
-	}
-	tokens, err := r.oauth.RefreshWithSigner(ctx, r.session.DID, r.session.Issuer, r.session.ClientID,
-		r.session.RefreshToken, r.dpopSigner, r.session.DPoPNonce)
-	if err != nil {
-		return nil, err
-	}
-	next := sessionOf(tokens, r.session.ClientID)
-	if next.Scope == "" {
-		next.Scope = r.session.Scope
-	}
-	r.session = next
-	r.account.AccessJWT = next.AccessToken
-	if next.DPoPNonce != "" {
-		r.prover.SetNonce(next.Issuer, next.DPoPNonce)
-	}
-	return cloneSession(next), nil
-}
-
-func (r *remoteClient) notifySession(s *Session) {
-	if s == nil {
-		return
-	}
-	r.mu.Lock()
-	listener := r.listener
-	r.mu.Unlock()
-	if listener != nil {
-		listener.SessionChanged(cloneSession(s))
-	}
-}
-
 func (c *WaffleClient) notifyData(scope string) {
 	if c == nil || c.remote == nil {
 		return
@@ -299,22 +268,27 @@ func (c *WaffleClient) runOp(ctx context.Context, fn func(r *remoteClient) error
 		return errors.New("mobile: client has no signed-in session")
 	}
 	r := c.remote
-	r.mu.Lock()
-	changed, err := r.refreshIfNeededLocked(ctx)
+	acct, _, err := r.coord.ensureAccount(ctx, r.listener)
 	if err != nil {
-		r.mu.Unlock()
 		return err
 	}
+	r.mu.Lock()
+	r.account = acct
 	err = fn(r)
 	r.mu.Unlock()
-	if changed != nil {
-		r.notifySession(changed)
-	}
 	return err
 }
 
 func (r *remoteClient) engine(known map[string][]string) *waffle.SyncEngine {
-	engine := waffle.NewSyncEngine(r.pds, nil, r.spaceSigner)
+	var grpClient *groups.Client
+	if r.groupHost != "" {
+		grpClient = &groups.Client{
+			HTTP:   r.coord.httpClient,
+			Spaces: r.coord.pds,
+			Host:   r.groupHost,
+		}
+	}
+	engine := waffle.NewSyncEngine(r.coord.pds, grpClient, r.spaceSigner)
 	engine.KnownMembers = known
 	return engine
 }
@@ -340,30 +314,30 @@ func (c *WaffleClient) memberHints(conversationID string) []string {
 
 // Sync refreshes the session when needed, pulls the viewer's personal space
 // and bookmarked conversations, merges remote read state, replaces the cache
-// snapshot, and notifies Listener.DataChanged("all").
+// snapshot under the session serialization lock so concurrent lifecycle
+// mutations cannot be overwritten out of order, and notifies
+// Listener.DataChanged("all") outside the lock.
 func (c *WaffleClient) Sync() error {
 	if c == nil || c.remote == nil || c.store == nil {
 		return errors.New("mobile: client has no signed-in session")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	defer cancel()
-	var result *waffle.SyncResult
 	r := c.remote
-	r.mu.Lock()
-	changed, err := r.refreshIfNeededLocked(ctx)
-	if err == nil {
-		engine := r.engine(c.knownMembersBySpace())
-		engine.Social = c.social
-		result, err = engine.Sync(ctx, r.account)
-	}
-	r.mu.Unlock()
-	if changed != nil {
-		r.notifySession(changed)
-	}
+	acct, _, err := r.coord.ensureAccount(ctx, r.listener)
 	if err != nil {
 		return err
 	}
-	if err := c.store.ReplaceWithSeen(result.Snapshot, result.Seen); err != nil {
+	r.mu.Lock()
+	r.account = acct
+	engine := r.engine(c.knownMembersBySpace())
+	engine.Social = c.social
+	result, err := engine.Sync(ctx, r.account)
+	if err == nil {
+		err = c.store.ReplaceWithSeen(result.Snapshot, result.Seen)
+	}
+	r.mu.Unlock()
+	if err != nil {
 		return err
 	}
 	c.notifyData("all")
@@ -409,14 +383,17 @@ func resolveMemberDID(ctx context.Context, r *remoteClient, handleOrDID, op stri
 		return "", "", fmt.Errorf("mobile: %s needs a handle or DID", op)
 	}
 	if strings.HasPrefix(strings.ToLower(input), "did:") {
+		if !waffle.IsValidDID(input) {
+			return "", "", fmt.Errorf("mobile: %s received invalid DID %q", op, input)
+		}
 		return input, "", nil
 	}
-	resolved, _, err := r.oauth.ResolveHandle(ctx, input)
+	resolved, _, err := r.coord.oauth.ResolveHandle(ctx, input)
 	if err != nil {
 		return "", "", err
 	}
-	if !strings.HasPrefix(strings.ToLower(resolved), "did:") {
-		return "", "", fmt.Errorf("mobile: %s did not resolve to a DID", op)
+	if !waffle.IsValidDID(resolved) {
+		return "", "", fmt.Errorf("mobile: %s did not resolve to a valid DID", op)
 	}
 	return resolved, input, nil
 }
@@ -428,29 +405,6 @@ func (c *WaffleClient) conversationViewByID(id string) *Conversation {
 		return nil
 	}
 	return view.conversation(conv)
-}
-
-func (c *WaffleClient) findCachedDirect(viewerDID, peerDID string) (store.Conversation, bool) {
-	want := waffle.DirectPairKey(viewerDID, peerDID)
-	snap := c.store.Snapshot()
-	for _, conv := range snap.Conversations {
-		if conv.Kind != waffle.KindDirect {
-			continue
-		}
-		var other string
-		hasViewer := false
-		for _, did := range conv.MemberDIDs {
-			if did == viewerDID {
-				hasViewer = true
-			} else if other == "" {
-				other = did
-			}
-		}
-		if hasViewer && other != "" && waffle.DirectPairKey(viewerDID, other) == want {
-			return conv, true
-		}
-	}
-	return store.Conversation{}, false
 }
 
 // CreateGroup creates a conversation space with shared settings and a
@@ -484,10 +438,9 @@ func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 	return id, nil
 }
 
-// StartDirect opens or creates a 1:1 conversation with handleOrDID, enforcing
-// one direct conversation per DID pair. If the viewer already owns a 1:1 with
-// the peer, it re-issues space access; if the peer owns it and withdrew access,
-// it is refused with permission denied.
+// StartDirect opens or creates the single 1:1 conversation with handleOrDID by
+// checking the viewer's authoritative personal-space bookmarks first (so
+// deduplication holds even on an empty cache or after peer withdrawal).
 func (c *WaffleClient) StartDirect(handleOrDID string) (*Conversation, error) {
 	if strings.TrimSpace(handleOrDID) == "" {
 		return nil, errors.New("mobile: StartDirect needs a handle or DID")
@@ -500,34 +453,7 @@ func (c *WaffleClient) StartDirect(handleOrDID string) (*Conversation, error) {
 		if err != nil {
 			return err
 		}
-		if peerDID == r.account.DID {
-			return errors.New("mobile: cannot start a direct conversation with yourself")
-		}
-		if existing, ok := c.findCachedDirect(r.account.DID, peerDID); ok {
-			if existing.OwnerDID == r.account.DID {
-				if err := r.pds.PutMember(ctx, r.account, existing.ID, peerDID, true, true); err != nil {
-					return err
-				}
-				if err := c.store.UpsertConversation(r.account.DID, existing,
-					snapshot.Person{DID: r.account.DID},
-					snapshot.Person{DID: peerDID, Handle: peerHandle},
-				); err != nil {
-					return err
-				}
-				convID = existing.ID
-				return nil
-			}
-			// Peer owns the 1:1: verify viewer still holds space access.
-			if _, err := r.pds.GetSpaceCredential(ctx, r.account, existing.ID, r.spaceSigner); err != nil {
-				if errors.Is(err, spaces.ErrForbidden) || errors.Is(err, spaces.ErrNotFound) {
-					return fmt.Errorf("mobile: direct conversation was withdrawn; owner must re-invite: %w", waffle.ErrPermissionDenied)
-				}
-				return err
-			}
-			convID = existing.ID
-			return nil
-		}
-		conv, err := r.engine(nil).CreateDirectSpace(ctx, r.account, peerDID, nil)
+		conv, err := r.engine(nil).StartDirectSpace(ctx, r.account, peerDID, nil)
 		if err != nil {
 			return err
 		}
@@ -552,16 +478,29 @@ func (c *WaffleClient) StartDirect(handleOrDID string) (*Conversation, error) {
 }
 
 // Accept joins a conversation space by URI after verifying real access on the
-// owner's PDS, bookmarks it in the viewer's personal space, updates the local
-// cache, notifies Listener, and returns the conversation.
+// owner's PDS or atgrp group host, bookmarks it in the viewer's personal space
+// (preserving preferences such as Muted), updates the local cache, notifies
+// Listener, and returns the conversation.
 func (c *WaffleClient) Accept(conversationID string) (*Conversation, error) {
+	return c.AcceptWithHints(conversationID, nil)
+}
+
+// AcceptWithHints behaves like Accept and accepts optional out-of-band member
+// DID hints for non-atgrp group spaces where non-owners cannot list members.
+func (c *WaffleClient) AcceptWithHints(conversationID string, memberDIDs *StringList) (*Conversation, error) {
 	if strings.TrimSpace(conversationID) == "" {
 		return nil, errors.New("mobile: Accept needs a conversation space URI")
+	}
+	var hints []string
+	if memberDIDs != nil {
+		for i := 0; i < memberDIDs.Len(); i++ {
+			hints = append(hints, memberDIDs.Get(i))
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	err := c.runOp(ctx, func(r *remoteClient) error {
-		conv, err := r.engine(nil).AcceptInvitation(ctx, r.account, conversationID)
+		conv, err := r.engine(nil).AcceptInvitationWithHints(ctx, r.account, conversationID, hints)
 		if err != nil {
 			return err
 		}
@@ -580,6 +519,82 @@ func (c *WaffleClient) Accept(conversationID string) (*Conversation, error) {
 		return nil, errors.New("mobile: accepted conversation is missing from the cache")
 	}
 	return conv, nil
+}
+
+// PublishDeclaration publishes the attached Keyring's public
+// app.sippy.temp.declaration record (rkey: self) to the viewer's public repo.
+func (c *WaffleClient) PublishDeclaration() error {
+	if c == nil || c.remote == nil {
+		return errors.New("mobile: client has no signed-in session")
+	}
+	kr := c.remote.currentKeyring()
+	if kr == nil {
+		return errors.New("mobile: PublishDeclaration needs an attached keyring")
+	}
+	rec := waffle.DeclarationRecord{
+		Type: waffle.CollectionDeclaration,
+		Keys: kr.publicEntries(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	return c.runOp(ctx, func(r *remoteClient) error {
+		return r.engine(nil).PublishDeclaration(ctx, r.account, rec)
+	})
+}
+
+// PublishMemberKey publishes the attached Keyring's in-space
+// app.sippy.temp.memberKey record (rkey: self) inside conversationID.
+func (c *WaffleClient) PublishMemberKey(conversationID string) error {
+	if c == nil || c.remote == nil {
+		return errors.New("mobile: client has no signed-in session")
+	}
+	kr := c.remote.currentKeyring()
+	if kr == nil {
+		return errors.New("mobile: PublishMemberKey needs an attached keyring")
+	}
+	rec := waffle.MemberKeyRecord{
+		Type: waffle.CollectionMemberKey,
+		Keys: kr.publicEntries(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	return c.runOp(ctx, func(r *remoteClient) error {
+		return r.engine(nil).PublishMemberKey(ctx, r.account, conversationID, rec)
+	})
+}
+
+// PublishKeyBackup validates and stores a sealed app.sippy.temp.keyBackup
+// record JSON in the viewer's personal space.
+func (c *WaffleClient) PublishKeyBackup(backupJSON []byte) error {
+	var rec waffle.KeyBackupRecord
+	if err := json.Unmarshal(backupJSON, &rec); err != nil {
+		return fmt.Errorf("mobile: decode keyBackup JSON: %w", err)
+	}
+	if err := rec.Validate(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	return c.runOp(ctx, func(r *remoteClient) error {
+		return r.engine(nil).PutKeyBackup(ctx, r.account, rec)
+	})
+}
+
+// FetchKeyBackup reads and validates the viewer's sealed
+// app.sippy.temp.keyBackup record JSON from their personal space.
+func (c *WaffleClient) FetchKeyBackup() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	var rec waffle.KeyBackupRecord
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		var err error
+		rec, err = r.engine(nil).GetKeyBackup(ctx, r.account)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
 }
 
 func (c *WaffleClient) updateConversation(conversationID string, mutate func(waffle.SettingsRecord, bool) (string, []int)) error {

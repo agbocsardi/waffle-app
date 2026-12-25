@@ -11,12 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
-	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
-	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
@@ -81,20 +78,15 @@ func (l *UploadList) Get(i int) *UploadJob {
 }
 
 // UploadManager drives the resumable encrypted-media background upload queue.
-// It refreshes the session's OAuth token, fetches conversation recipient keys,
-// prepares sealed blobs on disk, and mints fresh just-in-time DPoP proofs for
-// each native upload request.
+// It delegates OAuth refresh and DPoP proving to a SessionCoordinator, fetches
+// conversation recipient keys, prepares sealed blobs on disk, and mints fresh
+// just-in-time DPoP proofs for each native upload request.
 type UploadManager struct {
 	mu          sync.Mutex
+	coord       *SessionCoordinator
+	ownsCoord   bool
 	listener    Listener
-	httpClient  *http.Client
-	oauth       *oauth.Client
-	pds         *spaces.Client
 	spaceSigner spaces.RequestSigner
-	session     *Session
-	account     spaces.Account
-	prover      *dpop.Prover
-	dpopSigner  dpop.Signer
 	queue       *uploads.Queue
 	uploadsDir  string
 	keyringMu   sync.RWMutex
@@ -103,56 +95,50 @@ type UploadManager struct {
 }
 
 // NewUploadManager validates the session and signer, opens the persistent
-// upload queue under cacheDir/uploads, and wires the SSRF-guarded transport,
-// DID resolver, OAuth refresher, spaces client, request signer and DPoP prover.
+// upload queue under cacheDir/uploads, and wires an internal SessionCoordinator.
 func NewUploadManager(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*UploadManager, error) {
-	if session == nil {
-		return nil, errors.New("mobile: NewUploadManager needs a session")
+	if session != nil {
+		if _, err := uploadPDSOrigin(session.PDSURL); err != nil {
+			return nil, fmt.Errorf("mobile: session PDS URL: %w", err)
+		}
 	}
-	switch {
-	case strings.TrimSpace(session.DID) == "":
-		return nil, errors.New("mobile: session is missing its DID")
-	case strings.TrimSpace(session.PDSURL) == "":
-		return nil, errors.New("mobile: session is missing its PDS URL")
-	case strings.TrimSpace(session.Issuer) == "":
-		return nil, errors.New("mobile: session is missing its issuer")
-	case strings.TrimSpace(session.ClientID) == "":
-		return nil, errors.New("mobile: session is missing its client id")
-	case strings.TrimSpace(session.AccessToken) == "":
-		return nil, errors.New("mobile: session is missing its access token")
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, listener, uploadHTTPClientBuilder)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := uploadPDSOrigin(session.PDSURL); err != nil {
+	m, err := newUploadManagerWithCoordinator(coord, true, cacheDir, listener)
+	if err != nil {
+		coord.Close()
+		return nil, err
+	}
+	return m, nil
+}
+
+// NewUploadManagerWithCoordinator opens the persistent upload queue under
+// cacheDir/uploads and shares coord's single refresh authority and DPoP prover.
+func NewUploadManagerWithCoordinator(coord *SessionCoordinator, cacheDir string, listener Listener) (*UploadManager, error) {
+	if coord == nil {
+		return nil, errors.New("mobile: NewUploadManagerWithCoordinator needs a SessionCoordinator")
+	}
+	return newUploadManagerWithCoordinator(coord, false, cacheDir, listener)
+}
+
+func newUploadManagerWithCoordinator(coord *SessionCoordinator, ownsCoord bool, cacheDir string, listener Listener) (*UploadManager, error) {
+	sess := coord.Session()
+	if sess == nil {
+		return nil, errors.New("mobile: coordinator has no session")
+	}
+	if _, err := uploadPDSOrigin(sess.PDSURL); err != nil {
 		return nil, fmt.Errorf("mobile: session PDS URL: %w", err)
 	}
 	if strings.TrimSpace(cacheDir) == "" {
 		return nil, errors.New("mobile: NewUploadManager needs a cache directory")
-	}
-	adapter, err := newSignerAdapter(signer)
-	if err != nil {
-		return nil, err
 	}
 	uploadsDir := filepath.Join(cacheDir, "uploads")
 	queue, err := uploads.Open(uploadsDir)
 	if err != nil {
 		return nil, err
 	}
-
-	opts, plcURL := devNetworkConfig()
-	httpClient, err := uploadHTTPClientBuilder(opts)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build upload transport: %w", err)
-	}
-	resolver, err := identity.NewResolver(httpClient, plcURL)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build upload resolver: %w", err)
-	}
-	oauthClient := &oauth.Client{
-		HTTP:       httpClient,
-		ResolveDID: resolver.PDSEndpoint,
-		Config:     oauthConfigForSession(session),
-		LookupTXT:  lookupTXT,
-	}
-	pds := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
 	key, err := dpop.GenerateKey()
 	if err != nil {
 		return nil, fmt.Errorf("mobile: generate upload request key: %w", err)
@@ -161,31 +147,13 @@ func NewUploadManager(session *Session, signer DPoPSigner, cacheDir string, list
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build upload request signer: %w", err)
 	}
-	prover, err := dpop.NewProverWithSigner(adapter)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build upload DPoP prover: %w", err)
-	}
-	if session.DPoPNonce != "" {
-		prover.SetNonce(session.Issuer, session.DPoPNonce)
-	}
-	copied := cloneSession(session)
 	return &UploadManager{
+		coord:       coord,
+		ownsCoord:   ownsCoord,
 		listener:    listener,
-		httpClient:  httpClient,
-		oauth:       oauthClient,
-		pds:         pds,
 		spaceSigner: spaceSigner,
-		session:     copied,
-		account: spaces.Account{
-			DID:       copied.DID,
-			PDS:       copied.PDSURL,
-			AccessJWT: copied.AccessToken,
-			DPoP:      prover,
-		},
-		prover:     prover,
-		dpopSigner: adapter,
-		queue:      queue,
-		uploadsDir: uploadsDir,
+		queue:       queue,
+		uploadsDir:  uploadsDir,
 	}, nil
 }
 
@@ -195,12 +163,19 @@ func (m *UploadManager) Close() {
 		return
 	}
 	m.closeOnce.Do(func() {
-		if m.httpClient != nil {
-			if closer, ok := m.httpClient.Transport.(interface{ CloseIdleConnections() }); ok {
-				closer.CloseIdleConnections()
-			}
+		if m.ownsCoord && m.coord != nil {
+			m.coord.Close()
 		}
 	})
+}
+
+// UpdateSession adopts an externally rotated session if expectedRefreshToken
+// matches the current refresh token (CAS-safe).
+func (m *UploadManager) UpdateSession(expectedRefreshToken string, next *Session) (bool, error) {
+	if m == nil || m.coord == nil {
+		return false, errors.New("mobile: upload manager is not initialized")
+	}
+	return m.coord.UpdateSession(expectedRefreshToken, next)
 }
 
 // AttachKeyring attaches the user's unlocked PQ keyring so each prepared video
@@ -221,18 +196,6 @@ func (m *UploadManager) currentKeyring() *Keyring {
 	return m.keyring
 }
 
-func (m *UploadManager) notifySession(s *Session) {
-	if m == nil || s == nil {
-		return
-	}
-	m.mu.Lock()
-	listener := m.listener
-	m.mu.Unlock()
-	if listener != nil {
-		listener.SessionChanged(cloneSession(s))
-	}
-}
-
 func (m *UploadManager) notifyData(scope string) {
 	if m == nil {
 		return
@@ -245,40 +208,11 @@ func (m *UploadManager) notifyData(scope string) {
 	}
 }
 
-func (m *UploadManager) refreshIfNeededLocked(ctx context.Context) (*Session, error) {
-	if m.session == nil {
-		return nil, errors.New("mobile: no session")
-	}
-	if m.session.AccessToken != "" && m.session.ExpiresAtUnix > time.Now().Add(refreshSkew).Unix() {
-		return nil, nil
-	}
-	if strings.TrimSpace(m.session.RefreshToken) == "" || strings.TrimSpace(m.session.Issuer) == "" ||
-		strings.TrimSpace(m.session.ClientID) == "" {
-		return nil, fmt.Errorf("mobile: session cannot be refreshed: %w", oauth.ErrReauthRequired)
-	}
-	tokens, err := m.oauth.RefreshWithSigner(ctx, m.session.DID, m.session.Issuer, m.session.ClientID,
-		m.session.RefreshToken, m.dpopSigner, m.session.DPoPNonce)
-	if err != nil {
-		return nil, err
-	}
-	next := sessionOf(tokens, m.session.ClientID)
-	if next.Scope == "" {
-		next.Scope = m.session.Scope
-	}
-	m.session = next
-	m.account.AccessJWT = next.AccessToken
-	m.account.PDS = next.PDSURL
-	if next.DPoPNonce != "" {
-		m.prover.SetNonce(next.Issuer, next.DPoPNonce)
-	}
-	return cloneSession(next), nil
-}
-
 // PrepareSend validates and seals the staged video in stagingDir for
 // conversationID, wraps its CEK for active member keys plus the attached
 // keyring, and commits a resumable upload job. It returns the upload ID.
 func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (string, error) {
-	if m == nil || m.queue == nil {
+	if m == nil || m.queue == nil || m.coord == nil {
 		return "", errors.New("mobile: upload manager is not initialized")
 	}
 	if _, _, ok := waffle.ParseConversationSpace(conversationID); !ok {
@@ -295,18 +229,12 @@ func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, 
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	defer cancel()
 
-	m.mu.Lock()
-	changed, err := m.refreshIfNeededLocked(ctx)
-	acct := m.account
-	m.mu.Unlock()
-	if changed != nil {
-		m.notifySession(changed)
-	}
+	acct, _, err := m.coord.ensureAccount(ctx, m.listener)
 	if err != nil {
 		return "", err
 	}
 
-	engine := waffle.NewSyncEngine(m.pds, nil, m.spaceSigner)
+	engine := waffle.NewSyncEngine(m.coord.pds, nil, m.spaceSigner)
 	recipients, err := engine.ActiveMemberKeys(ctx, acct, conversationID, nil)
 	if err != nil {
 		return "", err
@@ -368,27 +296,19 @@ func uploadPDSOrigin(raw string) (string, error) {
 // in time. Blob requests are file-backed via BodyPath; record requests carry
 // JSON in BodyBytes.
 func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
-	if m == nil || m.queue == nil {
+	if m == nil || m.queue == nil || m.coord == nil {
 		return nil, errors.New("mobile: upload manager is not initialized")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 
-	m.mu.Lock()
-	changed, err := m.refreshIfNeededLocked(ctx)
-	var rawPDS, accessToken, repoDID string
-	if err == nil && m.session != nil {
-		rawPDS = m.session.PDSURL
-		accessToken = m.session.AccessToken
-		repoDID = m.account.DID
-	}
-	m.mu.Unlock()
-	if changed != nil {
-		m.notifySession(changed)
-	}
+	acct, sess, err := m.coord.ensureAccount(ctx, m.listener)
 	if err != nil {
 		return nil, err
 	}
+	rawPDS := sess.PDSURL
+	accessToken := sess.AccessToken
+	repoDID := acct.DID
 	origin, err := uploadPDSOrigin(rawPDS)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: session PDS URL: %w", err)
@@ -446,7 +366,7 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	default:
 		return nil, fmt.Errorf("mobile: upload %q has unknown step kind %q", uploadID, step.Kind)
 	}
-	proof, err := m.prover.Proof(http.MethodPost, endpoint, m.prover.Nonce(origin), accessToken)
+	proof, err := m.coord.prover.Proof(http.MethodPost, endpoint, m.coord.prover.Nonce(origin), accessToken)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build upload DPoP proof: %w", err)
 	}
@@ -463,30 +383,47 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	}, nil
 }
 
-// CompleteUpload reports the PDS response for the current uploadID step. A
-// non-empty dpopNonce updates the prover's cached PDS-origin nonce before the
-// step is evaluated, so an immediate retry uses the fresh nonce. When the
-// record step succeeds, Listener.DataChanged("uploads") fires.
+// CompleteUpload reports the PDS response for the first incomplete step of
+// uploadID. Prefer CompleteUploadStep with HTTPRequest.StepIndex so duplicate
+// or out-of-order background completions can never advance a later step.
 func (m *UploadManager) CompleteUpload(uploadID string, status int, body []byte, dpopNonce string) (bool, error) {
-	if m == nil || m.queue == nil {
+	if m == nil || m.queue == nil || m.coord == nil {
 		return false, errors.New("mobile: upload manager is not initialized")
 	}
-	if nonce := strings.TrimSpace(dpopNonce); nonce != "" {
-		m.mu.Lock()
-		rawPDS := ""
-		if m.session != nil {
-			rawPDS = m.session.PDSURL
-		}
-		m.mu.Unlock()
-		if origin, err := uploadPDSOrigin(rawPDS); err == nil {
-			m.prover.SetNonce(origin, nonce)
-		}
-	}
+	m.coord.setPDSNonce(dpopNonce)
 	done, err := m.queue.CompleteStep(uploadID, status, body)
 	if done || (err != nil && !IsUploadRetryable(err)) {
 		m.notifyData("uploads")
 	}
 	return done, err
+}
+
+// CompleteUploadStep reports the PDS response for the explicit stepIndex from
+// HTTPRequest.StepIndex. Stale duplicate completions for already-completed
+// steps are ignored idempotently; out-of-order completions are rejected.
+func (m *UploadManager) CompleteUploadStep(uploadID string, stepIndex int, status int, body []byte, dpopNonce string) (bool, error) {
+	if m == nil || m.queue == nil || m.coord == nil {
+		return false, errors.New("mobile: upload manager is not initialized")
+	}
+	m.coord.setPDSNonce(dpopNonce)
+	done, err := m.queue.CompleteStepAt(uploadID, stepIndex, status, body)
+	if done || (err != nil && !IsUploadRetryable(err)) {
+		m.notifyData("uploads")
+	}
+	return done, err
+}
+
+// RetryUpload resets a permanently failed upload job back to a runnable state
+// so the native uploader can resume from the first incomplete step.
+func (m *UploadManager) RetryUpload(uploadID string) error {
+	if m == nil || m.queue == nil {
+		return errors.New("mobile: upload manager is not initialized")
+	}
+	if err := m.queue.Retry(uploadID); err != nil {
+		return err
+	}
+	m.notifyData("uploads")
+	return nil
 }
 
 // PendingUploads returns every unfinished upload job. The list is never nil.
