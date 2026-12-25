@@ -584,7 +584,7 @@ func TestCompleteStepNonceTransientAndPermanentErrors(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"401", 401, `{}`},
+		{"401 nonce", 401, `{"error":"use_dpop_nonce"}`},
 		{"400 nonce", 400, `{"error":"use_dpop_nonce"}`},
 	} {
 		done, err := q.CompleteStep(job.ID, tc.status, []byte(tc.body))
@@ -879,5 +879,142 @@ func TestTwoQueueInstancesOverSameDirCoherence(t *testing.T) {
 	}
 	if len(worker.Pending()) != 0 {
 		t.Fatalf("worker.Pending() after fg.Cancel(jobB) = %+v, want empty", worker.Pending())
+	}
+}
+
+func TestCompleteStepAuthRejectionBoundedRefreshAndRetry(t *testing.T) {
+	newJob := func(t *testing.T) (*Queue, Job, Step) {
+		t.Helper()
+		q, err := Open(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conv := "at:space/did:plc:owner/app.sippy.temp.conversation/auth"
+		recipient, _ := testRecipient(t, "did:plc:alice")
+		staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
+		job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
+		if err != nil {
+			t.Fatal(err)
+		}
+		step, ok, err := q.NextStep(job.ID)
+		if err != nil || !ok {
+			t.Fatalf("NextStep = (%+v, %v, %v)", step, ok, err)
+		}
+		return q, job, step
+	}
+
+	for _, tc := range []struct {
+		name        string
+		status      int
+		body        string
+		hasNewNonce bool
+		wantNonce   bool
+	}{
+		{name: "401 invalid_token with nonce header", status: 401, body: `{"error":"invalid_token"}`, hasNewNonce: true},
+		{name: "401 auth missing", status: 401, body: `{"error":"AuthMissing"}`, hasNewNonce: false},
+		{name: "401 empty no nonce", status: 401, body: `{}`, hasNewNonce: false},
+		{name: "400 invalid_token", status: 400, body: `{"error":"invalid_token"}`, hasNewNonce: false},
+		{name: "401 empty with new nonce", status: 401, body: `{}`, hasNewNonce: true, wantNonce: true},
+		{name: "400 use_dpop_nonce", status: 400, body: `{"error":"use_dpop_nonce"}`, hasNewNonce: false, wantNonce: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q, job, step := newJob(t)
+			done, err := q.CompleteStepWithNonce(job.ID, step.Index, tc.status, []byte(tc.body), tc.hasNewNonce)
+			if done {
+				t.Fatal("unexpected done")
+			}
+			if tc.wantNonce {
+				if !errors.Is(err, ErrNonceRetry) {
+					t.Fatalf("err = %v, want ErrNonceRetry", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrAuthRefreshRequired) || errors.Is(err, ErrNonceRetry) {
+				t.Fatalf("err = %v, want ErrAuthRefreshRequired", err)
+			}
+			got, _ := q.Get(job.ID)
+			if got.State == StateFailed || got.AuthRetries != 1 || got.AuthRefreshIssued {
+				t.Fatalf("job after first auth rejection = %+v", got)
+			}
+			if got.LastError == "" {
+				t.Fatal("LastError was not recorded on auth rejection")
+			}
+			again, ok, err := q.NextStep(job.ID)
+			if err != nil || !ok || again.ExpectedRef != step.ExpectedRef {
+				t.Fatalf("step advanced after auth rejection: %+v %v %v", again, ok, err)
+			}
+		})
+	}
+
+	// Bounded single refresh: claim persisted across restart, second rejection
+	// fails the job permanently, Retry resets the auth state.
+	dir := t.TempDir()
+	q, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/auth2"
+	recipient, _ := testRecipient(t, "did:plc:alice")
+	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
+	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, ok, err := q.NextStep(job.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, err := q.CompleteStepWithNonce(job.ID, step.Index, 401, []byte(`{"error":"invalid_token"}`), false); !errors.Is(err, ErrAuthRefreshRequired) {
+		t.Fatalf("first 401 err = %v", err)
+	}
+	claimed, err := q.ClaimAuthRefresh(job.ID)
+	if err != nil || !claimed {
+		t.Fatalf("ClaimAuthRefresh = %v, %v, want true", claimed, err)
+	}
+	if claimedAgain, err := q.ClaimAuthRefresh(job.ID); err != nil || claimedAgain {
+		t.Fatalf("second ClaimAuthRefresh = %v, %v, want false", claimedAgain, err)
+	}
+	// Persisted across process restart.
+	q2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimedAgain, err := q2.ClaimAuthRefresh(job.ID); err != nil || claimedAgain {
+		t.Fatalf("reopened ClaimAuthRefresh = %v, %v, want false", claimedAgain, err)
+	}
+	// Clear simulates a transient refresh failure; a later attempt can claim again.
+	if err := q2.ClearAuthRefresh(job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if claimedAgain, err := q2.ClaimAuthRefresh(job.ID); err != nil || !claimedAgain {
+		t.Fatalf("after Clear ClaimAuthRefresh = %v, %v, want true", claimedAgain, err)
+	}
+	// Second rejection after the single refresh is permanent and failed.
+	done, err := q2.CompleteStepWithNonce(job.ID, step.Index, 401, []byte(`{"error":"invalid_token"}`), false)
+	if done || !errors.Is(err, ErrAuthRejected) {
+		t.Fatalf("second 401 = (%v, %v), want ErrAuthRejected", done, err)
+	}
+	got, _ := q2.Get(job.ID)
+	if got.State != StateFailed || got.LastError == "" {
+		t.Fatalf("job after second 401 = %+v", got)
+	}
+	// Retry clears auth state and allows a successful completion.
+	if err := q2.Retry(job.ID); err != nil {
+		t.Fatalf("Retry: %v", err)
+	}
+	got, _ = q2.Get(job.ID)
+	if got.AuthRetries != 0 || got.AuthRefreshIssued || got.State == StateFailed {
+		t.Fatalf("job after Retry = %+v", got)
+	}
+	step, ok, err = q2.NextStep(job.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, err := q2.CompleteStepWithNonce(job.ID, step.Index, 200, blobReceipt(t, step.ExpectedRef), false); err != nil {
+		t.Fatalf("complete blob after retry: %v", err)
+	}
+	got, _ = q2.Get(job.ID)
+	if got.AuthRetries != 0 || got.AuthRefreshIssued {
+		t.Fatalf("auth state not reset after success: %+v", got)
 	}
 }

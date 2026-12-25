@@ -67,6 +67,12 @@ var (
 	// ErrNonceRetry marks a DPoP nonce challenge (401 or 400
 	// use_dpop_nonce) that should be retried with a fresh proof and nonce.
 	ErrNonceRetry = errors.New("uploads: DPoP nonce retry required")
+	// ErrAuthRefreshRequired marks a rejected access token (401/invalid_token)
+	// that should be retried once after a bounded forced OAuth refresh.
+	ErrAuthRefreshRequired = errors.New("uploads: access token rejected; refresh required")
+	// ErrAuthRejected marks a rejected access token after the single bounded
+	// refresh already ran; the job is failed and the app must re-authenticate.
+	ErrAuthRejected = errors.New("uploads: authentication rejected after refresh")
 )
 
 // Step is one request the app must execute before the video is published.
@@ -92,13 +98,15 @@ type Step struct {
 // Job is one prepared encrypted video upload, persisted atomically in
 // queue.json together with its sealed blobs under the queue directory.
 type Job struct {
-	ID             string `json:"id"`
-	ConversationID string `json:"conversationId"`
-	AuthorDID      string `json:"authorDid"`
-	State          string `json:"state"`
-	CreatedAtMs    int64  `json:"createdAtMs"`
-	LastError      string `json:"lastError,omitempty"`
-	Steps          []Step `json:"steps"`
+	ID                string `json:"id"`
+	ConversationID    string `json:"conversationId"`
+	AuthorDID         string `json:"authorDid"`
+	State             string `json:"state"`
+	CreatedAtMs       int64  `json:"createdAtMs"`
+	LastError         string `json:"lastError,omitempty"`
+	AuthRetries       int    `json:"authRetries,omitempty"`
+	AuthRefreshIssued bool   `json:"authRefreshIssued,omitempty"`
+	Steps             []Step `json:"steps"`
 }
 
 type queueFile struct {
@@ -504,6 +512,7 @@ func (q *Queue) Retry(jobID string) error {
 			}
 		}
 		oldState, oldLast := job.State, job.LastError
+		oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
 		oldSteps := append([]Step(nil), job.Steps...)
 		for i := range job.Steps {
 			if !job.Steps[i].Done {
@@ -511,6 +520,8 @@ func (q *Queue) Retry(jobID string) error {
 			}
 		}
 		job.LastError = ""
+		job.AuthRetries = 0
+		job.AuthRefreshIssued = false
 		switch {
 		case nextIdx < 0:
 			job.State = StateDone
@@ -523,9 +534,57 @@ func (q *Queue) Retry(jobID string) error {
 		}
 		if err := q.persistLocked(); err != nil {
 			job.State, job.LastError, job.Steps = oldState, oldLast, oldSteps
+			job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
 			return err
 		}
 		return nil
+	})
+}
+
+// ClaimAuthRefresh atomically claims the single bounded forced refresh for a
+// job whose step was rejected for an expired/revoked access token. It returns
+// true only the first time; subsequent requests reuse the already issued token.
+func (q *Queue) ClaimAuthRefresh(jobID string) (bool, error) {
+	if q == nil {
+		return false, errors.New("uploads: nil queue")
+	}
+	claimed := false
+	err := q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
+		}
+		if job.AuthRetries <= 0 || job.AuthRefreshIssued {
+			return nil
+		}
+		old := job.AuthRefreshIssued
+		job.AuthRefreshIssued = true
+		if err := q.persistLocked(); err != nil {
+			job.AuthRefreshIssued = old
+			return err
+		}
+		claimed = true
+		return nil
+	})
+	return claimed, err
+}
+
+// ClearAuthRefresh forgets a claimed refresh that failed transiently so a later
+// attempt can retry it, without changing the bounded retry count.
+func (q *Queue) ClearAuthRefresh(jobID string) error {
+	if q == nil {
+		return errors.New("uploads: nil queue")
+	}
+	return q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
+		}
+		if !job.AuthRefreshIssued {
+			return nil
+		}
+		job.AuthRefreshIssued = false
+		return q.persistLocked()
 	})
 }
 
@@ -533,7 +592,7 @@ func (q *Queue) Retry(jobID string) error {
 // Prefer CompleteStepAt when the caller knows the step index from NextStep so
 // duplicate or out-of-order background completions can never advance a later step.
 func (q *Queue) CompleteStep(jobID string, status int, respBody []byte) (done bool, err error) {
-	return q.completeStep(jobID, -1, status, respBody)
+	return q.completeStep(jobID, -1, status, respBody, false)
 }
 
 // CompleteStepAt consumes one PDS HTTP response for the explicit stepIndex
@@ -544,10 +603,18 @@ func (q *Queue) CompleteStepAt(jobID string, stepIndex int, status int, respBody
 	if stepIndex < 0 {
 		return false, fmt.Errorf("uploads: invalid step index %d", stepIndex)
 	}
-	return q.completeStep(jobID, stepIndex, status, respBody)
+	return q.completeStep(jobID, stepIndex, status, respBody, false)
 }
 
-func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBody []byte) (done bool, err error) {
+// CompleteStepWithNonce behaves like CompleteStepAt (or CompleteStep when
+// stepIndex < 0) and records whether the response carried a fresh DPoP-Nonce
+// header so genuine 401 DPoP nonce challenges are distinguished from 401
+// invalid_token / revoked-token rejections.
+func (q *Queue) CompleteStepWithNonce(jobID string, stepIndex int, status int, respBody []byte, hasNewNonce bool) (done bool, err error) {
+	return q.completeStep(jobID, stepIndex, status, respBody, hasNewNonce)
+}
+
+func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBody []byte, hasNewNonce bool) (done bool, err error) {
 	if q == nil {
 		return false, errors.New("uploads: nil queue")
 	}
@@ -609,8 +676,31 @@ func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBo
 			}
 			return nil
 		}
-		if isNonceRetryStatus(status, respBody) {
+		if isNonceRetryStatus(status, respBody, hasNewNonce) {
 			return fmt.Errorf("%w: status %d", ErrNonceRetry, status)
+		}
+		if isAuthRejectedStatus(status, respBody, hasNewNonce) {
+			msg := fmt.Sprintf("HTTP %d", status)
+			if name := xrpcErrorName(respBody); name != "" {
+				msg += " (" + name + ")"
+			}
+			if job.AuthRetries > 0 {
+				if perr := markFailed(msg); perr != nil {
+					return perr
+				}
+				return fmt.Errorf("%w: %s", ErrAuthRejected, msg)
+			}
+			oldLast := job.LastError
+			oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
+			job.AuthRetries = 1
+			job.AuthRefreshIssued = false
+			job.LastError = msg
+			if err := q.persistLocked(); err != nil {
+				job.LastError = oldLast
+				job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
+				return err
+			}
+			return fmt.Errorf("%w: %s", ErrAuthRefreshRequired, msg)
 		}
 		if status <= 0 || status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
 			oldLast := job.LastError
@@ -654,12 +744,16 @@ func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBo
 				return fmt.Errorf("uploads: blob receipt does not match expected reference")
 			}
 			oldStep, oldLast := *step, job.LastError
+			oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
 			step.Done = true
 			step.Failed = false
 			job.LastError = ""
+			job.AuthRetries = 0
+			job.AuthRefreshIssued = false
 			if err := q.persistLocked(); err != nil {
 				*step = oldStep
 				job.LastError = oldLast
+				job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
 				return err
 			}
 			if blob.ValidateCID(step.CID) == nil {
@@ -684,14 +778,18 @@ func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBo
 				return errors.New("uploads: record receipt is missing uri or cid")
 			}
 			oldStep, oldState, oldLast := *step, job.State, job.LastError
+			oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
 			step.Done = true
 			step.Failed = false
 			job.LastError = ""
+			job.AuthRetries = 0
+			job.AuthRefreshIssued = false
 			job.State = StateDone
 			if err := q.persistLocked(); err != nil {
 				*step = oldStep
 				job.State = oldState
 				job.LastError = oldLast
+				job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
 				return err
 			}
 			removePath = filepath.Join(q.dir, job.ID)
@@ -888,17 +986,35 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func isNonceRetryStatus(status int, body []byte) bool {
+func isNonceRetryStatus(status int, body []byte, hasNewNonce bool) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
+		return false
+	}
+	name := xrpcErrorName(body)
+	if name == "use_dpop_nonce" {
+		return true
+	}
+	// Only an otherwise-empty 401 carrying a fresh DPoP-Nonce header is a
+	// legacy nonce challenge. Any named error (invalid_token, etc.) is an auth
+	// rejection even when the server also refreshes its nonce header.
+	return status == http.StatusUnauthorized && name == "" && hasNewNonce
+}
+
+func isAuthRejectedStatus(status int, body []byte, hasNewNonce bool) bool {
+	if isNonceRetryStatus(status, body, hasNewNonce) {
+		return false
+	}
 	if status == http.StatusUnauthorized {
 		return true
 	}
 	if status != http.StatusBadRequest {
 		return false
 	}
-	var payload struct {
-		Error string `json:"error"`
+	switch xrpcErrorName(body) {
+	case "invalid_token", "invalid_dpop_proof", "AuthenticationRequired", "AuthMissing":
+		return true
 	}
-	return json.Unmarshal(body, &payload) == nil && payload.Error == "use_dpop_nonce"
+	return false
 }
 
 func xrpcErrorName(body []byte) string {
