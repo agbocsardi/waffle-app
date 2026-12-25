@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.SessionCoordinatorHolder
 import app.waffle.android.auth.SessionRecord
+import app.waffle.android.auth.isUnauthorizedFailure
 import app.waffle.core.mobile.Mobile
 import app.waffle.core.mobile.Profile
 import app.waffle.core.mobile.ProfileClient
@@ -122,20 +123,40 @@ class ProfileRepository(
         runCatching {
             // Share the one process-wide SessionCoordinator with WaffleClient and
             // UploadManager so profile save shares token refresh and DPoP nonces.
-            val coord = sessionCoordinatorHolder?.acquire(session)
+            val holder = sessionCoordinatorHolder
+            val coord = holder?.acquire(session)
                 ?: throw IllegalStateException("Session is no longer active. Sign in again.")
+            val rejectedAccess = runCatching { coord.session()?.getAccessToken() }.getOrNull()
             val resolved = resolveAvatarForSave(
                 change = avatarChange,
                 encodeLocal = ::encodeLocalAvatar,
             )
-            client().saveProfileWithCoordinator(
-                coord,
-                displayName,
-                timeZone,
-                resolved.bytes,
-                resolved.mime,
-                avatarChange is AvatarChange.Remove,
-            ).toData()
+            val removeAvatar = avatarChange is AvatarChange.Remove
+            val save = {
+                client().saveProfileWithCoordinator(
+                    coord,
+                    displayName,
+                    timeZone,
+                    resolved.bytes,
+                    resolved.mime,
+                    removeAvatar,
+                )
+            }
+            try {
+                save().toData()
+            } catch (e: Exception) {
+                if (isUnauthorizedFailure(e) && !Mobile.isReauthRequired(e) &&
+                    holder.refreshRejectedTokenFor(
+                        session.did,
+                        session.keyAlias,
+                        rejectedAccess,
+                    )
+                ) {
+                    save().toData()
+                } else {
+                    throw e
+                }
+            }
         }
     }
 

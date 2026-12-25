@@ -11,6 +11,7 @@ import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeyringStore
 import app.waffle.android.auth.SessionCoordinatorHolder
+import app.waffle.android.auth.isUnauthorizedFailure
 import app.waffle.android.auth.SessionRecord
 import app.waffle.android.upload.UploadQueueCoordinator
 import app.waffle.core.mobile.Keyring
@@ -412,6 +413,27 @@ class WaffleStore(
         triggerSync(mode)
     }
 
+    private suspend fun <T> retryUnauthorized(mode: ActiveMode.Live, block: suspend () -> T): T {
+        val holder = sessionCoordinatorHolder
+        val coord = holder?.currentFor(mode.session.did, mode.session.keyAlias)
+        val rejectedAccess = runCatching { coord?.session()?.getAccessToken() }.getOrNull()
+        return try {
+            block()
+        } catch (e: Exception) {
+            if (isUnauthorizedFailure(e) && !Mobile.isReauthRequired(e) &&
+                holder?.refreshRejectedTokenFor(
+                    mode.session.did,
+                    mode.session.keyAlias,
+                    rejectedAccess,
+                ) == true
+            ) {
+                block()
+            } else {
+                throw e
+            }
+        }
+    }
+
     private fun triggerSync(mode: ActiveMode.Live) {
         if (syncJob?.isActive == true) return
         syncJob = scope.launch {
@@ -422,7 +444,7 @@ class WaffleStore(
                 val activeClient = mutex.withLock {
                     if (activeMode !== mode) null else client
                 } ?: return@withContext Result.failure<Unit>(IllegalStateException("Client not open"))
-                runCatching { activeClient.sync() }
+                runCatching { retryUnauthorized(mode) { activeClient.sync() } }
             }
             if (activeMode !== mode) return@launch
             syncing = false
@@ -581,15 +603,6 @@ class WaffleStore(
         }
     }
 
-    private fun isKeyBackupNotFound(err: Throwable): Boolean {
-        val message = (err.message ?: "").lowercase()
-        val mentionsKeyBackup = message.contains("keybackup")
-        val absent = message.contains("not found") ||
-            message.contains("notfound") ||
-            message.contains("recordnotfound")
-        return mentionsKeyBackup && absent
-    }
-
     // Missing local keyring: fetch the personal-space backup. If a backup exists
     // this account must recover explicitly with its recovery key/passphrase; we
     // never silently generate replacement keys. Only a confirmed-absent backup
@@ -604,7 +617,7 @@ class WaffleStore(
                 mode.recoveryBackupJson = backup
                 setKeyringState(mode, KeyringStatus.RecoveryRequired, null)
             }.onFailure { err ->
-                if (isKeyBackupNotFound(err)) {
+                if (isKeyBackupNotFoundError(err)) {
                     runCatching { keyringStore.createNew(did) }
                         .onSuccess { kr ->
                             val attached = mutex.withLock {
@@ -785,10 +798,10 @@ class WaffleStore(
                 val did = mode.session.did
                 try {
                     if (declarationPublishedFor !== mode) {
-                        activeClient.publishDeclaration()
+                        retryUnauthorized(mode) { activeClient.publishDeclaration() }
                         val backup = keyringStore.backupJsonForPublish(did)
                             ?: throw IllegalStateException("Local key backup is missing.")
-                        activeClient.publishKeyBackup(backup)
+                        retryUnauthorized(mode) { activeClient.publishKeyBackup(backup) }
                         if (activeMode === mode) declarationPublishedFor = mode
                     }
                     val convs = runCatching { activeClient.conversations() }.getOrNull()
@@ -797,7 +810,7 @@ class WaffleStore(
                             if (activeMode !== mode) return@withLock
                             val id = convs.get(i.toLong())?.getID().orEmpty()
                             if (id.isBlank() || id in memberKeysPublished) continue
-                            activeClient.publishMemberKey(id)
+                            retryUnauthorized(mode) { activeClient.publishMemberKey(id) }
                             memberKeysPublished.add(id)
                         }
                     }
@@ -884,7 +897,7 @@ class WaffleStore(
             val err = withContext(Dispatchers.IO) {
                 runCatching {
                     if (mode is ActiveMode.Live) {
-                        activeClient.markSeenAndSync(watched)
+                        retryUnauthorized(mode) { activeClient.markSeenAndSync(watched) }
                     } else {
                         activeClient.markSeen(watched)
                     }
@@ -911,7 +924,13 @@ class WaffleStore(
                 ?: return@withContext Result.failure<MediaSource>(
                     IllegalStateException("Sign in to play remote videos."),
                 )
-            runCatching { activeClient.openRemoteMedia(waffleID) }
+            runCatching {
+                if (mode is ActiveMode.Live) {
+                    retryUnauthorized(mode) { activeClient.openRemoteMedia(waffleID) }
+                } else {
+                    activeClient.openRemoteMedia(waffleID)
+                }
+            }
         }
         result.onFailure { err ->
             val ex = err as? Exception
@@ -1223,3 +1242,13 @@ private fun <T> app.waffle.core.mobile.ConversationList.map(
 
 private fun <T> app.waffle.core.mobile.RoundList.map(transform: (CoreRound) -> T): List<T> =
     (0 until len().toInt()).map { transform(get(it.toLong())) }
+
+internal fun isKeyBackupNotFoundError(err: Throwable): Boolean {
+    val message = (err.message ?: "").lowercase()
+    val mentionsKeyBackup = message.contains("keybackup")
+    val absent = message.contains("not found") ||
+        message.contains("notfound") ||
+        message.contains("recordnotfound") ||
+        Regex("""\b404\b""").containsMatchIn(message)
+    return mentionsKeyBackup && absent
+}

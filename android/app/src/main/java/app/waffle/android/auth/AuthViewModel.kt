@@ -65,6 +65,14 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                             current.keyAlias == event.keyAlias
                         val startupPending = !_state.value.loaded && current == null
                         if (!matchesCurrent && !startupPending) return@collect
+                        if (!matchesCurrent && startupPending) {
+                            val persisted = repo.currentSession()
+                            if (persisted != null &&
+                                (persisted.did != event.did || persisted.keyAlias != event.keyAlias)
+                            ) {
+                                return@collect
+                            }
+                        }
                         authEpoch++
                         val app = getApplication<Application>() as? WaffleApplication
                         app?.uploadQueueCoordinator?.onSignedOutIfMatching(event.did, event.keyAlias)

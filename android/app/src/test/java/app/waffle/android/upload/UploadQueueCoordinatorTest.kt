@@ -38,6 +38,7 @@ class UploadQueueCoordinatorTest {
     private class RetryableErr : Exception("retryable")
     private class ReauthErr : Exception("reauth")
     private class PermanentErr : Exception("permanent 400")
+    private class UnauthorizedErr : Exception("spaces: xrpc request failed with status 401 (AuthenticationRequired)")
 
     private val classifier = object : UploadErrorClassifier {
         override fun isRetryable(e: Exception): Boolean = e is RetryableErr
@@ -65,6 +66,10 @@ class UploadQueueCoordinatorTest {
             aspectWidth: Long,
             aspectHeight: Long,
         ): String {
+            if (prepareFailures > 0) {
+                prepareFailures--
+                throw prepareFailure ?: UnauthorizedErr()
+            }
             val id = "job-${nextId++}"
             jobs[id] = MutableJob(id = id, conversationId = conversationId)
             return id
@@ -87,6 +92,8 @@ class UploadQueueCoordinatorTest {
 
         val completedStepCalls = mutableListOf<Long>()
         val retriedCalls = mutableListOf<String>()
+        var prepareFailures = 0
+        var prepareFailure: Exception? = null
         var behavior: ((String, Long, Long, ByteArray, String) -> Boolean)? = null
 
         override fun completeUploadStep(
@@ -482,7 +489,7 @@ class UploadQueueCoordinatorTest {
                 )
             },
             errorClassifier = classifier,
-            refreshCoordinatorSession = { _, _ -> refreshCalls++; false },
+            refreshCoordinatorSession = { _, _, _ -> refreshCalls++; false },
         )
         assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
         assertEquals(
@@ -514,7 +521,7 @@ class UploadQueueCoordinatorTest {
                 )
             },
             errorClassifier = classifier,
-            refreshCoordinatorSession = { _, _ -> refreshCalls++; true },
+            refreshCoordinatorSession = { _, _, _ -> refreshCalls++; true },
         )
         assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
         assertEquals(
@@ -692,7 +699,7 @@ class UploadQueueCoordinatorTest {
                 )
             },
             errorClassifier = classifier,
-            refreshCoordinatorSession = { _, _ -> refreshCalls++; false },
+            refreshCoordinatorSession = { _, _, _ -> refreshCalls++; false },
         )
         assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
         assertEquals(
@@ -702,5 +709,67 @@ class UploadQueueCoordinatorTest {
         assertEquals(1, refreshCalls)
         assertEquals(1, backend.completedCalls.size)
         assertEquals(listOf(sessionA.did to sessionA.keyAlias), signedOut)
+    }
+
+    @Test
+    fun nonceHeader401WithAuthenticationRequiredStillRefreshesAndReauths() = runBlocking {
+        val backend = FakeBackend()
+        backend.behavior = { _, _, _, _, _ -> throw RetryableErr() }
+        val signedOut = mutableListOf<Pair<String, String>>()
+        var refreshCalls = 0
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { did, alias -> signedOut += did to alias; true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = {
+                UploadHttpResponse(
+                    status = 401,
+                    body = """{"error":"AuthenticationRequired"}""".encodeToByteArray(),
+                    dpopNonce = "fresh-nonce",
+                )
+            },
+            errorClassifier = classifier,
+            refreshCoordinatorSession = { _, _, _ -> refreshCalls++; false },
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.ReauthRequired,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(1, refreshCalls)
+        assertEquals(1, backend.completedCalls.size)
+        assertEquals(listOf(sessionA.did to sessionA.keyAlias), signedOut)
+    }
+
+    @Test
+    fun prepareSendRefreshesRejectedTokenOnceAndRetries() = runBlocking {
+        val backend = FakeBackend().apply {
+            prepareFailures = 1
+            prepareFailure = UnauthorizedErr()
+        }
+        var refreshCalls = 0
+        val rejectedTokens = mutableListOf<String?>()
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            refreshCoordinatorSession = { _, _, token ->
+                refreshCalls++
+                rejectedTokens += token
+                true
+            },
+            errorClassifier = classifier,
+        )
+        val result = coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280)
+        assertTrue(result.isSuccess)
+        assertEquals(1, refreshCalls)
+        assertEquals(listOf(sessionA.accessToken), rejectedTokens)
+        assertEquals(1, coordinator.pendingUploads.value.size)
     }
 }

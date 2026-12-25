@@ -6,6 +6,7 @@ import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeyringStore
 import app.waffle.android.auth.SessionCoordinatorHolder
+import app.waffle.android.auth.isUnauthorizedFailure
 import app.waffle.android.auth.SessionRecord
 import app.waffle.android.data.AccountScope
 import app.waffle.android.data.PendingUpload
@@ -264,7 +265,7 @@ class UploadQueueCoordinator internal constructor(
     private val httpExecutor: UploadHttpExecutor = DefaultUploadHttpExecutor,
     private val errorClassifier: UploadErrorClassifier = CoreUploadErrorClassifier,
     private val inFlightStore: InFlightStepStore = MemoryInFlightStepStore,
-    private val refreshCoordinatorSession: suspend (did: String, keyAlias: String) -> Boolean = { _, _ -> false },
+    private val refreshCoordinatorSession: suspend (did: String, keyAlias: String, rejectedAccessToken: String?) -> Boolean = { _, _, _ -> false },
 ) {
     constructor(
         context: Context,
@@ -310,8 +311,8 @@ class UploadQueueCoordinator internal constructor(
             CoreUploadBackend(manager)
         },
         inFlightStore = FileInFlightStepStore(context.applicationContext.filesDir),
-        refreshCoordinatorSession = { did, keyAlias ->
-            sessionCoordinatorHolder.refreshRejectedTokenFor(did, keyAlias)
+        refreshCoordinatorSession = { did, keyAlias, rejectedAccessToken ->
+            sessionCoordinatorHolder.refreshRejectedTokenFor(did, keyAlias, rejectedAccessToken)
         },
     )
 
@@ -415,13 +416,36 @@ class UploadQueueCoordinator internal constructor(
                 ?: return@withLock Result.failure<String>(
                     IllegalStateException("Upload manager is not ready."),
                 )
-            val prepared = runCatching {
-                active.prepareSend(
-                    conversationId = conversationId,
-                    stagingDir = stagingDir.absolutePath,
-                    aspectWidth = aspectWidth,
-                    aspectHeight = aspectHeight,
-                )
+            val attemptPrepare: () -> Result<String> = {
+                runCatching {
+                    active.prepareSend(
+                        conversationId = conversationId,
+                        stagingDir = stagingDir.absolutePath,
+                        aspectWidth = aspectWidth,
+                        aspectHeight = aspectHeight,
+                    )
+                }
+            }
+            var prepared = attemptPrepare()
+            if (prepared.isFailure) {
+                val err = prepared.exceptionOrNull()
+                if (err is Exception && isUnauthorizedFailure(err) &&
+                    !errorClassifier.isReauthRequired(err)
+                ) {
+                    val refreshed = try {
+                        refreshCoordinatorSession(current.did, current.keyAlias, current.accessToken)
+                    } catch (refreshErr: Exception) {
+                        return@withLock Result.failure(refreshErr)
+                    }
+                    if (refreshed) {
+                        if (!matchesSession(sessionProvider(), current)) {
+                            return@withLock Result.failure(
+                                IllegalStateException("Session is no longer active. Sign in again."),
+                            )
+                        }
+                        prepared = attemptPrepare()
+                    }
+                }
             }
             if (prepared.isSuccess && !matchesSession(sessionProvider(), current)) {
                 prepared.getOrNull()?.let { id -> runCatching { active.cancelUpload(id) } }
@@ -626,9 +650,11 @@ class UploadQueueCoordinator internal constructor(
                                     errorClassifier.isReauthRequired(e) -> StepCommit.ReauthRequired
                                     errorClassifier.isRetryable(e) -> {
                                         val nonceChallenge = isDpopNonceChallenge(resp.body)
-                                        val invalidToken = resp.status == 401 &&
-                                            (isInvalidTokenError(resp.body) || (!nonceChallenge && resp.dpopNonce.isBlank()))
-                                        if (invalidToken) {
+                                        val errorName = xrpcErrorName(resp.body)
+                                        val explicitTokenFailure = resp.status == 401 &&
+                                            !nonceChallenge &&
+                                            (errorName != null || resp.dpopNonce.isBlank() || resp.body.isNotEmpty())
+                                        if (explicitTokenFailure) {
                                             // Explicit invalid_token wins even when the
                                             // response also carries a DPoP-Nonce header.
                                             val count = invalidTokenRetriesByJob[stepPrep.jobId] ?: 0
@@ -668,7 +694,11 @@ class UploadQueueCoordinator internal constructor(
                             StepCommit.Retry -> return@withContext DrainOutcome.Retry
                             StepCommit.RefreshAndRetry -> {
                                 val refreshResult = runCatching {
-                                    refreshCoordinatorSession(targetDid, targetKeyAlias)
+                                    refreshCoordinatorSession(
+                                        targetDid,
+                                        targetKeyAlias,
+                                        accessTokenFromAuthorization(stepPrep.request.authorization),
+                                    )
                                 }
                                 val refreshErr = refreshResult.exceptionOrNull()
                                 if (refreshErr != null) {
@@ -783,10 +813,22 @@ class UploadQueueCoordinator internal constructor(
         return text.contains("use_dpop_nonce")
     }
 
-    private fun isInvalidTokenError(body: ByteArray): Boolean {
-        if (body.isEmpty()) return false
-        val text = runCatching { body.toString(Charsets.UTF_8) }.getOrDefault("")
-        return text.contains("invalid_token")
+    private fun xrpcErrorName(body: ByteArray): String? {
+        if (body.isEmpty()) return null
+        return runCatching {
+            val text = body.toString(Charsets.UTF_8)
+            val json = JSONObject(text)
+            json.optString("error").takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun accessTokenFromAuthorization(header: String): String? {
+        val trimmed = header.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("DPoP ", ignoreCase = true)) {
+            return trimmed.substring(5).trim().takeIf { it.isNotBlank() }
+        }
+        return trimmed.split(' ', limit = 2).getOrNull(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
     private fun logWarn(message: String, error: Throwable) {
