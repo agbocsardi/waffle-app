@@ -18,17 +18,17 @@ struct SettingsView: View {
             Form {
                 Section {
                     NavigationLink {
-                        ProfileView()
+                        ProfileView(model: model)
                     } label: {
                         HStack(spacing: 12) {
                             Avatar(
-                                name: preferences.displayName,
+                                name: preferences.displayName.isEmpty ? store.me.name : preferences.displayName,
                                 colorHex: store.me.colorHex,
                                 photoData: preferences.photoData,
                                 size: 50
                             )
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(preferences.displayName)
+                                Text(preferences.displayName.isEmpty ? (store.me.name.isEmpty ? "Set up profile" : store.me.name) : preferences.displayName)
                                     .font(.subheadline.weight(.semibold))
                                 // The session carries a DID, not a handle, so a
                                 // signed-in account can have none to show.
@@ -97,6 +97,12 @@ struct SettingsView: View {
                 if model.isBusy {
                     ProgressView()
                 }
+            }
+            .onChange(of: preferences.reminderOn) { _, _ in
+                Task { await store.scheduleRemindersIfEnabled() }
+            }
+            .onChange(of: preferences.reminderMinutes) { _, _ in
+                Task { await store.scheduleRemindersIfEnabled() }
             }
             #if DEBUG
             .fullScreenCover(isPresented: $showEncryptedPlayback) {

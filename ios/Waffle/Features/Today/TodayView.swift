@@ -16,6 +16,12 @@ struct TodayView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    if let syncError = store.syncError, store.today != nil {
+                        syncBanner(syncError)
+                    }
+                    if !store.pendingUploads.isEmpty {
+                        uploadsSection
+                    }
                     if let error = store.todayError {
                         failedDay(error)
                     } else if let today = store.today {
@@ -29,6 +35,10 @@ struct TodayView: View {
                                 yourTurnSection(today)
                             }
                         }
+                    } else if store.isSyncing {
+                        ProgressView("Syncing…")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 58)
                     }
                     if let status {
                         Text(status)
@@ -39,6 +49,9 @@ struct TodayView: View {
                     }
                 }
                 .padding(.bottom, 24)
+            }
+            .refreshable {
+                await store.sync()
             }
             .foregroundStyle(Theme.Today.ink)
             .background(Theme.Today.paper)
@@ -83,7 +96,7 @@ struct TodayView: View {
                 showSettings = true
             } label: {
                 Avatar(
-                    name: preferences.displayName,
+                    name: preferences.displayName.isEmpty ? store.me.name : preferences.displayName,
                     colorHex: store.me.colorHex,
                     photoData: preferences.photoData,
                     size: 36
@@ -97,6 +110,72 @@ struct TodayView: View {
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 8)
+    }
+
+    private func syncBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(Theme.Today.sub)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button("Retry") {
+                Task { await store.sync() }
+            }
+            .font(.caption.weight(.semibold))
+            .tint(Theme.Today.moss)
+            .disabled(store.isSyncing)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 6)
+    }
+
+    private var uploadsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Uploads")
+            VStack(spacing: 8) {
+                ForEach(store.pendingUploads) { job in
+                    uploadRow(job)
+                }
+            }
+            .padding(.horizontal, 20)
+        }
+    }
+
+    private func uploadRow(_ job: UploadItem) -> some View {
+        let title = store.conversation(id: job.conversationID)?.title ?? "Check-in"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                    Text(job.statusLine)
+                        .font(.caption)
+                        .foregroundStyle(job.state == .failed ? Theme.rec : Theme.Today.sub)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                if job.state == .failed || !job.lastError.isEmpty {
+                    Button("Retry") {
+                        Task { await store.retryUpload(job.id) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                }
+                Button("Cancel") {
+                    Task { await store.cancelUpload(job.id) }
+                }
+                .font(.caption)
+                .foregroundStyle(Theme.Today.sub)
+            }
+            if job.totalSteps > 0, job.state != .failed {
+                ProgressView(value: job.progressFraction)
+                    .tint(Theme.Today.moss)
+            }
+        }
+        .padding(12)
+        .background(Theme.Today.raised, in: .rect(cornerRadius: 14))
     }
 
     private func newSection(_ today: TodayData) -> some View {

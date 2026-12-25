@@ -28,6 +28,10 @@ final class PlayerModel {
     private(set) var index = 0
     private(set) var currentTime: TimeInterval = 0
     private(set) var isPlaying = false
+    /// True while a remote encrypted waffle is being opened and decrypted.
+    private(set) var isLoadingRemote = false
+    /// Non-nil when opening or playing the current waffle failed.
+    private(set) var playbackError: String?
     /// The current waffle has played past its first frame, so the player
     /// layer is showing video rather than black. Until then the screen shows
     /// the waffle's still.
@@ -42,9 +46,12 @@ final class PlayerModel {
     private let store: WaffleStore
     private var clipDurations: [Waffle.ID: TimeInterval] = [:]
     private var portraitClips: [Waffle.ID: Bool] = [:]
-    /// Parsed clips, so moving to the next or previous waffle starts at once
-    /// instead of reading the file's header first.
+    /// Parsed local clips, so moving to the next or previous waffle starts at
+    /// once instead of reading the file's header first.
     private var assets: [Waffle.ID: AVURLAsset] = [:]
+    private var activeServer: EncryptedMediaServer?
+    private var loadTask: Task<Void, Never>?
+    private var itemStatusObserver: NSKeyValueObservation?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var pausedForTyping = false
@@ -130,13 +137,23 @@ final class PlayerModel {
     }
 
     func stop() {
+        loadTask?.cancel()
+        loadTask = nil
+        activeServer?.stop()
+        activeServer = nil
+        itemStatusObserver = nil
         player.pause()
         isPlaying = false
+        isLoadingRemote = false
         removeEndObserver()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
             self.timeObserver = nil
         }
+    }
+
+    func retryCurrent() {
+        load(index, autoplay: true)
     }
 
     // MARK: - Notes
@@ -189,14 +206,76 @@ final class PlayerModel {
 
     private func load(_ newIndex: Int, autoplay: Bool) {
         guard waffles.indices.contains(newIndex) else { return }
+        loadTask?.cancel()
+        loadTask = nil
+        activeServer?.stop()
+        activeServer = nil
+        itemStatusObserver = nil
         removeEndObserver()
+
         index = newIndex
         currentTime = 0
         hasFirstFrame = false
+        playbackError = nil
         typingAnchor = nil
 
         let waffle = waffles[newIndex]
+        if waffle.aspectWidth > 0, waffle.aspectHeight > 0 {
+            portraitClips[waffle.id] = waffle.aspectHeight >= waffle.aspectWidth
+        }
+
+        if waffle.isRemoteEncrypted {
+            isLoadingRemote = true
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            player.automaticallyWaitsToMinimizeStalling = true
+            loadTask = Task { [weak self] in
+                await self?.loadRemoteEncrypted(waffle, at: newIndex, autoplay: autoplay)
+            }
+            return
+        }
+
+        isLoadingRemote = false
+        player.automaticallyWaitsToMinimizeStalling = false
         let item = AVPlayerItem(asset: asset(for: waffle))
+        attach(item: item, autoplay: autoplay)
+        inspect(waffle)
+        // The next local waffle is the likely tap: have it parsed before then.
+        if waffles.indices.contains(newIndex + 1), !waffles[newIndex + 1].isRemoteEncrypted {
+            inspect(waffles[newIndex + 1])
+        }
+    }
+
+    private func loadRemoteEncrypted(_ waffle: Waffle, at expectedIndex: Int, autoplay: Bool) async {
+        do {
+            let source = try await store.openRemoteMedia(waffleID: waffle.id)
+            guard !Task.isCancelled, index == expectedIndex else { return }
+
+            let session = EncryptedMediaSession(source: source)
+            let durationMs = await session.durationMs
+            if durationMs > 0 {
+                clipDurations[waffle.id] = Double(durationMs) / 1000
+            }
+
+            let server = try await EncryptedMediaServer.start(session: session)
+            guard !Task.isCancelled, index == expectedIndex else {
+                server.stop()
+                return
+            }
+
+            activeServer = server
+            isLoadingRemote = false
+            let item = AVPlayerItem(url: server.playlistURL)
+            attach(item: item, autoplay: autoplay)
+        } catch {
+            guard !Task.isCancelled, index == expectedIndex else { return }
+            isLoadingRemote = false
+            isPlaying = false
+            playbackError = error.localizedDescription
+        }
+    }
+
+    private func attach(item: AVPlayerItem, autoplay: Bool) {
         player.replaceCurrentItem(with: item)
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -205,12 +284,15 @@ final class PlayerModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.itemDidEnd() }
         }
-        inspect(waffle)
-        if autoplay { play() }
-        // The next waffle is the likely tap: have it parsed before then.
-        if waffles.indices.contains(newIndex + 1) {
-            inspect(waffles[newIndex + 1])
+        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            let message = observed.error?.localizedDescription ?? "Couldn't play this video."
+            Task { @MainActor [weak self] in
+                self?.isPlaying = false
+                self?.playbackError = message
+            }
         }
+        if autoplay { play() }
     }
 
     private func asset(for waffle: Waffle) -> AVURLAsset {
