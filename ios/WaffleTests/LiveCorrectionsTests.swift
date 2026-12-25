@@ -779,7 +779,7 @@ struct LiveCorrectionsTests {
         )
     }
 
-    @Test @MainActor func rotatedSessionPersistsSynchronouslyFromCoordinatorCallback() async throws {
+    @Test @MainActor func rotatedSessionPersistsSynchronouslyAndRejectsOutOfOrderOverwrite() async throws {
         let root = try tempRoot()
         let suiteName = "app.waffle.tests.rotpersist.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -805,17 +805,23 @@ struct LiveCorrectionsTests {
         let initial = storedSession(did: did, keyID: signer.keyID)
         let generation = try authority.activateNewSignIn(initial)
         let persistCalls = Mutex(0)
+        let r2Entered = TestSignal()
+        let r2Release = TestSignal()
 
         await store.startLive(
             session: initial,
             sessionGeneration: generation,
-            persistRotation: { rotated, expectedGeneration in
-                let result = try authority.persistRotation(
-                    rotated,
-                    expectedGeneration: expectedGeneration
-                )
+            persistRotation: { rotated, expectedGeneration, isCurrent in
                 persistCalls.withLock { $0 += 1 }
-                return result
+                if rotated.refreshToken == "refresh-r2" {
+                    r2Entered.signal()
+                    r2Release.wait()
+                }
+                return try authority.persistRotation(
+                    rotated,
+                    expectedGeneration: expectedGeneration,
+                    isCurrent: isCurrent
+                )
             },
             onSessionRotated: { _, _ in },
             onReauthRequired: { _ in }
@@ -826,18 +832,40 @@ struct LiveCorrectionsTests {
             return
         }
         let current = try #require(coordinator.currentSession())
-        var rotated = current
-        rotated.accessToken = "rotated-access"
-        rotated.refreshToken = "rotated-refresh"
-        let adopted = try coordinator.updateSessionCAS(
-            expectedRefreshToken: current.refreshToken,
-            next: rotated
-        )
-        #expect(adopted)
-        // No await between updateSessionCAS returning and this assertion: the
-        // Keychain write happened synchronously inside the Go listener callback.
-        #expect(persistCalls.withLock { $0 } == 1)
-        #expect(try SessionStore.load()?.refreshToken == "rotated-refresh")
+        var r2 = current
+        r2.accessToken = "access-r2"
+        r2.refreshToken = "refresh-r2"
+        var r3 = r2
+        r3.accessToken = "access-r3"
+        r3.refreshToken = "refresh-r3"
+
+        let firstUpdate = Task.detached {
+            try coordinator.updateSessionCAS(
+                expectedRefreshToken: current.refreshToken,
+                next: r2
+            )
+        }
+        r2Entered.wait()
+        // r3 finishes while r2's listener callback is still blocked.
+        let secondUpdate = Task.detached {
+            try coordinator.updateSessionCAS(
+                expectedRefreshToken: r2.refreshToken,
+                next: r3
+            )
+        }
+        let adopted3 = try await secondUpdate.value
+        #expect(adopted3)
+        // Persistence happened synchronously inside r3's listener before the Go
+        // updateSession call returned, while the r2 callback was still pending.
+        #expect(try SessionStore.load()?.refreshToken == "refresh-r3")
+
+        r2Release.signal()
+        let adopted2 = try await firstUpdate.value
+        #expect(adopted2)
+        // The delayed r2 callback is stale versus the coordinator's current r3
+        // session and must not overwrite the newer single-use refresh token.
+        #expect(try SessionStore.load()?.refreshToken == "refresh-r3")
+        #expect(persistCalls.withLock { $0 } == 2)
         await store.stop()
     }
 
@@ -1031,6 +1059,18 @@ struct LiveCorrectionsTests {
         )
         #expect(reauth.count(for: didB) == 1)
         await store.stop()
+    }
+}
+
+private struct TestSignal: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+
+    func signal() {
+        semaphore.signal()
+    }
+
+    func wait() {
+        semaphore.wait()
     }
 }
 

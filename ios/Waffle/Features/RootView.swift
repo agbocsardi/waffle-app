@@ -101,8 +101,12 @@ struct RootView: View {
         await store.startLive(
             session: session,
             sessionGeneration: gen,
-            persistRotation: { rotated, expectedGeneration in
-                try authority.persistRotation(rotated, expectedGeneration: expectedGeneration)
+            persistRotation: { rotated, expectedGeneration, isCurrent in
+                try authority.persistRotation(
+                    rotated,
+                    expectedGeneration: expectedGeneration,
+                    isCurrent: isCurrent
+                )
             },
             onSessionRotated: { rotated, generation in
                 await model.applyRotatedSession(rotated, generation: generation)

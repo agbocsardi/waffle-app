@@ -186,12 +186,23 @@ final class SessionAuthority: Sendable {
     }
 
     /// Persists a token rotation only if `expectedGeneration` and `session.did`
-    /// still match the active account. Never reactivates a signed-out session
-    /// or overwrites a different account. Returns false when stale/superseded.
+    /// still match the active account, and `isCurrent` confirms the session is
+    /// still the coordinator's latest rotation. The freshness check runs inside
+    /// the same serialized critical section as the Keychain write so an
+    /// out-of-order callback for an already-spent refresh token can never
+    /// overwrite a newer rotation. Never reactivates a signed-out session or
+    /// overwrites a different account. Returns false when stale/superseded.
     @discardableResult
-    func persistRotation(_ session: StoredSession, expectedGeneration: UInt64) throws -> Bool {
+    func persistRotation(
+        _ session: StoredSession,
+        expectedGeneration: UInt64,
+        isCurrent: @escaping @Sendable (StoredSession) -> Bool = { _ in true }
+    ) throws -> Bool {
         let outcome: Result<Bool, Error> = state.withLock { state in
             guard expectedGeneration == state.generation, state.activeDID == session.did else {
+                return .success(false)
+            }
+            guard isCurrent(session) else {
                 return .success(false)
             }
             do {

@@ -648,6 +648,26 @@ enum CoreError: Error, LocalizedError {
     }
 }
 
+/// Thread-safe reference to the live coordinator captured by the Go listener
+/// so its synchronous rotation callback can validate freshness before the
+/// Keychain critical section writes.
+private final class RotationCoordinatorReference: @unchecked Sendable {
+    private let lock = NSLock()
+    private var coordinator: CoordinatorHandle?
+
+    func set(_ coordinator: CoordinatorHandle?) {
+        lock.lock()
+        self.coordinator = coordinator
+        lock.unlock()
+    }
+
+    func current() -> CoordinatorHandle? {
+        lock.lock()
+        defer { lock.unlock() }
+        return coordinator
+    }
+}
+
 /// The app's view of the core client: live synced data for signed-in accounts,
 /// or explicit demo data for previews and tests.
 @Observable
@@ -702,6 +722,7 @@ final class WaffleStore {
     @ObservationIgnored private var onReauthRequired: (@MainActor (String) async -> Void)?
     @ObservationIgnored private var uploadCoordinator: UploadCoordinator?
     @ObservationIgnored private var sessionCoordinator: CoordinatorHandle?
+    @ObservationIgnored private let rotationCoordinator = RotationCoordinatorReference()
     @ObservationIgnored private var keyManager: KeyMaterialManager?
     @ObservationIgnored private var keyringHandle: KeyringHandle?
     @ObservationIgnored private var reminderScheduler: ReminderScheduler?
@@ -742,8 +763,16 @@ final class WaffleStore {
     func startLive(
         session: StoredSession,
         sessionGeneration: UInt64 = 0,
-        persistRotation: @escaping @Sendable (StoredSession, UInt64) throws -> Bool = { rotated, expectedGeneration in
-            try SessionAuthority.shared.persistRotation(rotated, expectedGeneration: expectedGeneration)
+        persistRotation: @escaping @Sendable (
+            StoredSession,
+            UInt64,
+            @escaping @Sendable (StoredSession) -> Bool
+        ) throws -> Bool = { rotated, expectedGeneration, isCurrent in
+            try SessionAuthority.shared.persistRotation(
+                rotated,
+                expectedGeneration: expectedGeneration,
+                isCurrent: isCurrent
+            )
         },
         onSessionRotated: @escaping @MainActor (StoredSession, UInt64) async -> Void,
         onReauthRequired: @escaping @MainActor (String) async -> Void
@@ -797,6 +826,7 @@ final class WaffleStore {
 
         let did = session.did
         let capturedSessionGen = sessionGeneration
+        let rotationRef = rotationCoordinator
         let listener = CoreListenerBridge(
             dpopKeyID: session.dpopKeyID,
             onSessionChanged: { [weak self] rotated in
@@ -806,7 +836,15 @@ final class WaffleStore {
                 // Keychain atomically or a crash could leave the spent one.
                 var persistenceError: Error?
                 do {
-                    guard try persistRotation(rotated, capturedSessionGen) else { return }
+                    let persisted = try persistRotation(rotated, capturedSessionGen) { candidate in
+                        guard let current = rotationRef.current()?.currentSession() else {
+                            return false
+                        }
+                        return current.did == candidate.did
+                            && current.refreshToken == candidate.refreshToken
+                            && current.accessToken == candidate.accessToken
+                    }
+                    guard persisted else { return }
                 } catch {
                     persistenceError = error
                 }
@@ -857,6 +895,7 @@ final class WaffleStore {
             )
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
             sessionCoordinator = opened.coordinator
+            rotationRef.set(opened.coordinator)
 
             let manager = KeyMaterialManager(
                 did: did,
@@ -1174,6 +1213,7 @@ final class WaffleStore {
         let wasDemo = isDemoMode
         let coordinator = uploadCoordinator
         uploadCoordinator = nil
+        rotationCoordinator.set(nil)
         sessionCoordinator = nil
         keyManager = nil
         keyringHandle = nil
@@ -1476,6 +1516,7 @@ final class WaffleStore {
             await coordinator.close()
             uploadCoordinator = nil
         }
+        rotationCoordinator.set(nil)
         sessionCoordinator = nil
         keyManager = nil
         keyringHandle = nil
