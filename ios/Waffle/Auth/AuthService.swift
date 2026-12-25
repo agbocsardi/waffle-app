@@ -156,18 +156,12 @@ actor AuthService {
         }
 
         let stored = StoredSession(session: session, dpopKeyID: pending.keyID)
-        do {
-            try SessionStore.save(stored)
-        } catch {
-            // Without a stored session nothing references the key any more.
-            try? KeychainSigner.delete(keyID: pending.keyID)
-            throw AuthError.failed(error.localizedDescription)
-        }
         return stored
     }
 
-    /// Rotates the session's tokens and persists the rotated record before
-    /// returning, so a crash cannot leave the app holding a dead refresh token.
+    /// Rotates the session's tokens without writing to Keychain directly; the
+    /// caller persists through `SessionAuthority` with its generation guard so
+    /// a stale refresh can never resurrect a signed-out session.
     func refresh(_ session: StoredSession) async throws -> StoredSession {
         if let refreshing {
             return try await refreshing.value
@@ -192,18 +186,14 @@ actor AuthService {
             throw AuthError.from(error)
         }
 
-        let stored = StoredSession(session: refreshed, dpopKeyID: session.dpopKeyID)
-        do {
-            try SessionStore.save(stored)
-        } catch {
-            throw AuthError.failed(error.localizedDescription)
-        }
-        return stored
+        return StoredSession(session: refreshed, dpopKeyID: session.dpopKeyID)
     }
 
-    /// Sign-out in the order §8 requires: the session record, then the DPoP key,
-    /// then in-memory state (the caller drops it).
+    /// Sign-out in the order §8 requires: cancel any in-flight refresh, then
+    /// remove the session record, DPoP key and pending login.
     func signOut(_ session: StoredSession?) {
+        refreshing?.cancel()
+        refreshing = nil
         try? SessionStore.delete()
         if let keyID = session?.dpopKeyID {
             try? KeychainSigner.delete(keyID: keyID)

@@ -82,14 +82,15 @@ struct RootView: View {
     }
 
     private func startLive(_ session: StoredSession) async {
+        let gen = model.sessionGeneration
         await store.startLive(
             session: session,
-            sessionGeneration: model.sessionGeneration,
+            sessionGeneration: gen,
             onSessionRotated: { rotated, generation in
                 await model.applyRotatedSession(rotated, generation: generation)
             },
             onReauthRequired: { message in
-                await model.handleReauthRequired(message: message) {
+                await model.handleReauthRequired(message: message, expectedGeneration: gen) {
                     await store.stop()
                 }
             }

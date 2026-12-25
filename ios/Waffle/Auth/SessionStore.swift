@@ -142,24 +142,19 @@ actor SessionAuthority {
         return (stored, generation)
     }
 
-    /// Saves a newly signed-in or explicitly refreshed session, advancing the
-    /// generation if the account changed (or keeping the current generation for
-    /// same-account refresh).
+    /// Saves a newly signed-in session, advancing the generation so any stale
+    /// operations from a previous session are invalidated.
     @discardableResult
-    func activate(_ session: StoredSession) throws -> UInt64 {
-        if activeDID != session.did {
-            generation &+= 1
-            activeDID = session.did
-        } else if generation == 0 {
-            generation = 1
-            activeDID = session.did
-        }
+    func activateNewSignIn(_ session: StoredSession) throws -> UInt64 {
+        generation &+= 1
+        activeDID = session.did
         try SessionStore.save(session)
         return generation
     }
 
     /// Persists a token rotation only if `expectedGeneration` and `session.did`
-    /// still match the active account. Returns false when stale/superseded.
+    /// still match the active account. Never reactivates a signed-out session
+    /// or overwrites a different account. Returns false when stale/superseded.
     @discardableResult
     func persistRotation(_ session: StoredSession, expectedGeneration: UInt64) throws -> Bool {
         guard expectedGeneration == generation, activeDID == session.did else {

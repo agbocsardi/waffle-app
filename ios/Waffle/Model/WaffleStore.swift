@@ -669,12 +669,18 @@ final class WaffleStore {
         let signer: KeychainSigner
         do {
             guard let loaded = try KeychainSigner.load(keyID: session.dpopKeyID) else {
+                BackgroundUploadRegistry.shared.detachAndInvalidate(
+                    identifier: BackgroundUploadRegistry.sessionIdentifier(forDID: session.did)
+                )
                 todayError = AuthError.keyUnavailable.localizedDescription
                 await onReauthRequired(AuthError.keyUnavailable.localizedDescription)
                 return
             }
             signer = loaded
         } catch {
+            BackgroundUploadRegistry.shared.detachAndInvalidate(
+                identifier: BackgroundUploadRegistry.sessionIdentifier(forDID: session.did)
+            )
             todayError = error.localizedDescription
             return
         }
@@ -684,6 +690,9 @@ final class WaffleStore {
             keyring = KeyringHandle(raw: try KeyringStore.loadOrCreate(forDID: session.did))
             keyringNeedsRestore = false
         } catch {
+            BackgroundUploadRegistry.shared.detachAndInvalidate(
+                identifier: BackgroundUploadRegistry.sessionIdentifier(forDID: session.did)
+            )
             keyringNeedsRestore = true
             todayError = "Couldn't unlock your encryption keys: \(error.localizedDescription)"
             return
@@ -780,25 +789,48 @@ final class WaffleStore {
             await coordinator.start()
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
 
-            await sync()
+            // Return immediately with the cached snapshot so launch is never
+            // blocked by a slow/offline PDS; run the initial network sync asynchronously.
+            Task { @MainActor [weak self] in
+                guard let self, self.lifecycleGeneration == myGen, self.viewerDID == did else { return }
+                await self.sync()
+            }
         } catch is CancellationError {
             return
         } catch {
             guard myGen == lifecycleGeneration, did == viewerDID else { return }
             isLiveOpen = false
+            BackgroundUploadRegistry.shared.detachAndInvalidate(
+                identifier: BackgroundUploadRegistry.sessionIdentifier(forDID: did)
+            )
             todayError = "Couldn't open your account: \(error.localizedDescription)"
         }
     }
 
+    /// Propagates a token refresh performed outside `WaffleClient` (e.g.
+    /// `ProfileView` calling `AuthModel.freshSessionForRequest`) to peer live
+    /// clients so they do not hold a stale single-use refresh token.
+    func notifyExternalSessionRotation(_ rotated: StoredSession, sessionGeneration: UInt64) async {
+        guard isLiveOpen,
+              viewerDID == rotated.did,
+              activeSessionGeneration == sessionGeneration else { return }
+        activeSession = rotated
+        await uploadCoordinator?.updateSession(rotated)
+    }
+
     /// Re-attaches a freshly restored keyring to the live client and upload
-    /// coordinator (and retries opening the account if startup previously failed).
-    func applyRestoredKeyring(_ keyring: MobileKeyring) async {
+    /// coordinator (only if `did` is still the active account) and triggers a
+    /// sync so previously undecryptable items become playable immediately.
+    func applyRestoredKeyring(_ keyring: MobileKeyring, forDID did: String) async {
+        guard !did.isEmpty, viewerDID == did else { return }
         keyringNeedsRestore = false
         let handle = KeyringHandle(raw: keyring)
         if isLiveOpen {
             await core.attachKeyring(handle)
             await uploadCoordinator?.updateKeyring(handle)
+            await sync()
         } else if let session = activeSession,
+                  session.did == did,
                   let onSessionRotated,
                   let onReauthRequired {
             await startLive(
@@ -824,26 +856,34 @@ final class WaffleStore {
     }
 
     /// Stops any live client, background uploads and pending notifications, and
-    /// clears all in-memory account state. Must be awaited BEFORE deleting
-    /// Keychain credentials or account cache directories on sign-out.
+    /// clears all in-memory account state. Idempotent so duplicate sign-out /
+    /// view-lifecycle calls cannot clobber a newly started account.
     func stop() async {
+        guard !viewerDID.isEmpty || isLiveOpen || isDemoMode || uploadCoordinator != nil else {
+            return
+        }
         lifecycleGeneration &+= 1
+        let myGen = lifecycleGeneration
         isLiveOpen = false
         needsResync = false
         let previousDID = viewerDID
+        let wasDemo = isDemoMode
+        let coordinator = uploadCoordinator
+        uploadCoordinator = nil
         activeSession = nil
         activeSessionGeneration = 0
-        if let coordinator = uploadCoordinator {
+        clearInMemoryState(viewerDID: "", handle: "", isDemo: false)
+
+        if let coordinator {
             await coordinator.close()
-            uploadCoordinator = nil
         }
         await core.close()
         await clearReminders()
-        if !previousDID.isEmpty, !isDemoMode {
+        guard myGen == lifecycleGeneration else { return }
+        if !previousDID.isEmpty, !wasDemo {
             preferences.clearAccount(did: previousDID)
         }
         preferences.setAccount(did: nil)
-        clearInMemoryState(viewerDID: "", handle: "", isDemo: false)
     }
 
     /// Syncs the signed-in live account with PDSes and bookmarked conversation
@@ -858,7 +898,11 @@ final class WaffleStore {
         let did = viewerDID
         let myGen = lifecycleGeneration
         isSyncing = true
-        defer { isSyncing = false }
+        defer {
+            if self.lifecycleGeneration == myGen {
+                self.isSyncing = false
+            }
+        }
 
         repeat {
             needsResync = false
@@ -923,6 +967,7 @@ final class WaffleStore {
         if let loadedDay, let loadedZone,
            dayStart(.now) != loadedDay || zone.identifier != loadedZone {
             await reload()
+            await scheduleRemindersIfEnabled()
         }
         await uploadCoordinator?.resumePendingUploads()
         await sync()
@@ -997,22 +1042,27 @@ final class WaffleStore {
     /// reminder is included whenever `todayMidnight + reminderMinutes > now`.
     func scheduleRemindersIfEnabled() async {
         guard !viewerDID.isEmpty else { return }
+        let did = viewerDID
+        let myGen = lifecycleGeneration
         let scheduler = resolvedReminderScheduler()
         guard preferences.reminderOn else {
             await scheduler.clearPending()
             return
         }
         let queryOrigin = dayStart(.now).addingTimeInterval(-0.001)
+        let currentZone = zone
+        let minutes = preferences.reminderMinutes
         guard let dates = try? await core.nextReminders(
-            viewerDID: viewerDID,
+            viewerDID: did,
             now: queryOrigin,
-            tz: zone.identifier,
+            tz: currentZone.identifier,
             count: 15
         ) else { return }
+        guard myGen == lifecycleGeneration, did == viewerDID else { return }
         await scheduler.schedule(
             dueDayMidnights: dates,
-            minutesFromMidnight: preferences.reminderMinutes,
-            timeZone: zone
+            minutesFromMidnight: minutes,
+            timeZone: currentZone
         )
     }
 
@@ -1115,10 +1165,12 @@ final class WaffleStore {
 
     private func reload() async {
         let viewer = viewerDID
+        let myGen = lifecycleGeneration
         guard !viewer.isEmpty,
               let snapshot = try? await core.snapshot(
                   viewerDID: viewer, now: .now, tz: zone.identifier, detailIDs: Array(details.keys)
               ) else { return }
+        guard myGen == lifecycleGeneration, viewer == viewerDID else { return }
         apply(snapshot, for: viewer)
     }
 
@@ -1167,9 +1219,10 @@ final class WaffleStore {
     @discardableResult
     func refreshDetail(_ id: Conversation.ID) async -> Bool {
         let viewer = viewerDID
+        let myGen = lifecycleGeneration
         let read = await core.detail(viewerDID: viewer, id: id, now: .now, tz: zone.identifier)
         guard let detail = read.detail else { return false }
-        guard viewer == viewerDID else { return false }
+        guard myGen == lifecycleGeneration, viewer == viewerDID else { return false }
         if read.sequence > detailSequence[id] ?? 0 {
             details[id] = detail
             detailSequence[id] = read.sequence
@@ -1194,8 +1247,9 @@ final class WaffleStore {
             return ready
         }
         let viewer = viewerDID
+        let myGen = lifecycleGeneration
         let result = try? await core.unseen(viewerDID: viewer, conversationID: conversationID, now: .now, tz: zone.identifier)
-        return viewer == viewerDID ? result : nil
+        return (myGen == lifecycleGeneration && viewer == viewerDID) ? result : nil
     }
 
     func readyUnseen(in conversationID: Conversation.ID) -> [Waffle]? {
@@ -1239,6 +1293,9 @@ final class WaffleStore {
                 return
             } catch {
                 print("waffle: mark seen failed: \(error)")
+                if myGen == lifecycleGeneration, viewer == viewerDID {
+                    await reload()
+                }
             }
         }
     }

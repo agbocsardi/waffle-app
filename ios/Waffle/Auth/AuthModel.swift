@@ -95,6 +95,7 @@ final class AuthModel {
     private let service = AuthService()
     private let browser = OAuthBrowser()
     private let authority: SessionAuthority
+    private var isSigningOut = false
 
     /// True once a launch has looked for a stored session, so the sign-in screen
     /// does not flash while the Keychain is read.
@@ -150,7 +151,13 @@ final class AuthModel {
 
             status = "Finishing sign-in…"
             let completed = try await service.completeLogin(callbackURL: callbackURL.absoluteString)
-            let gen = try await authority.activate(completed)
+            let gen: UInt64
+            do {
+                gen = try await authority.activateNewSignIn(completed)
+            } catch {
+                try? KeychainSigner.delete(keyID: completed.dpopKeyID)
+                throw AuthError.failed(error.localizedDescription)
+            }
             session = completed
             sessionGeneration = gen
             status = nil
@@ -164,15 +171,23 @@ final class AuthModel {
         }
     }
 
-    /// Signs out in strict order: `beforeCleanup` (e.g. `store.stop()`) stops
-    /// live Go clients, background uploads and reminders FIRST; only then are
-    /// Keychain credentials and the account's cache directory removed.
+    /// Signs out in strict order (single-flight): `beforeCleanup` (e.g.
+    /// `store.stop()`) stops live Go clients, background uploads and reminders
+    /// FIRST; only then are Keychain credentials and the account's cache
+    /// directory removed.
     func signOut(beforeCleanup: @MainActor () async -> Void = {}) async {
+        guard !isSigningOut else { return }
         let current = session
+        let expectedGen = sessionGeneration
+        isSigningOut = true
         isBusy = true
-        defer { isBusy = false }
+        defer {
+            isSigningOut = false
+            isBusy = false
+        }
 
         await beforeCleanup()
+        guard sessionGeneration == expectedGen else { return }
         try? await authority.deactivate()
         sessionGeneration = await authority.generation
         await service.signOut(current)
@@ -184,21 +199,26 @@ final class AuthModel {
     }
 
     /// Returns a fresh session for one-shot PDS calls (such as `ProfileClient.SaveProfile`),
-    /// refreshing through `AuthService` if near expiry.
-    func freshSessionForRequest() async throws -> StoredSession {
+    /// refreshing through `AuthService` if near expiry and persisting strictly
+    /// through `SessionAuthority.persistRotation` with generation checks.
+    func freshSessionForRequest() async throws -> (session: StoredSession, rotated: Bool) {
         guard let current = session else {
             throw AuthError.reauthRequired
         }
+        let expectedGen = sessionGeneration
         if !current.needsRefresh {
-            return current
+            return (current, false)
         }
         let refreshed = try await service.refresh(current)
-        let gen = try await authority.activate(refreshed)
-        if session?.did == refreshed.did {
-            session = refreshed
-            sessionGeneration = gen
+        guard sessionGeneration == expectedGen, session?.did == current.did else {
+            throw CancellationError()
         }
-        return refreshed
+        let persisted = try await authority.persistRotation(refreshed, expectedGeneration: expectedGen)
+        guard persisted, sessionGeneration == expectedGen, session?.did == refreshed.did else {
+            throw CancellationError()
+        }
+        session = refreshed
+        return (refreshed, true)
     }
 
     /// Applies a token rotation reported by a core `Listener.sessionChanged`
@@ -213,14 +233,22 @@ final class AuthModel {
     }
 
     /// Handles a definitive session rejection reported by sync, playback,
-    /// profile or upload calls: stops live clients first, then drops the dead
-    /// session and clears the account cache.
+    /// profile or upload calls (single-flight per generation): stops live
+    /// clients first, then drops the dead session and clears the account cache.
     func handleReauthRequired(
         message: String = AuthError.reauthRequired.localizedDescription,
+        expectedGeneration: UInt64? = nil,
         beforeCleanup: @MainActor () async -> Void = {}
     ) async {
-        guard let current = session else { return }
+        guard !isSigningOut, let current = session else { return }
+        let targetGen = expectedGeneration ?? sessionGeneration
+        guard sessionGeneration == targetGen else { return }
+
+        isSigningOut = true
+        defer { isSigningOut = false }
+
         await beforeCleanup()
+        guard sessionGeneration == targetGen, session?.did == current.did else { return }
         try? await authority.deactivate()
         sessionGeneration = await authority.generation
         await service.signOut(current)
@@ -229,19 +257,22 @@ final class AuthModel {
         status = message
     }
 
-    /// Rotates the tokens of `current`. A rejected session signs out; anything
-    /// else keeps the session and says so inline (§7).
+    /// Rotates the tokens of `current` during launch. Persists strictly through
+    /// `SessionAuthority.persistRotation` so sign-out can never be resurrected.
     private func refresh(_ current: StoredSession) async {
+        let expectedGen = sessionGeneration
         isBusy = true
         defer { isBusy = false }
 
         do {
             let refreshed = try await service.refresh(current)
-            let gen = try await authority.activate(refreshed)
+            guard sessionGeneration == expectedGen, session?.did == current.did else { return }
+            let persisted = try await authority.persistRotation(refreshed, expectedGeneration: expectedGen)
+            guard persisted, sessionGeneration == expectedGen else { return }
             session = refreshed
-            sessionGeneration = gen
             status = nil
         } catch {
+            guard sessionGeneration == expectedGen else { return }
             if let failure = error as? AuthError, failure == .reauthRequired || failure == .keyUnavailable {
                 try? await authority.deactivate()
                 sessionGeneration = await authority.generation
