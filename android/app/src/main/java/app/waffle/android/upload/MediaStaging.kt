@@ -6,20 +6,27 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.muxer.BufferInfo
 import androidx.media3.muxer.FragmentedMp4Muxer
-import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
-import java.nio.channels.Channels
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// MediaStaging turns a recorded MP4 file (HEVC+AAC <=720p/30fps from
-// CameraController) into a compliant CMAF/fMP4 staging directory
-// (init.mp4, seg-0.m4s.., durations.json) for core's UploadManager.PrepareSend.
+// MediaStaging turns a recorded MP4 file into a spec/media.md-compliant CMAF
+// staging directory (init.mp4, seg-0.m4s.., durations.json) for core's
+// UploadManager.PrepareSend using bounded disk streaming (never holding the
+// whole recording in RAM).
+//
+// Enforces:
+// - HEVC video (video/hevc, hvc1 tag verified by Fmp4Splitter)
+// - AAC audio when present (audio/mp4a-latm, mp4a tag verified by Fmp4Splitter)
+// - Resolution <= 720p (long side <= 1280, short side <= 720), aspect preserved
+// - Frame rate <= 30 fps when declared in track metadata
 object MediaStaging {
     private const val FRAGMENT_DURATION_MS = 6_000L
     private const val MAX_LONG_SIDE = 1280
     private const val MAX_SHORT_SIDE = 720
+    private const val MAX_FRAME_RATE = 30
     private const val MAX_SAMPLE_BUFFER_BYTES = 2 * 1024 * 1024
 
     data class StagedResult(
@@ -35,6 +42,10 @@ object MediaStaging {
         fallbackAspectWidth: Long = 0L,
         fallbackAspectHeight: Long = 0L,
     ): Result<StagedResult> = withContext(Dispatchers.IO) {
+        val tempMuxed = File(
+            stagingDir.parentFile ?: inputFile.parentFile,
+            ".mux-${stagingDir.name}.mp4",
+        )
         runCatching {
             require(inputFile.isFile && inputFile.length() > 0L) {
                 "Recorded video file is missing or empty."
@@ -62,6 +73,24 @@ object MediaStaging {
                     "Recorded file has no video track."
                 }
 
+                val videoMime = videoFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+                require(videoMime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
+                    "Sippy requires HEVC video (got $videoMime). This device's encoder fell back to an unsupported codec."
+                }
+                if (audioFormat != null) {
+                    val audioMime = audioFormat.getString(MediaFormat.KEY_MIME).orEmpty()
+                    require(audioMime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+                        "Sippy requires AAC audio (got $audioMime)."
+                    }
+                }
+
+                val frameRate = videoFormat.getFrameRateOrZero()
+                if (frameRate > 0f) {
+                    require(frameRate <= MAX_FRAME_RATE.toFloat() + 0.5f) {
+                        "Video frame rate ${frameRate.toInt()} fps exceeds $MAX_FRAME_RATE fps limit."
+                    }
+                }
+
                 val rawWidth = videoFormat.getIntegerOrDefault(MediaFormat.KEY_WIDTH, fallbackAspectWidth.toInt())
                 val rawHeight = videoFormat.getIntegerOrDefault(MediaFormat.KEY_HEIGHT, fallbackAspectHeight.toInt())
                 val rotation = videoFormat.getIntegerOrDefault(MediaFormat.KEY_ROTATION, 0)
@@ -72,67 +101,72 @@ object MediaStaging {
                 }
                 val longSide = maxOf(displayW, displayH)
                 val shortSide = minOf(displayW, displayH)
-                if (longSide > 0 && shortSide > 0) {
-                    require(longSide <= MAX_LONG_SIDE && shortSide <= MAX_SHORT_SIDE) {
-                        "Video resolution ${displayW}x${displayH} exceeds 720p limit."
-                    }
+                require(longSide > 0 && shortSide > 0) {
+                    "Recorded video has invalid dimensions ${displayW}x${displayH}."
+                }
+                require(longSide <= MAX_LONG_SIDE && shortSide <= MAX_SHORT_SIDE) {
+                    "Video resolution ${displayW}x${displayH} exceeds 720p limit."
                 }
 
-                val out = ByteArrayOutputStream()
-                val muxer = FragmentedMp4Muxer.Builder(Channels.newChannel(out))
-                    .setFragmentDurationMs(FRAGMENT_DURATION_MS)
-                    .build()
+                tempMuxed.parentFile?.mkdirs()
+                FileOutputStream(tempMuxed).use { fos ->
+                    val muxer = FragmentedMp4Muxer.Builder(fos.channel)
+                        .setFragmentDurationMs(FRAGMENT_DURATION_MS)
+                        .build()
 
-                val trackMap = mutableMapOf<Int, Int>()
-                try {
-                    trackMap[videoTrackIdx] = muxer.addTrack(toMedia3Format(videoFormat, rotation))
-                    extractor.selectTrack(videoTrackIdx)
-                    if (audioTrackIdx >= 0 && audioFormat != null) {
-                        trackMap[audioTrackIdx] = muxer.addTrack(toMedia3Format(audioFormat, 0))
-                        extractor.selectTrack(audioTrackIdx)
-                    }
+                    val trackMap = mutableMapOf<Int, Int>()
+                    try {
+                        trackMap[videoTrackIdx] = muxer.addTrack(toMedia3Format(videoFormat, rotation))
+                        extractor.selectTrack(videoTrackIdx)
+                        if (audioTrackIdx >= 0 && audioFormat != null) {
+                            trackMap[audioTrackIdx] = muxer.addTrack(toMedia3Format(audioFormat, 0))
+                            extractor.selectTrack(audioTrackIdx)
+                        }
 
-                    val buffer = ByteBuffer.allocate(MAX_SAMPLE_BUFFER_BYTES)
-                    while (true) {
-                        val srcTrack = extractor.sampleTrackIndex
-                        if (srcTrack < 0) break
-                        val dstTrack = trackMap[srcTrack]
-                        if (dstTrack == null) {
+                        val buffer = ByteBuffer.allocate(MAX_SAMPLE_BUFFER_BYTES)
+                        while (true) {
+                            val srcTrack = extractor.sampleTrackIndex
+                            if (srcTrack < 0) break
+                            val dstTrack = trackMap[srcTrack]
+                            if (dstTrack == null) {
+                                extractor.advance()
+                                continue
+                            }
+                            buffer.clear()
+                            val sampleSize = extractor.readSampleData(buffer, 0)
+                            if (sampleSize < 0) break
+                            val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
+                            val extractorFlags = extractor.sampleFlags
+                            var media3Flags = 0
+                            if (extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                                media3Flags = media3Flags or C.BUFFER_FLAG_KEY_FRAME
+                            }
+                            buffer.position(0)
+                            buffer.limit(sampleSize)
+                            val info = BufferInfo(ptsUs, sampleSize, media3Flags)
+                            muxer.writeSampleData(dstTrack, buffer, info)
                             extractor.advance()
-                            continue
                         }
-                        buffer.clear()
-                        val sampleSize = extractor.readSampleData(buffer, 0)
-                        if (sampleSize < 0) break
-                        val ptsUs = extractor.sampleTime.coerceAtLeast(0L)
-                        val extractorFlags = extractor.sampleFlags
-                        var media3Flags = 0
-                        if (extractorFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
-                            media3Flags = media3Flags or C.BUFFER_FLAG_KEY_FRAME
-                        }
-                        buffer.position(0)
-                        buffer.limit(sampleSize)
-                        val info = BufferInfo(ptsUs, sampleSize, media3Flags)
-                        muxer.writeSampleData(dstTrack, buffer, info)
-                        extractor.advance()
+                    } finally {
+                        muxer.close()
                     }
-                } finally {
-                    muxer.close()
+                    fos.fd.sync()
                 }
 
-                val staged = Fmp4Splitter.split(out.toByteArray())
                 stagingDir.deleteRecursively()
-                Fmp4Splitter.writeStagingDir(staged, stagingDir)
+                val summary = Fmp4Splitter.splitFileToStagingDir(tempMuxed, stagingDir)
                 StagedResult(
                     stagingDir = stagingDir,
-                    aspectWidth = displayW.toLong().coerceAtLeast(0L),
-                    aspectHeight = displayH.toLong().coerceAtLeast(0L),
-                    segmentCount = staged.segments.size,
+                    aspectWidth = displayW.toLong(),
+                    aspectHeight = displayH.toLong(),
+                    segmentCount = summary.segmentCount,
                 )
             } finally {
                 extractor.release()
+                tempMuxed.delete()
             }
         }.onFailure {
+            tempMuxed.delete()
             stagingDir.deleteRecursively()
         }
     }
@@ -158,8 +192,8 @@ object MediaStaging {
             if (w > 0) builder.setWidth(w)
             if (h > 0) builder.setHeight(h)
             if (rotation != 0) builder.setRotationDegrees(rotation)
-            val fps = format.getIntegerOrDefault(MediaFormat.KEY_FRAME_RATE, 0)
-            if (fps > 0) builder.setFrameRate(fps.toFloat())
+            val fps = format.getFrameRateOrZero()
+            if (fps > 0f) builder.setFrameRate(fps)
         } else if (mime.startsWith("audio/")) {
             val sr = format.getIntegerOrDefault(MediaFormat.KEY_SAMPLE_RATE, 0)
             val ch = format.getIntegerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 0)
@@ -171,4 +205,11 @@ object MediaStaging {
 
     private fun MediaFormat.getIntegerOrDefault(key: String, default: Int): Int =
         if (containsKey(key)) runCatching { getInteger(key) }.getOrDefault(default) else default
+
+    private fun MediaFormat.getFrameRateOrZero(): Float {
+        if (!containsKey(MediaFormat.KEY_FRAME_RATE)) return 0f
+        return runCatching { getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() }
+            .recoverCatching { getFloat(MediaFormat.KEY_FRAME_RATE) }
+            .getOrDefault(0f)
+    }
 }
