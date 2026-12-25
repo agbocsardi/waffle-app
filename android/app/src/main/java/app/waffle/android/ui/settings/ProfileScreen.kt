@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import app.waffle.android.auth.SessionRecord
+import app.waffle.android.data.AvatarChange
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.ProfileData
 import app.waffle.android.data.ProfileRepository
@@ -58,21 +59,19 @@ import app.waffle.android.ui.components.Avatar
 import app.waffle.android.ui.components.WafflePrimaryButton
 import app.waffle.android.ui.components.WaffleSecondaryButton
 import app.waffle.core.mobile.Mobile
+import java.io.File
 import java.time.LocalTime
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Profile is where a waffle gets its name and its time zone. In live mode it
-// reads/writes the user's public app.sippy.temp.profile record via ProfileClient
-// and offers opt-in Bluesky import from real Bluesky profile data.
 @Composable
 fun ProfileScreen(
     preferences: Preferences,
     session: SessionRecord? = null,
     isDemoMode: Boolean = false,
-    onReauthRequired: (String) -> Unit = {},
+    onReauthRequired: (String, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -82,6 +81,9 @@ fun ProfileScreen(
 
     var showTimeZones by remember { mutableStateOf(false) }
     var displayName by remember(liveSession?.did) { mutableStateOf(preferences.displayName) }
+    var remoteAvatarCid by remember(liveSession?.did) { mutableStateOf("") }
+    var avatarRemoved by remember(liveSession?.did) { mutableStateOf(false) }
+    var localAvatarReplaced by remember(liveSession?.did) { mutableStateOf(false) }
     var loading by remember(liveSession?.did) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -97,11 +99,10 @@ fun ProfileScreen(
                 preferences.handle = fetched.handle
             }
             if (fetched.fromBluesky) {
-                // No Sippy profile exists yet: offer opt-in Bluesky import
-                // without silently overwriting the user's fields.
                 blueskyPreview = fetched
             } else {
                 blueskyPreview = null
+                remoteAvatarCid = fetched.avatarCid
                 if (fetched.displayName.isNotBlank()) {
                     displayName = fetched.displayName
                     preferences.displayName = fetched.displayName
@@ -109,17 +110,27 @@ fun ProfileScreen(
                 if (fetched.timeZone.isNotBlank() && !preferences.autoTimeZone) {
                     preferences.timeZoneId = fetched.timeZone
                 }
+                val existingLocal = preferences.photoPath?.takeIf { File(it).isFile }
+                if (fetched.avatarCid.isNotBlank() && existingLocal == null && !avatarRemoved) {
+                    repository.cacheRemoteAvatar(active.pdsUrl, active.did, fetched.avatarCid)
+                        .onSuccess { cached -> preferences.photoPath = cached.absolutePath }
+                }
             }
         }.onFailure { err ->
-            // If no Sippy profile exists and fetch fell back / failed, try
-            // an explicit Bluesky preview if import hasn't been dismissed.
+            var fallbackSucceeded = false
             if (!preferences.blueskyImportDismissed) {
                 repository.previewBlueskyImport(active.did).onSuccess { preview ->
                     if (preview.handle.isNotBlank()) preferences.handle = preview.handle
                     blueskyPreview = preview
+                    fallbackSucceeded = true
                 }
             }
-            errorMessage = err.message ?: "Could not load your profile."
+            // Only show an error if fallback preview also did not succeed.
+            errorMessage = if (fallbackSucceeded) {
+                null
+            } else {
+                err.message ?: "Could not load your profile."
+            }
         }
         loading = false
     }
@@ -167,7 +178,27 @@ fun ProfileScreen(
                     },
                 )
             }
-            PhotoBlock(preferences, displayName)
+            PhotoBlock(
+                preferences = preferences,
+                displayName = displayName,
+                avatarRemoved = avatarRemoved,
+                hasAvatar = !avatarRemoved && (preferences.photoPath != null || remoteAvatarCid.isNotBlank()),
+                onPhotoPicked = {
+                    avatarRemoved = false
+                    localAvatarReplaced = true
+                    statusMessage = null
+                    errorMessage = null
+                },
+                onRemovePhoto = {
+                    avatarRemoved = true
+                    localAvatarReplaced = false
+                    if (liveSession == null) {
+                        preferences.photoPath = null
+                    }
+                    statusMessage = null
+                    errorMessage = null
+                },
+            )
             OutlinedTextField(
                 value = displayName,
                 onValueChange = {
@@ -266,18 +297,32 @@ fun ProfileScreen(
                         errorMessage = null
                         val nameToSave = displayName.trim()
                         val tzToSave = preferences.timeZone.id
-                        val photoToSave = preferences.photoPath
+                        val change = when {
+                            avatarRemoved -> AvatarChange.Remove
+                            localAvatarReplaced && !preferences.photoPath.isNullOrBlank() ->
+                                AvatarChange.Replace(preferences.photoPath!!)
+                            else -> AvatarChange.KeepExisting(
+                                remoteAvatarCid = remoteAvatarCid,
+                                localPhotoPath = preferences.photoPath,
+                            )
+                        }
                         scope.launch {
                             val result = repository.saveProfile(
                                 session = liveSession,
                                 displayName = nameToSave,
                                 timeZone = tzToSave,
-                                avatarPhotoPath = photoToSave,
+                                avatarChange = change,
                             )
                             saving = false
                             result.onSuccess { saved ->
                                 preferences.displayName = saved.displayName
                                 displayName = saved.displayName
+                                remoteAvatarCid = saved.avatarCid
+                                if (avatarRemoved) {
+                                    preferences.photoPath = null
+                                    avatarRemoved = false
+                                }
+                                localAvatarReplaced = false
                                 if (saved.timeZone.isNotBlank() && !preferences.autoTimeZone) {
                                     preferences.timeZoneId = saved.timeZone
                                 }
@@ -285,7 +330,7 @@ fun ProfileScreen(
                             }.onFailure { err ->
                                 val ex = err as? Exception
                                 if (ex != null && Mobile.isReauthRequired(ex)) {
-                                    onReauthRequired(liveSession.did)
+                                    onReauthRequired(liveSession.did, liveSession.keyAlias)
                                 } else {
                                     errorMessage = err.message ?: "Could not save your profile."
                                 }
@@ -372,12 +417,20 @@ private fun BlueskyImportCard(
 }
 
 @Composable
-private fun PhotoBlock(preferences: Preferences, displayName: String) {
+private fun PhotoBlock(
+    preferences: Preferences,
+    displayName: String,
+    avatarRemoved: Boolean,
+    hasAvatar: Boolean,
+    onPhotoPicked: () -> Unit,
+    onRemovePhoto: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             scope.launch {
-                withContext(Dispatchers.IO) { preferences.importPhoto(uri) }
+                val ok = withContext(Dispatchers.IO) { preferences.importPhoto(uri) }
+                if (ok) onPhotoPicked()
             }
         }
     }
@@ -389,18 +442,28 @@ private fun PhotoBlock(preferences: Preferences, displayName: String) {
     ) {
         Avatar(
             name = displayName.ifBlank { preferences.handle.ifBlank { "?" } },
-            photoPath = preferences.photoPath,
+            photoPath = if (avatarRemoved) null else preferences.photoPath,
             size = 78.dp,
         )
-        TextButton(
-            onClick = {
-                picker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                )
-            },
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 4.dp),
         ) {
-            Text("Change photo")
+            TextButton(
+                onClick = {
+                    picker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                    )
+                },
+            ) {
+                Text("Change photo")
+            }
+            if (hasAvatar) {
+                TextButton(onClick = onRemovePhoto) {
+                    Text("Remove photo")
+                }
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
 import app.waffle.android.WaffleApplication
+import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeystoreSigner
 import app.waffle.android.auth.SessionRecord
 import app.waffle.core.mobile.Mobile
@@ -12,6 +13,10 @@ import app.waffle.core.mobile.Profile
 import app.waffle.core.mobile.ProfileClient
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -27,10 +32,49 @@ data class ProfileData(
     val fromBluesky: Boolean,
 )
 
+/// Explicit avatar intent on profile save so saving displayName or timeZone
+/// never silently wipes a published avatar when no local photo file exists.
+sealed interface AvatarChange {
+    data class KeepExisting(
+        val remoteAvatarCid: String,
+        val localPhotoPath: String?,
+    ) : AvatarChange
+
+    data class Replace(val localPhotoPath: String) : AvatarChange
+
+    data object Remove : AvatarChange
+}
+
+internal data class ResolvedAvatar(val bytes: ByteArray, val mime: String)
+
+internal fun resolveAvatarForSave(
+    change: AvatarChange,
+    encodeLocal: (String) -> ResolvedAvatar,
+    fetchVerifiedRemote: (String) -> ResolvedAvatar?,
+): ResolvedAvatar = when (change) {
+    AvatarChange.Remove -> ResolvedAvatar(ByteArray(0), "")
+    is AvatarChange.Replace -> encodeLocal(change.localPhotoPath)
+    is AvatarChange.KeepExisting -> {
+        val local = change.localPhotoPath?.takeIf { it.isNotBlank() && File(it).isFile }
+        when {
+            local != null -> encodeLocal(local)
+            change.remoteAvatarCid.isNotBlank() -> fetchVerifiedRemote(change.remoteAvatarCid)
+                ?: throw IllegalStateException(
+                    "Could not load your current profile photo; try again before saving so your photo isn’t removed.",
+                )
+            else -> ResolvedAvatar(ByteArray(0), "")
+        }
+    }
+}
+
 // ProfileRepository wraps the core's ProfileClient for public Sippy profile
 // fetch/save and opt-in Bluesky import preview. All calls run on Dispatchers.IO.
-class ProfileRepository(context: Context) {
-    private val coreSetup = context.applicationContext as? WaffleApplication
+class ProfileRepository(
+    context: Context,
+    private val authRepository: AuthRepository? = (context.applicationContext as? WaffleApplication)?.authRepository,
+) {
+    private val appContext = context.applicationContext
+    private val coreSetup = appContext as? WaffleApplication
 
     @Volatile
     private var client: ProfileClient? = null
@@ -50,37 +94,112 @@ class ProfileRepository(context: Context) {
         runCatching { client().previewBlueskyImport(actor).toData() }
     }
 
+    /// Downloads the user's published avatar blob from their PDS, verifies its
+    /// raw CID against expectedCid, and caches it in the account's profile dir.
+    suspend fun cacheRemoteAvatar(pdsUrl: String, did: String, expectedCid: String): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolved = downloadVerifiedAvatar(pdsUrl, did, expectedCid)
+                    ?: error("Could not download verified profile photo.")
+                val dir = AccountScope.profileDir(appContext.filesDir, did).apply { mkdirs() }
+                val ext = if (resolved.mime == "image/png") "png" else "jpg"
+                val target = File(dir, "avatar-$expectedCid.$ext")
+                val tmp = File(dir, "${target.name}.tmp")
+                FileOutputStream(tmp).use { out ->
+                    out.write(resolved.bytes)
+                    out.fd.sync()
+                }
+                if (!tmp.renameTo(target)) {
+                    target.delete()
+                    if (!tmp.renameTo(target)) {
+                        tmp.delete()
+                        error("Could not cache profile photo.")
+                    }
+                }
+                target
+            }
+        }
+
     suspend fun saveProfile(
         session: SessionRecord,
         displayName: String,
         timeZone: String,
-        avatarPhotoPath: String?,
+        avatarChange: AvatarChange,
     ): Result<ProfileData> = withContext(Dispatchers.IO) {
         runCatching {
-            val signer = KeystoreSigner.open(session.keyAlias)
-            val (avatarBytes, avatarMime) = encodeAvatar(avatarPhotoPath)
+            // Core's ProfileClient.SaveProfile does not refresh tokens itself;
+            // route through AuthRepository's single refresh gate first.
+            val freshSession = authRepository?.ensureFreshSession(session.did, session.keyAlias)
+                ?: session
+            val signer = KeystoreSigner.open(freshSession.keyAlias)
+            val resolved = resolveAvatarForSave(
+                change = avatarChange,
+                encodeLocal = ::encodeLocalAvatar,
+                fetchVerifiedRemote = { cid ->
+                    downloadVerifiedAvatar(freshSession.pdsUrl, freshSession.did, cid)
+                },
+            )
             client().saveProfile(
-                session.toCoreSession(),
+                freshSession.toCoreSession(),
                 signer,
                 displayName,
                 timeZone,
-                avatarBytes,
-                avatarMime,
+                resolved.bytes,
+                resolved.mime,
             ).toData()
         }
     }
 
-    private fun encodeAvatar(photoPath: String?): Pair<ByteArray, String> {
-        if (photoPath.isNullOrBlank()) return ByteArray(0) to ""
+    private fun downloadVerifiedAvatar(pdsUrl: String, did: String, expectedCid: String): ResolvedAvatar? {
+        val base = pdsUrl.trimEnd('/')
+        if (!base.startsWith("https://") || expectedCid.isBlank()) return null
+        val encodedDid = URLEncoder.encode(did, "UTF-8")
+        val encodedCid = URLEncoder.encode(expectedCid, "UTF-8")
+        val conn = URL("$base/xrpc/com.atproto.sync.getBlob?did=$encodedDid&cid=$encodedCid")
+            .openConnection() as HttpURLConnection
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15_000
+            conn.readTimeout = 30_000
+            if (conn.responseCode !in 200..299) return null
+            val bytes = conn.inputStream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_AVATAR_BYTES) return null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+            if (bytes.isEmpty()) return null
+            if (Mobile.cidForRaw(bytes) != expectedCid) return null
+            val mime = when {
+                isJpeg(bytes) -> "image/jpeg"
+                isPng(bytes) -> "image/png"
+                else -> return null
+            }
+            ResolvedAvatar(bytes, mime)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun encodeLocalAvatar(photoPath: String): ResolvedAvatar {
         val file = File(photoPath)
-        if (!file.isFile) return ByteArray(0) to ""
+        require(file.isFile) { "Selected profile photo is missing." }
         val raw = file.readBytes()
-        if (raw.isEmpty()) return ByteArray(0) to ""
+        require(raw.isNotEmpty()) { "Selected profile photo is empty." }
         if (raw.size <= MAX_AVATAR_BYTES && isJpeg(raw)) {
-            return raw to "image/jpeg"
+            return ResolvedAvatar(raw, "image/jpeg")
         }
         if (raw.size <= MAX_AVATAR_BYTES && isPng(raw)) {
-            return raw to "image/png"
+            return ResolvedAvatar(raw, "image/png")
         }
         val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size)
             ?: error("Could not decode profile photo")
@@ -93,7 +212,7 @@ class ProfileRepository(context: Context) {
                     scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
                     val bytes = out.toByteArray()
                     if (bytes.size <= MAX_AVATAR_BYTES) {
-                        return bytes to "image/jpeg"
+                        return ResolvedAvatar(bytes, "image/jpeg")
                     }
                     quality -= 12
                 }
