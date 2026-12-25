@@ -19,6 +19,7 @@ import (
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 )
 
@@ -291,7 +292,7 @@ func (c *OAuthClient) SignOut(session *Session, signer DPoPSigner) error {
 // user has to sign in again, as opposed to a transient failure the app should
 // retry with backoff.
 func IsReauthRequired(err error) bool {
-	return errors.Is(err, oauth.ErrReauthRequired)
+	return errors.Is(err, oauth.ErrReauthRequired) || errors.Is(err, spaces.ErrUnauthorized)
 }
 
 // storedLoginState is the per-login state the app persists. It is JSON so the

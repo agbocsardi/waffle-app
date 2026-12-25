@@ -375,6 +375,11 @@ only expiry matters [OAuth §Tokens and Session Lifetime].
   access tokens shorter than 30 minutes [OAuth §Tokens and Session Lifetime], so
   re-authentication is normal, not exceptional. Refresh proactively at, say,
   half of the access token's lifetime so a request never fails on expiry.
+- If an authenticated API call still returns a `401 invalid_token` (not a DPoP
+  nonce challenge), the mobile core performs exactly one forced refresh through
+  the single session coordinator and retries once. A second 401 or a rejected
+  refresh surfaces as `oauth.ErrReauthRequired` (also via
+  `MobileIsReauthRequired`); it must not be treated as a DPoP nonce loop.
 
 ## 8. Sign-out
 

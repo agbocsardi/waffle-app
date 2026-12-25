@@ -15,6 +15,7 @@ import (
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
 	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
@@ -291,24 +292,28 @@ func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, 
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	defer cancel()
 
-	acct, _, err := m.coord.ensureAccount(ctx, m.listener)
-	if err != nil {
-		return "", err
-	}
-
 	m.mu.Lock()
 	groupHost := m.groupHost
 	m.mu.Unlock()
-	var grpClient *groups.Client
-	if groupHost != "" {
-		grpClient = &groups.Client{
-			HTTP:   m.coord.httpClient,
-			Spaces: m.coord.pds,
-			Host:   groupHost,
+	var (
+		acct       spaces.Account
+		recipients []groupkeys.Recipient
+	)
+	err := m.coord.retrySpaces(ctx, m.listener, func(current spaces.Account) error {
+		acct = current
+		var grpClient *groups.Client
+		if groupHost != "" {
+			grpClient = &groups.Client{
+				HTTP:   m.coord.httpClient,
+				Spaces: m.coord.pds,
+				Host:   groupHost,
+			}
 		}
-	}
-	engine := waffle.NewSyncEngine(m.coord.pds, grpClient, m.spaceSigner)
-	recipients, err := engine.ActiveMemberKeys(ctx, acct, conversationID, m.cachedMemberHints(conversationID, acct.DID))
+		engine := waffle.NewSyncEngine(m.coord.pds, grpClient, m.spaceSigner)
+		var kerr error
+		recipients, kerr = engine.ActiveMemberKeys(ctx, current, conversationID, m.cachedMemberHints(conversationID, current.DID))
+		return kerr
+	})
 	if err != nil {
 		return "", err
 	}
@@ -375,6 +380,22 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 
+	job, err := m.verifyJobOwner(uploadID)
+	if err != nil {
+		return nil, err
+	}
+	// A previous step rejected the access token: perform the single bounded
+	// forced refresh claimed by the queue before minting the next request.
+	claimed, err := m.queue.ClaimAuthRefresh(uploadID)
+	if err != nil {
+		return nil, err
+	}
+	if claimed {
+		if _, _, rerr := m.coord.forceRefresh(ctx, m.listener); rerr != nil {
+			_ = m.queue.ClearAuthRefresh(uploadID)
+			return nil, rerr
+		}
+	}
 	acct, sess, err := m.coord.ensureAccount(ctx, m.listener)
 	if err != nil {
 		return nil, err
@@ -385,10 +406,6 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	origin, err := uploadPDSOrigin(rawPDS)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: session PDS URL: %w", err)
-	}
-	job, err := m.verifyJobOwner(uploadID)
-	if err != nil {
-		return nil, err
 	}
 	step, ok, err := m.queue.NextStep(uploadID)
 	if err != nil {
@@ -469,12 +486,21 @@ func (m *UploadManager) CompleteUpload(uploadID string, status int, body []byte,
 	if _, err := m.verifyJobOwner(uploadID); err != nil {
 		return false, err
 	}
+	hasNewNonce := strings.TrimSpace(dpopNonce) != ""
 	m.coord.setPDSNonce(dpopNonce)
-	done, err := m.queue.CompleteStep(uploadID, status, body)
+	done, err := m.queue.CompleteStepWithNonce(uploadID, -1, status, body, hasNewNonce)
+	err = uploadCompletionError(err)
 	if done || (err != nil && !IsUploadRetryable(err)) {
 		m.notifyData("uploads")
 	}
 	return done, err
+}
+
+func uploadCompletionError(err error) error {
+	if errors.Is(err, uploads.ErrAuthRejected) {
+		return fmt.Errorf("%w: %w", oauth.ErrReauthRequired, err)
+	}
+	return err
 }
 
 // CompleteUploadStep reports the PDS response for the explicit stepIndex from
@@ -487,8 +513,10 @@ func (m *UploadManager) CompleteUploadStep(uploadID string, stepIndex int, statu
 	if _, err := m.verifyJobOwner(uploadID); err != nil {
 		return false, err
 	}
+	hasNewNonce := strings.TrimSpace(dpopNonce) != ""
 	m.coord.setPDSNonce(dpopNonce)
-	done, err := m.queue.CompleteStepAt(uploadID, stepIndex, status, body)
+	done, err := m.queue.CompleteStepWithNonce(uploadID, stepIndex, status, body, hasNewNonce)
+	err = uploadCompletionError(err)
 	if done || (err != nil && !IsUploadRetryable(err)) {
 		m.notifyData("uploads")
 	}
@@ -564,5 +592,6 @@ func (m *UploadManager) CancelUpload(uploadID string) error {
 // challenge that should be retried rather than treated as a permanent
 // rejection.
 func IsUploadRetryable(err error) bool {
-	return errors.Is(err, uploads.ErrRetryable) || errors.Is(err, uploads.ErrNonceRetry)
+	return errors.Is(err, uploads.ErrRetryable) || errors.Is(err, uploads.ErrNonceRetry) ||
+		errors.Is(err, uploads.ErrAuthRefreshRequired)
 }

@@ -50,6 +50,12 @@ type syncTestPDS struct {
 	members   map[string][]spaces.Member
 	forbidden map[string]bool
 
+	groupRoles             map[string]map[string][]string
+	groupForbiddenExmember bool
+	beforePutReadState     func()
+	afterListRecordsRead   func(collection string)
+	rejectedAccessTokens   map[string]bool
+
 	personalURI       string
 	personalReady     bool
 	conversationURI   string
@@ -65,15 +71,17 @@ type syncTestPDS struct {
 func newSyncTestPDS(t *testing.T) (*syncTestPDS, *httptest.Server) {
 	t.Helper()
 	f := &syncTestPDS{
-		t:             t,
-		records:       make(map[string][]spaces.Record),
-		publicRecords: make(map[string]json.RawMessage),
-		blobs:         make(map[string][]byte),
-		profiles:      make(map[string]any),
-		uploads:       make(map[string][]byte),
-		didByPath:     make(map[string]string),
-		members:       make(map[string][]spaces.Member),
-		forbidden:     make(map[string]bool),
+		t:                    t,
+		records:              make(map[string][]spaces.Record),
+		publicRecords:        make(map[string]json.RawMessage),
+		blobs:                make(map[string][]byte),
+		profiles:             make(map[string]any),
+		uploads:              make(map[string][]byte),
+		didByPath:            make(map[string]string),
+		members:              make(map[string][]spaces.Member),
+		forbidden:            make(map[string]bool),
+		groupRoles:           make(map[string]map[string][]string),
+		rejectedAccessTokens: make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	f.serverURL = srv.URL
@@ -90,6 +98,31 @@ func (f *syncTestPDS) registerDID(name string) string {
 	did := f.didFor(name)
 	f.didByPath[f.pathFor(name)] = did
 	return did
+}
+
+func syncAccessToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	for _, prefix := range []string{"Bearer ", "DPoP "} {
+		if strings.HasPrefix(auth, prefix) {
+			return strings.TrimPrefix(auth, prefix)
+		}
+	}
+	return ""
+}
+
+func (f *syncTestPDS) tokenDID(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	for _, prefix := range []string{"Bearer ", "DPoP "} {
+		if strings.HasPrefix(auth, prefix) {
+			tok := strings.TrimPrefix(auth, prefix)
+			for _, p := range []string{"tok:", "svc:"} {
+				if strings.HasPrefix(tok, p) {
+					return strings.TrimPrefix(tok, p)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func syncRecKey(space, repo, collection string) string {
@@ -207,6 +240,45 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/xrpc/com.atproto.server.describeServer":
+		writeJSONResp(http.StatusOK, map[string]any{
+			"did":                  "did:web:groups.example",
+			"availableUserDomains": []string{".groups.example"},
+		})
+	case "/xrpc/com.atproto.server.getServiceAuth":
+		writeJSONResp(http.StatusOK, map[string]any{"token": "svc:" + f.tokenDID(r)})
+	case "/xrpc/org.atgrp.internal.getGroup":
+		caller := f.tokenDID(r)
+		gid := r.URL.Query().Get("group")
+		f.mu.Lock()
+		rolesByUser, ok := f.groupRoles[gid]
+		var roles []string
+		if ok {
+			roles = append([]string(nil), rolesByUser[caller]...)
+		}
+		forbiddenExmember := f.groupForbiddenExmember
+		f.mu.Unlock()
+		if !ok {
+			writeJSONResp(http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
+			return
+		}
+		if len(roles) == 0 && forbiddenExmember {
+			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
+		writeJSONResp(http.StatusOK, map[string]any{"did": gid, "viewerRoles": roles})
+	case "/xrpc/org.atgrp.leaveGroup":
+		caller := f.tokenDID(r)
+		var req struct {
+			Group string `json:"group"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		if rolesByUser, ok := f.groupRoles[req.Group]; ok {
+			delete(rolesByUser, caller)
+		}
+		f.mu.Unlock()
+		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/.well-known/oauth-protected-resource":
 		writeJSONResp(http.StatusOK, map[string]any{
 			"resource":              f.serverURL,
@@ -305,6 +377,13 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSONResp(http.StatusOK, profile)
 	case "/xrpc/com.atproto.space.getDelegationToken":
+		f.mu.Lock()
+		rejected := f.rejectedAccessTokens[syncAccessToken(r)]
+		f.mu.Unlock()
+		if rejected {
+			writeJSONResp(http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+			return
+		}
 		writeJSONResp(http.StatusOK, map[string]any{"token": "delegation-token"})
 	case "/xrpc/com.atproto.space.getSpaceCredential":
 		var req struct {
@@ -312,9 +391,14 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
+		rejected := f.rejectedAccessTokens[syncAccessToken(r)]
 		ready := req.Space != f.personalURI || f.personalReady
 		denied := f.forbidden[req.Space]
 		f.mu.Unlock()
+		if rejected {
+			writeJSONResp(http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+			return
+		}
 		if denied {
 			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden", "message": "not a member"})
 			return
@@ -330,7 +414,11 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		collection := r.URL.Query().Get("collection")
 		f.mu.Lock()
 		recs := append([]spaces.Record(nil), f.records[syncRecKey(space, repo, collection)]...)
+		afterRead := f.afterListRecordsRead
 		f.mu.Unlock()
+		if afterRead != nil {
+			afterRead(collection)
+		}
 		out := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			out = append(out, map[string]any{
@@ -354,6 +442,12 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("putRecord body: %v", err)
 			writeJSONResp(http.StatusBadRequest, map[string]any{"error": "InvalidRequest"})
 			return
+		}
+		f.mu.Lock()
+		hook := f.beforePutReadState
+		f.mu.Unlock()
+		if req.Collection == waffle.CollectionReadState && hook != nil {
+			hook()
 		}
 		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		writeJSONResp(http.StatusOK, map[string]any{
@@ -417,8 +511,45 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		writeJSONResp(http.StatusOK, map[string]any{"members": members})
 	case "/xrpc/com.atproto.simplespace.putMember":
+		var req struct {
+			Space string `json:"space"`
+			DID   string `json:"did"`
+			Read  bool   `json:"read"`
+			Write bool   `json:"write"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		list := f.members[req.Space]
+		replaced := false
+		for i := range list {
+			if list[i].DID == req.DID {
+				list[i].Read, list[i].Write = req.Read, req.Write
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			list = append(list, spaces.Member{DID: req.DID, Read: req.Read, Write: req.Write})
+		}
+		f.members[req.Space] = list
+		f.mu.Unlock()
 		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/xrpc/com.atproto.simplespace.removeMember":
+		var req struct {
+			Space string `json:"space"`
+			DID   string `json:"did"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		list := f.members[req.Space]
+		kept := make([]spaces.Member, 0, len(list))
+		for _, m := range list {
+			if m.DID != req.DID {
+				kept = append(kept, m)
+			}
+		}
+		f.members[req.Space] = kept
+		f.mu.Unlock()
 		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/xrpc/com.atproto.repo.uploadBlob":
 		cid, err := blob.CIDForRaw(bytes.NewReader(body))
@@ -1040,15 +1171,27 @@ func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
 		t.Fatalf("peer cached conversations = %d, want 1", peerClient.Conversations().Len())
 	}
 
-	// Peer calling Leave removes personal bookmark and local cache entry.
+	// Peer calling Leave clears local cache and leaves an archived durable 1:1
+	// tombstone so StartDirect cannot create a duplicate pair space.
 	if err := peerClient.Leave(dmConv); err != nil {
 		t.Fatalf("peer Leave: %v", err)
 	}
 	if peerClient.Conversations().Len() != 0 {
 		t.Fatalf("peer cached conversations after Leave = %d, want 0", peerClient.Conversations().Len())
 	}
-	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 0 {
-		t.Fatalf("peer bookmarks after Leave = %+v", recs)
+	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 1 {
+		t.Fatalf("peer bookmarks after Leave = %+v, want 1 archived tombstone", recs)
+	} else {
+		var tombstone waffle.BookmarkRecord
+		if err := json.Unmarshal(recs[0].Value, &tombstone); err != nil {
+			t.Fatal(err)
+		}
+		if !tombstone.Archived || tombstone.Kind != waffle.KindDirect || tombstone.PeerDID != owner {
+			t.Fatalf("peer leave tombstone = %+v", tombstone)
+		}
+	}
+	if _, err := peerClient.StartDirect(owner); !IsPermissionDenied(err) {
+		t.Fatalf("peer StartDirect after Leave err = %v, want IsPermissionDenied", err)
 	}
 
 	// Owner withdraws peer's invitation from the 1:1.
@@ -1074,8 +1217,16 @@ func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
 	if _, peerScopesAfter := peerListener.snapshot(); len(peerScopesAfter) != len(peerScopesBefore) {
 		t.Fatalf("forbidden Accept fired DataChanged: %v -> %v", peerScopesBefore, peerScopesAfter)
 	}
-	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 0 {
-		t.Fatalf("forbidden Accept wrote bookmark: %+v", recs)
+	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 1 {
+		t.Fatalf("forbidden Accept changed bookmark count: %+v", recs)
+	} else {
+		var bm waffle.BookmarkRecord
+		if err := json.Unmarshal(recs[0].Value, &bm); err != nil {
+			t.Fatal(err)
+		}
+		if !bm.Archived || bm.Kind != waffle.KindDirect {
+			t.Fatalf("forbidden Accept mutated tombstone: %+v", bm)
+		}
 	}
 
 	// Seed peer's cache with the peer-owned 1:1 to verify StartDirect refuses after withdrawal.

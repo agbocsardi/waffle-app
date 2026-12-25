@@ -226,11 +226,11 @@ func (c *ProfileClient) SaveProfileWithCoordinator(coord *SessionCoordinator, di
 	ctx, cancel := context.WithTimeout(context.Background(), profileTimeout)
 	defer cancel()
 
-	acct, _, err := coord.ensureAccount(ctx, nil)
+	_, sess, err := coord.ensureAccount(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	did := acct.DID
+	did := sess.DID
 
 	updatedAt := time.Now().UTC().Truncate(time.Second)
 	rec := waffle.ProfileRecord{
@@ -266,24 +266,32 @@ func (c *ProfileClient) SaveProfileWithCoordinator(coord *SessionCoordinator, di
 		return nil, err
 	}
 
-	if len(avatarBytes) > 0 && rec.Avatar != nil {
-		want := *rec.Avatar
-		got, err := c.spaces.UploadBlob(ctx, acct, want.MimeType, bytes.NewReader(avatarBytes), want.Size)
-		if err != nil {
-			return nil, fmt.Errorf("mobile: upload profile avatar: %w", err)
+	recToSave := rec
+	err = coord.retrySpaces(ctx, nil, func(acct spaces.Account) error {
+		current := recToSave
+		if len(avatarBytes) > 0 && current.Avatar != nil {
+			want := *current.Avatar
+			got, uerr := c.spaces.UploadBlob(ctx, acct, want.MimeType, bytes.NewReader(avatarBytes), want.Size)
+			if uerr != nil {
+				return fmt.Errorf("mobile: upload profile avatar: %w", uerr)
+			}
+			if got.Ref.Link != want.Ref.Link || got.MimeType != want.MimeType || got.Size != want.Size {
+				return fmt.Errorf("mobile: PDS returned a different avatar blob (cid %q, mime %q, size %d)",
+					got.Ref.Link, got.MimeType, got.Size)
+			}
+			current.Avatar = &got
+			if verr := waffle.ValidateProfileRecord(current); verr != nil {
+				return verr
+			}
 		}
-		if got.Ref.Link != want.Ref.Link || got.MimeType != want.MimeType || got.Size != want.Size {
-			return nil, fmt.Errorf("mobile: PDS returned a different avatar blob (cid %q, mime %q, size %d)",
-				got.Ref.Link, got.MimeType, got.Size)
+		if _, perr := c.spaces.PutPublicRecord(ctx, acct, waffle.ProfileCollection, waffle.ProfileRKey, current); perr != nil {
+			return fmt.Errorf("mobile: save profile record: %w", perr)
 		}
-		rec.Avatar = &got
-		if err := waffle.ValidateProfileRecord(rec); err != nil {
-			return nil, err
-		}
-	}
-
-	if _, err := c.spaces.PutPublicRecord(ctx, acct, waffle.ProfileCollection, waffle.ProfileRKey, rec); err != nil {
-		return nil, fmt.Errorf("mobile: save profile record: %w", err)
+		rec = current
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	profile := &Profile{

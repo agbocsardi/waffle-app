@@ -56,6 +56,9 @@ type uploadTestPDS struct {
 	nonceRequired        string
 	nonceChallengeStatus int
 	nonceChallengeBody   string
+
+	rejectedAccessTokens map[string]bool
+	rejectRefresh        bool
 }
 
 func newUploadTestPDS(t *testing.T) (*uploadTestPDS, *httptest.Server) {
@@ -69,6 +72,7 @@ func newUploadTestPDS(t *testing.T) (*uploadTestPDS, *httptest.Server) {
 		refreshExpiresIn:     3600,
 		nonceChallengeStatus: http.StatusUnauthorized,
 		nonceChallengeBody:   `{"error":"use_dpop_nonce"}`,
+		rejectedAccessTokens: make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	f.serverURL = srv.URL
@@ -202,6 +206,23 @@ func uploadDecodeProof(t *testing.T, proof string) uploadDPoPClaims {
 	return claims
 }
 
+func (f *uploadTestPDS) rejectAccess(w http.ResponseWriter, r *http.Request) bool {
+	token := uploadAccessToken(r)
+	f.mu.Lock()
+	rejected := f.rejectedAccessTokens[token]
+	f.mu.Unlock()
+	if !rejected {
+		return false
+	}
+	// Include a fresh DPoP-Nonce header like real servers do on every response;
+	// classification must still use the invalid_token error body, not the header.
+	w.Header().Set("DPoP-Nonce", "nonce-from-auth-error")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = io.WriteString(w, `{"error":"invalid_token"}`)
+	return true
+}
+
 func (f *uploadTestPDS) checkNonce(w http.ResponseWriter, r *http.Request) bool {
 	f.mu.Lock()
 	required := f.nonceRequired
@@ -220,6 +241,16 @@ func (f *uploadTestPDS) checkNonce(w http.ResponseWriter, r *http.Request) bool 
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, body)
 	return true
+}
+
+func uploadAccessToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	for _, prefix := range []string{"Bearer ", "DPoP "} {
+		if strings.HasPrefix(auth, prefix) {
+			return strings.TrimPrefix(auth, prefix)
+		}
+	}
+	return ""
 }
 
 func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
@@ -248,6 +279,15 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.URL.Path {
+	case "/xrpc/com.atproto.server.describeServer":
+		writeJSON(w, http.StatusOK, map[string]any{
+			"did":                  "did:web:groups.example",
+			"availableUserDomains": []string{".groups.example"},
+		})
+	case "/xrpc/com.atproto.server.getServiceAuth":
+		writeJSON(w, http.StatusOK, map[string]any{"token": "svc-token"})
+	case "/xrpc/org.atgrp.internal.getGroup":
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
 	case "/.well-known/oauth-protected-resource":
 		writeJSON(w, http.StatusOK, map[string]any{
 			"resource":              f.serverURL,
@@ -266,10 +306,15 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case "/oauth/token":
 		f.mu.Lock()
+		reject := f.rejectRefresh
 		f.refreshCalls++
 		n := f.refreshCalls
 		expires := f.refreshExpiresIn
 		f.mu.Unlock()
+		if reject {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_grant"})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"access_token":  fmt.Sprintf("access-new-%d", n),
 			"token_type":    "DPoP",
@@ -306,6 +351,9 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"records": out})
 	case "/xrpc/com.atproto.repo.uploadBlob":
+		if f.rejectAccess(w, r) {
+			return
+		}
 		if f.checkNonce(w, r) {
 			return
 		}
@@ -327,6 +375,9 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			"size":     len(body),
 		}})
 	case "/xrpc/com.atproto.space.createRecord":
+		if f.rejectAccess(w, r) {
+			return
+		}
 		if f.checkNonce(w, r) {
 			return
 		}

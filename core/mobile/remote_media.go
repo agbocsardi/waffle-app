@@ -85,6 +85,9 @@ func (c *WaffleClient) PushReadState(conversationID string) error {
 	if c == nil || c.remote == nil || c.store == nil {
 		return errors.New("mobile: client has no signed-in session")
 	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	return c.runOp(ctx, func(r *remoteClient) error {

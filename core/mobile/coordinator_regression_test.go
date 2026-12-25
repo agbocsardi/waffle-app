@@ -296,7 +296,7 @@ func TestSaveProfileWithCoordinatorPreservesAndRemovesAvatar(t *testing.T) {
 	viewerDID := "did:web:" + host + ":viewer"
 	expired := &Session{
 		DID: viewerDID, PDSURL: srv.URL, Issuer: srv.URL,
-		ClientID: "https://ios.waffle.app/oauth/client-metadata.json",
+		ClientID:    "https://ios.waffle.app/oauth/client-metadata.json",
 		AccessToken: "access-expired", RefreshToken: "refresh-old",
 		ExpiresAtUnix: time.Now().Add(-time.Minute).Unix(),
 	}

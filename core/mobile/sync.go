@@ -269,15 +269,13 @@ func (c *WaffleClient) runOp(ctx context.Context, fn func(r *remoteClient) error
 		return errors.New("mobile: client has no signed-in session")
 	}
 	r := c.remote
-	acct, _, err := r.coord.ensureAccount(ctx, r.listener)
-	if err != nil {
+	return r.coord.retrySpaces(ctx, r.listener, func(acct spaces.Account) error {
+		r.mu.Lock()
+		r.account = acct
+		err := fn(r)
+		r.mu.Unlock()
 		return err
-	}
-	r.mu.Lock()
-	r.account = acct
-	err = fn(r)
-	r.mu.Unlock()
-	return err
+	})
 }
 
 func (r *remoteClient) engine(known map[string][]string) *waffle.SyncEngine {
@@ -325,19 +323,18 @@ func (c *WaffleClient) Sync() error {
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	defer cancel()
 	r := c.remote
-	acct, _, err := r.coord.ensureAccount(ctx, r.listener)
-	if err != nil {
-		return err
-	}
-	r.mu.Lock()
-	r.account = acct
-	engine := r.engine(c.knownMembersBySpace())
-	engine.Social = c.social
-	result, err := engine.Sync(ctx, r.account)
-	if err == nil {
-		err = c.store.ReplaceWithSeen(result.Snapshot, result.Seen)
-	}
-	r.mu.Unlock()
+	err := r.coord.retrySpaces(ctx, r.listener, func(acct spaces.Account) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.account = acct
+		engine := r.engine(c.knownMembersBySpace())
+		engine.Social = c.social
+		result, err := engine.Sync(ctx, acct)
+		if err != nil {
+			return err
+		}
+		return c.store.ReplaceWithSeen(result.Snapshot, result.Seen)
+	})
 	if err != nil {
 		return err
 	}
@@ -349,6 +346,12 @@ func (c *WaffleClient) Sync() error {
 // conversation kind does not allow the requested lifecycle operation.
 func IsPermissionDenied(err error) bool {
 	return errors.Is(err, waffle.ErrPermissionDenied)
+}
+
+// IsGroupHostRequired reports whether err failed because an atgrp group host
+// could not be resolved or configured for a group-owned conversation.
+func IsGroupHostRequired(err error) bool {
+	return errors.Is(err, waffle.ErrGroupHostRequired)
 }
 
 func daysFromMask(daysMask int64) []int {
@@ -416,8 +419,29 @@ func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 	defer cancel()
 	var id string
 	err := c.runOp(ctx, func(r *remoteClient) error {
+		days := daysFromMask(int64(daysMask))
+		known := make(map[string]bool)
+		for _, conv := range c.store.Snapshot().Conversations {
+			known[conv.ID] = true
+		}
+		engine := r.engine(nil)
+		// Reconcile a previous attempt whose remote CreateSpace succeeded but
+		// whose local cache write failed, so retrying CreateGroup never creates
+		// a duplicate remote conversation.
+		if existing, found, rerr := engine.FindCreatedGroup(ctx, r.account, title, days, known); rerr != nil {
+			return rerr
+		} else if found {
+			id = existing.ID
+			people := []snapshot.Person{{DID: r.account.DID}}
+			for _, did := range existing.MemberDIDs {
+				if did != "" && did != r.account.DID {
+					people = append(people, snapshot.Person{DID: did})
+				}
+			}
+			return c.store.UpsertConversation(r.account.DID, existing, people...)
+		}
 		var err error
-		id, err = r.engine(nil).CreateConversationSpace(ctx, r.account, title, daysFromMask(int64(daysMask)))
+		id, err = engine.CreateConversationSpace(ctx, r.account, title, days)
 		if err != nil {
 			return err
 		}
@@ -629,6 +653,9 @@ func (c *WaffleClient) Rename(conversationID, title string) error {
 	if _, ok := waffle.RenameTitle(title); !ok {
 		return errors.New("mobile: Rename needs a non-blank title of at most 100 characters")
 	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	err := c.runOp(ctx, func(r *remoteClient) error {
@@ -651,6 +678,9 @@ func (c *WaffleClient) Rename(conversationID, title string) error {
 // SetDays changes a conversation's shared weekday schedule while preserving
 // its title. daysMask uses bit 0 Sunday through bit 6 Saturday.
 func (c *WaffleClient) SetDays(conversationID string, daysMask int) error {
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	days := daysFromMask(int64(daysMask))
 	if err := c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
 		return current.Title, days
@@ -673,6 +703,9 @@ func (c *WaffleClient) SetDays(conversationID string, daysMask int) error {
 func (c *WaffleClient) Invite(conversationID, handleOrDID string) error {
 	if strings.TrimSpace(handleOrDID) == "" {
 		return errors.New("mobile: Invite needs a handle or DID")
+	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
@@ -716,6 +749,9 @@ func (c *WaffleClient) Remove(conversationID, handleOrDID string) error {
 	if strings.TrimSpace(handleOrDID) == "" {
 		return errors.New("mobile: Remove needs a handle or DID")
 	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	err := c.runOp(ctx, func(r *remoteClient) error {
@@ -724,7 +760,11 @@ func (c *WaffleClient) Remove(conversationID, handleOrDID string) error {
 			return err
 		}
 		if err := r.engine(nil).RemoveMember(ctx, r.account, conversationID, did); err != nil {
-			return err
+			// If remote already removed did (e.g. retry after local cache write
+			// failure), still reconcile the stale local cache entry if present.
+			if !errors.Is(err, spaces.ErrNotFound) || !c.cachedHasMember(conversationID, did) {
+				return err
+			}
 		}
 		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
 			filtered := make([]string, 0, len(conv.MemberDIDs))
@@ -750,11 +790,29 @@ func (c *WaffleClient) Remove(conversationID, handleOrDID string) error {
 	return nil
 }
 
+func (c *WaffleClient) cachedHasMember(conversationID, did string) bool {
+	snap := c.store.Snapshot()
+	for _, conv := range snap.Conversations {
+		if conv.ID != conversationID {
+			continue
+		}
+		for _, m := range conv.MemberDIDs {
+			if m == did {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Withdraw cancels an invitation by revoking the invitee's space access on
 // either a group or a 1:1 conversation owned by the viewer.
 func (c *WaffleClient) Withdraw(conversationID, handleOrDID string) error {
 	if strings.TrimSpace(handleOrDID) == "" {
 		return errors.New("mobile: Withdraw needs a handle or DID")
+	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
@@ -764,7 +822,9 @@ func (c *WaffleClient) Withdraw(conversationID, handleOrDID string) error {
 			return err
 		}
 		if err := r.engine(nil).WithdrawInvitation(ctx, r.account, conversationID, did); err != nil {
-			return err
+			if !errors.Is(err, spaces.ErrNotFound) || !c.cachedHasMember(conversationID, did) {
+				return err
+			}
 		}
 		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
 			filtered := make([]string, 0, len(conv.MemberDIDs))
@@ -788,6 +848,20 @@ func (c *WaffleClient) Withdraw(conversationID, handleOrDID string) error {
 	}
 	c.notifyData(conversationID)
 	return nil
+}
+
+func (r *remoteClient) groupClientFor(ctx context.Context, ownerDID string) (*groups.Client, error) {
+	if r.groupHost != "" {
+		return &groups.Client{HTTP: r.coord.httpClient, Spaces: r.coord.pds, Host: r.groupHost}, nil
+	}
+	if r.coord.pds.Resolve == nil {
+		return nil, waffle.ErrGroupHostRequired
+	}
+	origin, err := r.coord.pds.Resolve(ctx, ownerDID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", waffle.ErrGroupHostRequired, err)
+	}
+	return &groups.Client{HTTP: r.coord.httpClient, Spaces: r.coord.pds, Host: origin}, nil
 }
 
 // Leave removes the viewer's bookmark and read state for a conversation and
@@ -799,8 +873,33 @@ func (c *WaffleClient) Leave(conversationID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	err := c.runOp(ctx, func(r *remoteClient) error {
+		ownerDID, _, validSpace := waffle.ParseConversationSpace(conversationID)
+		cachedConv := c.conversationViewByID(conversationID)
 		if err := r.engine(nil).LeaveConversation(ctx, r.account, conversationID, ""); err != nil {
-			return err
+			// If a previous Leave succeeded remotely (deleted LeaveGroup + bookmark)
+			// and only the local store RemoveConversation failed, reconcile the
+			// stale cache entry on retry when the viewer is not the owner.
+			if !(errors.Is(err, waffle.ErrPermissionDenied) && validSpace && cachedConv != nil && ownerDID != r.account.DID) {
+				return err
+			}
+			// Verify we are not an atgrp owner/admin before reconciling. A
+			// forbidden or not-found lookup means the viewer is no longer a
+			// member (or the group is gone), so the stale cache entry is safe
+			// to drop; other lookup errors fail closed.
+			grp, gerr := r.groupClientFor(ctx, ownerDID)
+			if gerr != nil {
+				return err
+			}
+			info, gerr := grp.GetGroup(ctx, r.account, ownerDID)
+			if gerr == nil {
+				for _, role := range info.ViewerRoles {
+					if strings.EqualFold(strings.TrimSpace(role), "owner") || strings.EqualFold(strings.TrimSpace(role), "admin") {
+						return err
+					}
+				}
+			} else if !errors.Is(gerr, spaces.ErrForbidden) && !errors.Is(gerr, spaces.ErrNotFound) {
+				return err
+			}
 		}
 		return c.store.RemoveConversation(conversationID)
 	})

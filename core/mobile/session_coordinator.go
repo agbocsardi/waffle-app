@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -181,6 +182,48 @@ func (sc *SessionCoordinator) RefreshIfNeeded() (*Session, error) {
 	return sess, nil
 }
 
+// refreshSessionLocked performs one OAuth refresh under sc.mu and installs the
+// rotated session. Caller holds sc.mu and notifies listeners outside it.
+func (sc *SessionCoordinator) refreshSessionLocked(ctx context.Context) (*Session, error) {
+	if sc.session == nil {
+		return nil, errors.New("mobile: no session")
+	}
+	if strings.TrimSpace(sc.session.RefreshToken) == "" || strings.TrimSpace(sc.session.Issuer) == "" ||
+		strings.TrimSpace(sc.session.ClientID) == "" {
+		return nil, fmt.Errorf("mobile: session cannot be refreshed: %w", oauth.ErrReauthRequired)
+	}
+	tokens, err := sc.oauth.RefreshWithSigner(ctx, sc.session.DID, sc.session.Issuer, sc.session.ClientID,
+		sc.session.RefreshToken, sc.dpopSigner, sc.session.DPoPNonce)
+	if err != nil {
+		return nil, err
+	}
+	next := sessionOf(tokens, sc.session.ClientID)
+	if next.Scope == "" {
+		next.Scope = sc.session.Scope
+	}
+	sc.session = next
+	sc.generation++
+	if next.DPoPNonce != "" {
+		sc.prover.SetNonce(next.Issuer, next.DPoPNonce)
+	}
+	return cloneSession(next), nil
+}
+
+func (sc *SessionCoordinator) notifyRotated(rotated *Session, extraListener Listener) {
+	if rotated == nil {
+		return
+	}
+	sc.mu.Lock()
+	coordListener := sc.listener
+	sc.mu.Unlock()
+	if coordListener != nil {
+		coordListener.SessionChanged(cloneSession(rotated))
+	}
+	if extraListener != nil && !sameListener(extraListener, coordListener) {
+		extraListener.SessionChanged(cloneSession(rotated))
+	}
+}
+
 // ensureAccount refreshes tokens if near expiry under sc.mu, notifies the
 // coordinator listener and optional extraListener outside sc.mu when rotation
 // occurred, and returns a spaces.Account + cloned Session.
@@ -193,29 +236,16 @@ func (sc *SessionCoordinator) ensureAccount(ctx context.Context, extraListener L
 		sc.mu.Unlock()
 		return spaces.Account{}, nil, errors.New("mobile: no session")
 	}
-	var rotated *Session
+	var (
+		rotated *Session
+		err     error
+	)
 	if sc.session.AccessToken == "" || sc.session.ExpiresAtUnix <= time.Now().Add(refreshSkew).Unix() {
-		if strings.TrimSpace(sc.session.RefreshToken) == "" || strings.TrimSpace(sc.session.Issuer) == "" ||
-			strings.TrimSpace(sc.session.ClientID) == "" {
-			sc.mu.Unlock()
-			return spaces.Account{}, nil, fmt.Errorf("mobile: session cannot be refreshed: %w", oauth.ErrReauthRequired)
-		}
-		tokens, err := sc.oauth.RefreshWithSigner(ctx, sc.session.DID, sc.session.Issuer, sc.session.ClientID,
-			sc.session.RefreshToken, sc.dpopSigner, sc.session.DPoPNonce)
+		rotated, err = sc.refreshSessionLocked(ctx)
 		if err != nil {
 			sc.mu.Unlock()
 			return spaces.Account{}, nil, err
 		}
-		next := sessionOf(tokens, sc.session.ClientID)
-		if next.Scope == "" {
-			next.Scope = sc.session.Scope
-		}
-		sc.session = next
-		sc.generation++
-		if next.DPoPNonce != "" {
-			sc.prover.SetNonce(next.Issuer, next.DPoPNonce)
-		}
-		rotated = cloneSession(next)
 	}
 	current := cloneSession(sc.session)
 	acct := spaces.Account{
@@ -224,18 +254,83 @@ func (sc *SessionCoordinator) ensureAccount(ctx context.Context, extraListener L
 		AccessJWT: current.AccessToken,
 		DPoP:      sc.prover,
 	}
-	coordListener := sc.listener
 	sc.mu.Unlock()
-
-	if rotated != nil {
-		if coordListener != nil {
-			coordListener.SessionChanged(cloneSession(rotated))
-		}
-		if extraListener != nil && extraListener != coordListener {
-			extraListener.SessionChanged(cloneSession(rotated))
-		}
-	}
+	sc.notifyRotated(rotated, extraListener)
 	return acct, current, nil
+}
+
+// forceRefresh unconditionally rotates the session once under the coordinator
+// lock (serializing with every other refresher). Used for the bounded retry
+// after a server 401 invalid_token.
+func (sc *SessionCoordinator) forceRefresh(ctx context.Context, extraListener Listener) (spaces.Account, *Session, error) {
+	if sc == nil {
+		return spaces.Account{}, nil, errors.New("mobile: nil session coordinator")
+	}
+	sc.mu.Lock()
+	if sc.session == nil {
+		sc.mu.Unlock()
+		return spaces.Account{}, nil, errors.New("mobile: no session")
+	}
+	rotated, err := sc.refreshSessionLocked(ctx)
+	if err != nil {
+		sc.mu.Unlock()
+		return spaces.Account{}, nil, err
+	}
+	current := cloneSession(sc.session)
+	acct := spaces.Account{
+		DID:       current.DID,
+		PDS:       current.PDSURL,
+		AccessJWT: current.AccessToken,
+		DPoP:      sc.prover,
+	}
+	sc.mu.Unlock()
+	sc.notifyRotated(rotated, extraListener)
+	return acct, current, nil
+}
+
+// retrySpaces runs one account-scoped operation and, if it surfaces a
+// spaces.ErrUnauthorized (401 invalid_token/revoked access token), performs
+// exactly one forced refresh and retries the operation once. A second 401 is
+// mapped to oauth.ErrReauthRequired so callers get a definitive sign-in state
+// instead of looping or silently stalling.
+func (sc *SessionCoordinator) retrySpaces(ctx context.Context, extraListener Listener, fn func(spaces.Account) error) error {
+	acct, _, err := sc.ensureAccount(ctx, extraListener)
+	if err != nil {
+		return err
+	}
+	err = fn(acct)
+	if err == nil || !errors.Is(err, spaces.ErrUnauthorized) {
+		return err
+	}
+	refreshed, _, rerr := sc.forceRefresh(ctx, extraListener)
+	if rerr != nil {
+		return rerr
+	}
+	err = fn(refreshed)
+	if errors.Is(err, spaces.ErrUnauthorized) {
+		return fmt.Errorf("%w: %w", oauth.ErrReauthRequired, err)
+	}
+	return err
+}
+
+// sameListener compares two Listener interface values without panicking when
+// their dynamic concrete types are uncomparable (e.g. structs with func/slice fields).
+func sameListener(a, b Listener) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb {
+		return false
+	}
+	if ta.Comparable() {
+		return a == b
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Kind() == reflect.Pointer {
+		return va.Pointer() == vb.Pointer()
+	}
+	return false
 }
 
 // setPDSNonce caches a DPoP-Nonce for the current PDS origin.
