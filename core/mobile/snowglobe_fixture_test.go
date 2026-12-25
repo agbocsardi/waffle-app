@@ -380,12 +380,34 @@ func (f *SnowglobeFixture) EnsurePersonalSpace(ctx context.Context, account *Sno
 	return err
 }
 
-// normalizeGroupHost normalizes an atgrp host origin and rejects an origin
-// that overlaps either fixture PDS origin. A group host sharing a PDS origin
-// cannot be shimmed safely: the transport cannot tell group-host com.atproto
-// calls from PDS calls on the same origin.
+// normalizeGroupHost validates a strict HTTPS bare-origin atgrp host URL
+// (no userinfo, path other than "/", query, or fragment), normalizes case and
+// default ports, and rejects an origin that overlaps either fixture PDS
+// origin. A group host sharing a PDS origin cannot be shimmed safely: the
+// transport cannot tell group-host com.atproto calls from PDS calls on the
+// same origin.
 func (f *SnowglobeFixture) normalizeGroupHost(hostURL string) (string, error) {
-	normalized := snowglobeShimOriginString(hostURL)
+	raw := strings.TrimSpace(hostURL)
+	if raw == "" {
+		return "", errors.New("group host URL is required")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("parse group host URL %q: %w", hostURL, err)
+	}
+	switch {
+	case !strings.EqualFold(parsed.Scheme, "https"):
+		return "", fmt.Errorf("group host %q must use https", hostURL)
+	case parsed.Host == "" || parsed.Hostname() == "":
+		return "", fmt.Errorf("group host %q must include a host", hostURL)
+	case parsed.User != nil:
+		return "", fmt.Errorf("group host %q must not include userinfo", hostURL)
+	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(raw, "#"):
+		return "", fmt.Errorf("group host %q must not include a query or fragment", hostURL)
+	case parsed.Path != "" && parsed.Path != "/":
+		return "", fmt.Errorf("group host %q must be a bare origin without a path", hostURL)
+	}
+	normalized := snowglobeShimOriginString(raw)
 	if normalized == "" {
 		return "", fmt.Errorf("invalid group host URL %q", hostURL)
 	}

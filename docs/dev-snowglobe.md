@@ -102,12 +102,14 @@ and spec use `at:space/<did>/<type>/<key>`. Exact shim scope:
   response. The atgrp group host origin is NEVER rewritten, even for its
   `com.atproto.space.*` calls (`DeleteSpace`/`AdmitMember`/`EjectMember` go to
   the group host with core `at:space` refs). Because the shim cannot tell PDS
-  calls from group-host calls on the same origin, the fixture rejects group
-  host origins that overlap a fixture PDS origin after normalization
-  (`WAFFLE_SNOWGLOBE_GROUP_HOST`, `TrackGroupHost`, and fixture `SetGroupHost`
-  return a clear error); use those fixture APIs rather than setting an
-  overlapping host directly on a `WaffleClient` (direct overlap is unsupported
-  and warned/skipped during cleanup).
+  calls from group-host calls on the same origin, group host URLs are validated
+  as strict HTTPS bare origins (no userinfo, path other than `/`, query, or
+  fragment), normalized for case/default ports, and rejected with a clear error
+  when they overlap a fixture PDS origin (`WAFFLE_SNOWGLOBE_GROUP_HOST`,
+  `TrackGroupHost`, and fixture `SetGroupHost` reject invalid or overlapping
+  values; the env path fails before sign-in). Use those fixture APIs rather
+  than setting an overlapping host directly on a `WaffleClient` (direct overlap
+  is unsupported and warned/skipped during cleanup).
 - Query key exactly `space` on those requests (enumerated from core call
   sites; it is the only query key carrying a space ref).
 - JSON string values whose entire value is a space ref or record URI under a
