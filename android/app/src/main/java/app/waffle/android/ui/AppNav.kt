@@ -153,7 +153,7 @@ fun SignedInNav(
     busy: Boolean,
     notice: String?,
     onSignOut: () -> Unit,
-    onReauthRequired: (String) -> Unit = {},
+    onReauthRequired: (String, String) -> Unit = { _, _ -> },
 ) {
     val navController = rememberNavController()
     var showInvite by rememberSaveable { mutableStateOf(false) }

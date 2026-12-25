@@ -104,7 +104,7 @@ fun WaffleApp(
     onSignIn: (String) -> Unit,
     onSignOut: () -> Unit,
     onSessionRotated: (SessionRecord) -> Unit = {},
-    onReauthRequired: (String) -> Unit = {},
+    onReauthRequired: (String, String) -> Unit = { _, _ -> },
     onOpenUrl: (String) -> Unit,
 ) {
     LaunchedEffect(state.session?.did, state.session?.keyAlias) {

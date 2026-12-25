@@ -90,32 +90,69 @@ class AuthRepository(context: Context) {
 
     // persistRotatedSession saves a token rotation reported by WaffleClient or
     // UploadManager's Listener.SessionChanged, only when it still matches the
-    // currently active account and key alias so a stale callback cannot
-    // overwrite a different account's session.
-    suspend fun persistRotatedSession(updated: Session, keyAlias: String): SessionRecord? =
+    // active account, key alias, and expected prior refresh token so a stale or
+    // out-of-order callback cannot overwrite a newer token or another account.
+    suspend fun persistRotatedSession(
+        expectedRefreshToken: String,
+        updated: Session,
+        keyAlias: String,
+    ): SessionRecord? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock null
+            if (existing.did != updated.getDID() || existing.keyAlias != keyAlias) {
+                return@withLock null
+            }
+            if (expectedRefreshToken.isNotBlank() &&
+                existing.refreshToken != expectedRefreshToken &&
+                existing.refreshToken != updated.getRefreshToken()
+            ) {
+                return@withLock null
+            }
+            val rotated = SessionRecord.fromCore(updated, keyAlias)
+            store.saveSession(rotated)
+            rotated
+        }
+    }
+
+    // ensureFreshSession is the single app-side refresh gate (e.g. for
+    // ProfileClient.SaveProfile, which does not refresh tokens itself).
+    suspend fun ensureFreshSession(did: String, keyAlias: String): SessionRecord? =
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock null
-                if (existing.did != updated.getDID() || existing.keyAlias != keyAlias) {
-                    return@withLock null
+                if (existing.did != did || existing.keyAlias != keyAlias) return@withLock null
+                if (existing.expiresAtUnix - nowSeconds() > REFRESH_AHEAD_SECONDS) {
+                    return@withLock existing
                 }
-                val rotated = SessionRecord.fromCore(updated, keyAlias)
-                store.saveSession(rotated)
-                rotated
+                val signer = KeystoreSigner.open(keyAlias)
+                try {
+                    val refreshed = SessionRecord.fromCore(
+                        client().refresh(existing.toCoreSession(), signer),
+                        keyAlias,
+                    )
+                    store.saveSession(refreshed)
+                    refreshed
+                } catch (e: Exception) {
+                    if (Mobile.isReauthRequired(e)) {
+                        signOutLocked()
+                    }
+                    throw e
+                }
             }
         }
 
-    // signOutIfMatching drops the stored session only if did is still the
-    // active account, so a late reauth error from a closed client cannot sign
-    // out a newly signed-in account.
-    suspend fun signOutIfMatching(did: String): Boolean = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock false
-            if (existing.did != did) return@withLock false
-            signOutLocked()
-            true
+    // signOutIfMatching drops the stored session only if both did and keyAlias
+    // still match the active account, so a late reauth error from a closed
+    // client or previous login of the same DID cannot sign out a fresh login.
+    suspend fun signOutIfMatching(did: String, keyAlias: String): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val existing = runCatching { store.loadSession() }.getOrNull() ?: return@withLock false
+                if (existing.did != did || existing.keyAlias != keyAlias) return@withLock false
+                signOutLocked()
+                true
+            }
         }
-    }
 
     // loadLocked is the spec §7 rule in one place: refresh ahead of expiry so a
     // request never fails on an expired token, keep the session through any

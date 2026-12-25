@@ -92,10 +92,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onReauthRequired(did: String) {
+    fun onReauthRequired(did: String, keyAlias: String) {
         viewModelScope.launch {
-            val signedOut = repo.signOutIfMatching(did)
-            if (signedOut || _state.value.did == did) {
+            val signedOut = repo.signOutIfMatching(did, keyAlias)
+            val current = _state.value.session
+            if (signedOut || (current?.did == did && current.keyAlias == keyAlias)) {
+                (getApplication<Application>() as? WaffleApplication)?.uploadQueueCoordinator?.onSignedOut()
                 _state.update {
                     AuthUiState(
                         loaded = true,
@@ -109,6 +111,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         _state.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
+            (getApplication<Application>() as? WaffleApplication)?.uploadQueueCoordinator?.onSignedOut()
             repo.signOut()
             _state.update { AuthUiState(loaded = true) }
         }

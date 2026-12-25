@@ -116,7 +116,7 @@ fun TodayScreen(
                 PendingUploadCard(
                     title = store.conversation(upload.conversationId)?.title ?: "Video",
                     upload = upload,
-                    onRetry = { store.retryPendingUploads() },
+                    onNudgeRetry = { store.nudgePendingUploads() },
                     onCancel = { store.cancelUpload(upload.id) },
                 )
             }
@@ -196,7 +196,7 @@ private fun SyncErrorBanner(message: String, onRetry: () -> Unit) {
 internal fun PendingUploadCard(
     title: String,
     upload: PendingUpload,
-    onRetry: () -> Unit,
+    onNudgeRetry: () -> Unit,
     onCancel: () -> Unit,
 ) {
     Surface(
@@ -219,7 +219,10 @@ internal fun PendingUploadCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val detail = when {
-                        upload.isFailed -> upload.lastError.ifBlank { "Upload failed" }
+                        upload.isFailed ->
+                            (upload.lastError.ifBlank { "Upload failed" }) + " — record again or dismiss"
+                        upload.lastError.isNotBlank() ->
+                            "Retrying (${upload.completedSteps}/${upload.totalSteps}): ${upload.lastError}"
                         upload.totalSteps > 0L ->
                             "Uploading step ${upload.completedSteps} of ${upload.totalSteps}"
                         else -> "Queued for upload"
@@ -234,10 +237,12 @@ internal fun PendingUploadCard(
                         },
                     )
                 }
-                if (upload.isFailed) {
-                    TextButton(onClick = onRetry) { Text("Retry") }
+                if (!upload.isFailed && upload.lastError.isNotBlank()) {
+                    TextButton(onClick = onNudgeRetry) { Text("Retry now") }
                 }
-                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onCancel) {
+                    Text(if (upload.isFailed) "Dismiss" else "Cancel")
+                }
             }
             if (!upload.isFailed && upload.totalSteps > 0L) {
                 LinearProgressIndicator(
