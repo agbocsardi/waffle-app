@@ -319,6 +319,150 @@ func (s *Store) MergeSeen(ids []string) error {
 	return s.MarkSeen(ids)
 }
 
+// UpsertConversation inserts or replaces conv in the cached snapshot, merges
+// any supplied people without clobbering existing hydrated fields, sets
+// ViewerDID when the cache does not have one yet, and persists atomically.
+func (s *Store) UpsertConversation(viewerDID string, conv Conversation, people ...Person) error {
+	if conv.ID == "" {
+		return errors.New("store: conversation has no ID")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.snap.Clone()
+	if next.ViewerDID == "" && viewerDID != "" {
+		next.ViewerDID = viewerDID
+	}
+	for _, p := range people {
+		if p.DID == "" {
+			continue
+		}
+		merged := false
+		for i := range next.People {
+			if next.People[i].DID != p.DID {
+				continue
+			}
+			if next.People[i].Handle == "" {
+				next.People[i].Handle = p.Handle
+			}
+			if next.People[i].DisplayName == "" {
+				next.People[i].DisplayName = p.DisplayName
+			}
+			if next.People[i].TimeZone == "" {
+				next.People[i].TimeZone = p.TimeZone
+			}
+			if next.People[i].AvatarPath == "" {
+				next.People[i].AvatarPath = p.AvatarPath
+			}
+			if next.People[i].AvatarCID == "" {
+				next.People[i].AvatarCID = p.AvatarCID
+			}
+			if next.People[i].AvatarURL == "" {
+				next.People[i].AvatarURL = p.AvatarURL
+			}
+			merged = true
+			break
+		}
+		if !merged {
+			next.People = append(next.People, p)
+		}
+	}
+
+	replaced := false
+	for i := range next.Conversations {
+		if next.Conversations[i].ID == conv.ID {
+			next.Conversations[i] = conv
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		next.Conversations = append(next.Conversations, conv)
+	}
+	if err := s.writeLocked(next, s.seen); err != nil {
+		return err
+	}
+	s.snap = next
+	s.revision++
+	return nil
+}
+
+// UpdateConversation applies mutate to the cached conversation with id and
+// persists atomically when mutate returns true. If id is not cached it is a
+// no-op.
+func (s *Store) UpdateConversation(id string, mutate func(*Conversation) bool) error {
+	if id == "" || mutate == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	idx := -1
+	for i := range s.snap.Conversations {
+		if s.snap.Conversations[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	next := s.snap.Clone()
+	if !mutate(&next.Conversations[idx]) {
+		return nil
+	}
+	if err := s.writeLocked(next, s.seen); err != nil {
+		return err
+	}
+	s.snap = next
+	s.revision++
+	return nil
+}
+
+// RemoveConversation deletes conversation id and its cached videos while
+// preserving watched video IDs. If id is not cached it is a no-op.
+func (s *Store) RemoveConversation(id string) error {
+	if id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	found := false
+	for _, conv := range s.snap.Conversations {
+		if conv.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	next := s.snap.Clone()
+	convs := make([]Conversation, 0, len(next.Conversations)-1)
+	for _, conv := range next.Conversations {
+		if conv.ID != id {
+			convs = append(convs, conv)
+		}
+	}
+	next.Conversations = convs
+
+	videos := make([]Video, 0, len(next.Videos))
+	for _, video := range next.Videos {
+		if video.ConversationID != id {
+			videos = append(videos, video)
+		}
+	}
+	next.Videos = videos
+
+	if err := s.writeLocked(next, s.seen); err != nil {
+		return err
+	}
+	s.snap = next
+	s.revision++
+	return nil
+}
+
 // writeLocked persists snap and seen, replacing the file in one rename so a
 // crash leaves either the old cache or the new one. The caller holds s.mu.
 func (s *Store) writeLocked(snap Snapshot, seen map[string]struct{}) error {

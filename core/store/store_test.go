@@ -428,3 +428,80 @@ func TestSeenIDsAndMergeSeen(t *testing.T) {
 		t.Fatalf("SeenIDs after Replace = %v", got)
 	}
 }
+
+func TestUpsertUpdateAndRemoveConversation(t *testing.T) {
+	dir := t.TempDir()
+	s := mustOpen(t, dir)
+
+	conv := Conversation{
+		ID:         "at:space/did:plc:me/app.sippy.temp.conversation/tid1",
+		Kind:       waffle.KindDirect,
+		OwnerDID:   "did:plc:me",
+		MemberDIDs: []string{"did:plc:me", "did:plc:bob"},
+		Since:      at(2026, time.January, 7, 10),
+	}
+	if err := s.UpsertConversation("did:plc:me", conv,
+		Person{DID: "did:plc:me"},
+		Person{DID: "did:plc:bob", Handle: "bob.test", DisplayName: "Bob"},
+	); err != nil {
+		t.Fatalf("UpsertConversation: %v", err)
+	}
+	got := s.Snapshot()
+	if got.ViewerDID != "did:plc:me" {
+		t.Fatalf("ViewerDID = %q, want did:plc:me", got.ViewerDID)
+	}
+	if len(got.Conversations) != 1 || got.Conversations[0].ID != conv.ID {
+		t.Fatalf("conversations = %+v", got.Conversations)
+	}
+	if len(got.People) != 2 {
+		t.Fatalf("people = %+v", got.People)
+	}
+
+	// Re-upserting replaces the conversation without duplicating and preserves hydrated person fields.
+	conv.Days = []time.Weekday{time.Monday, time.Friday}
+	if err := s.UpsertConversation("did:plc:me", conv, Person{DID: "did:plc:bob"}); err != nil {
+		t.Fatalf("UpsertConversation second: %v", err)
+	}
+	got = s.Snapshot()
+	if len(got.Conversations) != 1 || len(got.Conversations[0].Days) != 2 {
+		t.Fatalf("updated conversation = %+v", got.Conversations)
+	}
+	for _, p := range got.People {
+		if p.DID == "did:plc:bob" && (p.DisplayName != "Bob" || p.Handle != "bob.test") {
+			t.Fatalf("UpsertConversation clobbered hydrated person: %+v", p)
+		}
+	}
+
+	// UpdateConversation mutates in place and persists.
+	if err := s.UpdateConversation(conv.ID, func(c *Conversation) bool {
+		c.Title = "Updated"
+		return true
+	}); err != nil {
+		t.Fatalf("UpdateConversation: %v", err)
+	}
+	if got := s.Snapshot(); got.Conversations[0].Title != "Updated" {
+		t.Fatalf("title after UpdateConversation = %q", got.Conversations[0].Title)
+	}
+
+	// Add a video and mark seen, then remove conversation: video is gone, seen survives.
+	if err := s.AddVideo(Video{
+		ID: "v-dm-1", ConversationID: conv.ID, AuthorDID: "did:plc:bob",
+		CreatedAt: at(2026, time.January, 7, 11), MediaKind: "encrypted",
+	}); err != nil {
+		t.Fatalf("AddVideo: %v", err)
+	}
+	if err := s.MarkSeen([]string{"v-dm-1"}); err != nil {
+		t.Fatalf("MarkSeen: %v", err)
+	}
+	if err := s.RemoveConversation(conv.ID); err != nil {
+		t.Fatalf("RemoveConversation: %v", err)
+	}
+	reopened := mustOpen(t, dir)
+	after := reopened.Snapshot()
+	if len(after.Conversations) != 0 || len(after.Videos) != 0 {
+		t.Fatalf("after RemoveConversation = %+v", after)
+	}
+	if !reopened.Seen("v-dm-1") {
+		t.Fatal("RemoveConversation dropped seen state")
+	}
+}
