@@ -97,12 +97,12 @@ struct LiveIntegrationTests {
             try? KeyringStore.delete(forDID: didB)
         }
 
-        let createdA = try KeyringStore.loadOrCreate(forDID: didA)
+        let createdA = try KeyringStore.createAndSave(forDID: didA)
         let reloadedA = try #require(try KeyringStore.load(forDID: didA))
         #expect(!createdA.activeKeyID().isEmpty)
         #expect(createdA.activeKeyID() == reloadedA.activeKeyID())
 
-        let createdB = try KeyringStore.loadOrCreate(forDID: didB)
+        let createdB = try KeyringStore.createAndSave(forDID: didB)
         #expect(createdB.activeKeyID() != createdA.activeKeyID())
 
         let backupJSON = try KeyringStore.sealPassphraseBackup(forDID: didA, passphrase: "correct horse battery staple")
@@ -125,7 +125,7 @@ struct LiveIntegrationTests {
 
         let did = "did:plc:live-\(UUID().uuidString)"
         let signer = try KeychainSigner.create(kind: .software)
-        let keyring = try KeyringStore.loadOrCreate(forDID: did)
+        let keyring = try KeyringStore.createAndSave(forDID: did)
         defer {
             try? KeychainSigner.delete(keyID: signer.keyID)
             try? KeyringStore.delete(forDID: did)
@@ -361,6 +361,7 @@ struct LiveIntegrationTests {
         // Event arrives before coordinator attaches: buffered and handler NOT invoked yet.
         let event = UploadTaskCompletion(
             metadata: UploadTaskMetadata(uploadID: "job-1", stepIndex: 0),
+            taskIdentifier: 1,
             statusCode: 200,
             body: Data("{}".utf8),
             dpopNonce: "",
@@ -426,7 +427,7 @@ struct LiveIntegrationTests {
             _ = try KeyringStore.load(forDID: did)
         }
         #expect(throws: KeyringStore.StoreError.corruptedBackup) {
-            _ = try KeyringStore.loadOrCreate(forDID: did)
+            _ = try KeyringStore.load(forDID: did)
         }
 
         // Legacy two-item layout migrates cleanly into the atomic bundle.
