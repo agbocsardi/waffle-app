@@ -78,20 +78,31 @@ func (c *WaffleClient) latestLocallySeenAt(conversationID string) (time.Time, bo
 	return latest, found
 }
 
-// PushReadState writes the viewer's latest locally seen video time for
-// conversationID into their personal-space readState sidecar.
+// PushReadState computes the viewer's latest locally seen video time for
+// conversationID under the session lock and pushes it monotonically to their
+// personal-space readState sidecar (never regressing a newer pushed cursor).
 func (c *WaffleClient) PushReadState(conversationID string) error {
 	if c == nil || c.remote == nil || c.store == nil {
 		return errors.New("mobile: client has no signed-in session")
 	}
-	latest, ok := c.latestLocallySeenAt(conversationID)
-	if !ok {
-		return nil
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	return c.runOp(ctx, func(r *remoteClient) error {
-		return r.engine(nil).PushReadState(ctx, r.account, conversationID, "", latest)
+		latest, ok := c.latestLocallySeenAt(conversationID)
+		if !ok {
+			return nil
+		}
+		if prev, hasPrev := r.lastPushedReadState[conversationID]; hasPrev && !latest.After(prev) {
+			return nil
+		}
+		if err := r.engine(nil).PushReadState(ctx, r.account, conversationID, "", latest); err != nil {
+			return err
+		}
+		r.lastPushedReadState[conversationID] = latest
+		return nil
 	})
 }
 

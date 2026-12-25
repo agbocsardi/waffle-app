@@ -188,13 +188,17 @@ func ResolveSettings(entries []MemberSettings) (SettingsRecord, bool) {
 }
 
 // BookmarkRecord is app.sippy.temp.bookmark (rkey: tid) inside the user's
-// personal space.
+// personal space. Kind, PeerDID and MemberDIDs are optional metadata preserved
+// across restarts and withdrawals so 1:1 identity and group hints stay coherent.
 type BookmarkRecord struct {
-	Type     string `json:"$type"`
-	Space    string `json:"space"`
-	JoinedAt string `json:"joinedAt"`
-	Muted    bool   `json:"muted,omitempty"`
-	Archived bool   `json:"archived,omitempty"`
+	Type       string   `json:"$type"`
+	Space      string   `json:"space"`
+	JoinedAt   string   `json:"joinedAt"`
+	Muted      bool     `json:"muted,omitempty"`
+	Archived   bool     `json:"archived,omitempty"`
+	Kind       Kind     `json:"kind,omitempty"`
+	PeerDID    string   `json:"peerDid,omitempty"`
+	MemberDIDs []string `json:"memberDids,omitempty"`
 }
 
 // Validate checks BookmarkRecord against the lexicon constraints.
@@ -207,6 +211,20 @@ func (b BookmarkRecord) Validate() error {
 	}
 	if _, err := time.Parse(time.RFC3339Nano, b.JoinedAt); err != nil {
 		return fmt.Errorf("waffle: bookmark joinedAt: %w", err)
+	}
+	if b.Kind != "" && b.Kind != KindDirect && b.Kind != KindGroup {
+		return fmt.Errorf("waffle: invalid bookmark kind %q", b.Kind)
+	}
+	if b.PeerDID != "" && !IsValidDID(b.PeerDID) {
+		return fmt.Errorf("waffle: invalid bookmark peerDid %q", b.PeerDID)
+	}
+	if len(b.MemberDIDs) > 500 {
+		return fmt.Errorf("waffle: bookmark memberDids length %d > 500", len(b.MemberDIDs))
+	}
+	for _, did := range b.MemberDIDs {
+		if !IsValidDID(did) {
+			return fmt.Errorf("waffle: invalid bookmark memberDid %q", did)
+		}
 	}
 	return nil
 }

@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
-	"tangled.org/agbocsardi.com/sippy/core/atproto/identity"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
@@ -56,18 +56,16 @@ type Listener interface {
 type remoteClient struct {
 	mu sync.Mutex
 
-	session     *Session
-	listener    Listener
-	httpClient  *http.Client
-	oauth       *oauth.Client
-	pds         *spaces.Client
-	spaceSigner spaces.RequestSigner
-	account     spaces.Account
-	prover      *dpop.Prover
-	dpopSigner  dpop.Signer
-	keyringMu   sync.RWMutex
-	keyring     *Keyring
-	closeOnce   sync.Once
+	coord               *SessionCoordinator
+	ownsCoord           bool
+	listener            Listener
+	spaceSigner         spaces.RequestSigner
+	account             spaces.Account
+	groupHost           string
+	lastPushedReadState map[string]time.Time
+	keyringMu           sync.RWMutex
+	keyring             *Keyring
+	closeOnce           sync.Once
 }
 
 func cloneSession(s *Session) *Session {
@@ -102,51 +100,48 @@ func oauthConfigForSession(session *Session) oauth.ClientConfig {
 	return fallback
 }
 
-// NewWaffleClient opens the cache and wires a signed-in session's OAuth
-// refresher, SSRF-guarded transport, DID resolver, space client, request
-// signer and optional Listener. Close releases network resources.
+// NewWaffleClient opens the cache (resetting it if bound to a different
+// account DID) and wires a signed-in session's OAuth refresher, SSRF-guarded
+// transport, DID resolver, space client, request signer and optional Listener.
+// Close releases network resources.
 func NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*WaffleClient, error) {
-	if session == nil {
-		return nil, errors.New("mobile: NewWaffleClient needs a session")
-	}
-	switch {
-	case strings.TrimSpace(session.DID) == "":
-		return nil, errors.New("mobile: session is missing its DID")
-	case strings.TrimSpace(session.PDSURL) == "":
-		return nil, errors.New("mobile: session is missing its PDS URL")
-	case strings.TrimSpace(session.Issuer) == "":
-		return nil, errors.New("mobile: session is missing its issuer")
-	case strings.TrimSpace(session.ClientID) == "":
-		return nil, errors.New("mobile: session is missing its client id")
-	case strings.TrimSpace(session.AccessToken) == "":
-		return nil, errors.New("mobile: session is missing its access token")
-	}
-	adapter, err := newSignerAdapter(signer)
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, listener, syncHTTPClientBuilder)
 	if err != nil {
 		return nil, err
+	}
+	client, err := newWaffleClientWithCoordinator(coord, true, cacheDir, listener)
+	if err != nil {
+		coord.Close()
+		return nil, err
+	}
+	return client, nil
+}
+
+// NewWaffleClientWithCoordinator opens the cache (resetting it if bound to a
+// different account DID) and shares coord's single refresh authority and DPoP
+// prover with UploadManager and ProfileClient.
+func NewWaffleClientWithCoordinator(coord *SessionCoordinator, cacheDir string, listener Listener) (*WaffleClient, error) {
+	if coord == nil {
+		return nil, errors.New("mobile: NewWaffleClientWithCoordinator needs a SessionCoordinator")
+	}
+	return newWaffleClientWithCoordinator(coord, false, cacheDir, listener)
+}
+
+func newWaffleClientWithCoordinator(coord *SessionCoordinator, ownsCoord bool, cacheDir string, listener Listener) (*WaffleClient, error) {
+	sess := coord.Session()
+	if sess == nil {
+		return nil, errors.New("mobile: coordinator has no session")
 	}
 	cache, err := store.Open(cacheDir)
 	if err != nil {
 		return nil, err
 	}
-
-	opts, plcURL := devNetworkConfig()
-	httpClient, err := syncHTTPClientBuilder(opts)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build sync transport: %w", err)
+	if snap := cache.Snapshot(); snap.ViewerDID != sess.DID &&
+		(snap.ViewerDID != "" || len(snap.Conversations) > 0 || len(snap.Videos) > 0 || len(snap.People) > 0 || len(cache.SeenIDs()) > 0) {
+		if err := cache.ResetForViewer(sess.DID); err != nil {
+			return nil, fmt.Errorf("mobile: reset cache for account switch: %w", err)
+		}
 	}
-	resolver, err := identity.NewResolver(httpClient, plcURL)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build sync resolver: %w", err)
-	}
-	cfg := oauthConfigForSession(session)
-	oauthClient := &oauth.Client{
-		HTTP:       httpClient,
-		ResolveDID: resolver.PDSEndpoint,
-		Config:     cfg,
-		LookupTXT:  lookupTXT,
-	}
-	pds := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
 	key, err := dpop.GenerateKey()
 	if err != nil {
 		return nil, fmt.Errorf("mobile: generate space request key: %w", err)
@@ -155,35 +150,25 @@ func NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, liste
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build space request signer: %w", err)
 	}
-	prover, err := dpop.NewProverWithSigner(adapter)
-	if err != nil {
-		return nil, fmt.Errorf("mobile: build DPoP prover: %w", err)
-	}
-	if session.DPoPNonce != "" {
-		prover.SetNonce(session.Issuer, session.DPoPNonce)
-	}
 	acct := spaces.Account{
-		DID:       session.DID,
-		PDS:       session.PDSURL,
-		AccessJWT: session.AccessToken,
-		DPoP:      prover,
+		DID:       sess.DID,
+		PDS:       sess.PDSURL,
+		AccessJWT: sess.AccessToken,
+		DPoP:      coord.prover,
 	}
 	remote := &remoteClient{
-		session:     cloneSession(session),
-		listener:    listener,
-		httpClient:  httpClient,
-		oauth:       oauthClient,
-		pds:         pds,
-		spaceSigner: spaceSigner,
-		account:     acct,
-		prover:      prover,
-		dpopSigner:  adapter,
+		coord:               coord,
+		ownsCoord:           ownsCoord,
+		listener:            listener,
+		spaceSigner:         spaceSigner,
+		account:             acct,
+		lastPushedReadState: make(map[string]time.Time),
 	}
 	return &WaffleClient{
 		store:    cache,
 		cacheDir: cacheDir,
 		remote:   remote,
-		social:   &social.Client{HTTP: httpClient, BaseURL: social.PublicAppView},
+		social:   &social.Client{HTTP: coord.httpClient, BaseURL: social.PublicAppView},
 	}, nil
 }
 
@@ -192,12 +177,40 @@ func (r *remoteClient) close() {
 		return
 	}
 	r.closeOnce.Do(func() {
-		if r.httpClient != nil {
-			if closer, ok := r.httpClient.Transport.(interface{ CloseIdleConnections() }); ok {
-				closer.CloseIdleConnections()
-			}
+		if r.ownsCoord && r.coord != nil {
+			r.coord.Close()
 		}
 	})
+}
+
+// UpdateSession adopts an externally rotated session if expectedRefreshToken
+// matches the current refresh token (CAS-safe).
+func (c *WaffleClient) UpdateSession(expectedRefreshToken string, next *Session) (bool, error) {
+	if c == nil || c.remote == nil || c.remote.coord == nil {
+		return false, errors.New("mobile: client has no signed-in session")
+	}
+	return c.remote.coord.UpdateSession(expectedRefreshToken, next)
+}
+
+// SetGroupHost configures the atgrp group host origin (https://...) used for
+// creating and managing named group conversations. Passing an empty string
+// clears the group host.
+func (c *WaffleClient) SetGroupHost(hostURL string) error {
+	if c == nil || c.remote == nil {
+		return errors.New("mobile: client has no signed-in session")
+	}
+	trimmed := strings.TrimSpace(hostURL)
+	if trimmed != "" {
+		origin, err := uploadPDSOrigin(trimmed)
+		if err != nil {
+			return fmt.Errorf("mobile: invalid group host: %w", err)
+		}
+		trimmed = origin
+	}
+	c.remote.mu.Lock()
+	c.remote.groupHost = trimmed
+	c.remote.mu.Unlock()
+	return nil
 }
 
 // AttachKeyring attaches the user's unlocked PQ account keyring so publishing
@@ -239,49 +252,6 @@ func (k *Keyring) activeRecipient(did string) (groupkeys.Recipient, bool) {
 	return groupkeys.Recipient{}, false
 }
 
-// refreshIfNeededLocked rotates tokens when the session is expired or within
-// 60 seconds of expiry. It returns a copy of the new session when rotation
-// happened, so the caller can notify the Listener after unlocking.
-func (r *remoteClient) refreshIfNeededLocked(ctx context.Context) (*Session, error) {
-	if r.session == nil {
-		return nil, errors.New("mobile: no session")
-	}
-	if r.session.AccessToken != "" && r.session.ExpiresAtUnix > time.Now().Add(refreshSkew).Unix() {
-		return nil, nil
-	}
-	if strings.TrimSpace(r.session.RefreshToken) == "" || strings.TrimSpace(r.session.Issuer) == "" ||
-		strings.TrimSpace(r.session.ClientID) == "" {
-		return nil, fmt.Errorf("mobile: session cannot be refreshed: %w", oauth.ErrReauthRequired)
-	}
-	tokens, err := r.oauth.RefreshWithSigner(ctx, r.session.DID, r.session.Issuer, r.session.ClientID,
-		r.session.RefreshToken, r.dpopSigner, r.session.DPoPNonce)
-	if err != nil {
-		return nil, err
-	}
-	next := sessionOf(tokens, r.session.ClientID)
-	if next.Scope == "" {
-		next.Scope = r.session.Scope
-	}
-	r.session = next
-	r.account.AccessJWT = next.AccessToken
-	if next.DPoPNonce != "" {
-		r.prover.SetNonce(next.Issuer, next.DPoPNonce)
-	}
-	return cloneSession(next), nil
-}
-
-func (r *remoteClient) notifySession(s *Session) {
-	if s == nil {
-		return
-	}
-	r.mu.Lock()
-	listener := r.listener
-	r.mu.Unlock()
-	if listener != nil {
-		listener.SessionChanged(cloneSession(s))
-	}
-}
-
 func (c *WaffleClient) notifyData(scope string) {
 	if c == nil || c.remote == nil {
 		return
@@ -299,22 +269,25 @@ func (c *WaffleClient) runOp(ctx context.Context, fn func(r *remoteClient) error
 		return errors.New("mobile: client has no signed-in session")
 	}
 	r := c.remote
-	r.mu.Lock()
-	changed, err := r.refreshIfNeededLocked(ctx)
-	if err != nil {
+	return r.coord.retrySpaces(ctx, r.listener, func(acct spaces.Account) error {
+		r.mu.Lock()
+		r.account = acct
+		err := fn(r)
 		r.mu.Unlock()
 		return err
-	}
-	err = fn(r)
-	r.mu.Unlock()
-	if changed != nil {
-		r.notifySession(changed)
-	}
-	return err
+	})
 }
 
 func (r *remoteClient) engine(known map[string][]string) *waffle.SyncEngine {
-	engine := waffle.NewSyncEngine(r.pds, nil, r.spaceSigner)
+	var grpClient *groups.Client
+	if r.groupHost != "" {
+		grpClient = &groups.Client{
+			HTTP:   r.coord.httpClient,
+			Spaces: r.coord.pds,
+			Host:   r.groupHost,
+		}
+	}
+	engine := waffle.NewSyncEngine(r.coord.pds, grpClient, r.spaceSigner)
 	engine.KnownMembers = known
 	return engine
 }
@@ -340,34 +313,45 @@ func (c *WaffleClient) memberHints(conversationID string) []string {
 
 // Sync refreshes the session when needed, pulls the viewer's personal space
 // and bookmarked conversations, merges remote read state, replaces the cache
-// snapshot, and notifies Listener.DataChanged("all").
+// snapshot under the session serialization lock so concurrent lifecycle
+// mutations cannot be overwritten out of order, and notifies
+// Listener.DataChanged("all") outside the lock.
 func (c *WaffleClient) Sync() error {
 	if c == nil || c.remote == nil || c.store == nil {
 		return errors.New("mobile: client has no signed-in session")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), syncTimeout)
 	defer cancel()
-	var result *waffle.SyncResult
 	r := c.remote
-	r.mu.Lock()
-	changed, err := r.refreshIfNeededLocked(ctx)
-	if err == nil {
+	err := r.coord.retrySpaces(ctx, r.listener, func(acct spaces.Account) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.account = acct
 		engine := r.engine(c.knownMembersBySpace())
 		engine.Social = c.social
-		result, err = engine.Sync(ctx, r.account)
-	}
-	r.mu.Unlock()
-	if changed != nil {
-		r.notifySession(changed)
-	}
+		result, err := engine.Sync(ctx, acct)
+		if err != nil {
+			return err
+		}
+		return c.store.ReplaceWithSeen(result.Snapshot, result.Seen)
+	})
 	if err != nil {
-		return err
-	}
-	if err := c.store.ReplaceWithSeen(result.Snapshot, result.Seen); err != nil {
 		return err
 	}
 	c.notifyData("all")
 	return nil
+}
+
+// IsPermissionDenied reports whether err failed because the caller's role or
+// conversation kind does not allow the requested lifecycle operation.
+func IsPermissionDenied(err error) bool {
+	return errors.Is(err, waffle.ErrPermissionDenied)
+}
+
+// IsGroupHostRequired reports whether err failed because an atgrp group host
+// could not be resolved or configured for a group-owned conversation.
+func IsGroupHostRequired(err error) bool {
+	return errors.Is(err, waffle.ErrGroupHostRequired)
 }
 
 func daysFromMask(daysMask int64) []int {
@@ -380,6 +364,16 @@ func daysFromMask(daysMask int64) []int {
 	return days
 }
 
+func weekdaysFromMask(daysMask int64) []time.Weekday {
+	var days []time.Weekday
+	for day := int64(0); day <= 6; day++ {
+		if daysMask&(int64(1)<<uint(day)) != 0 {
+			days = append(days, time.Weekday(day))
+		}
+	}
+	return days
+}
+
 func settingsDays(rec waffle.SettingsRecord) []int {
 	if len(rec.Days) == 0 {
 		return nil
@@ -387,18 +381,255 @@ func settingsDays(rec waffle.SettingsRecord) []int {
 	return append([]int(nil), rec.Days...)
 }
 
+func resolveMemberDID(ctx context.Context, r *remoteClient, handleOrDID, op string) (did, handle string, err error) {
+	input := strings.TrimSpace(handleOrDID)
+	if input == "" {
+		return "", "", fmt.Errorf("mobile: %s needs a handle or DID", op)
+	}
+	if strings.HasPrefix(strings.ToLower(input), "did:") {
+		if !waffle.IsValidDID(input) {
+			return "", "", fmt.Errorf("mobile: %s received invalid DID %q", op, input)
+		}
+		return input, "", nil
+	}
+	resolved, _, err := r.coord.oauth.ResolveHandle(ctx, input)
+	if err != nil {
+		return "", "", err
+	}
+	if !waffle.IsValidDID(resolved) {
+		return "", "", fmt.Errorf("mobile: %s did not resolve to a valid DID", op)
+	}
+	return resolved, input, nil
+}
+
+func (c *WaffleClient) conversationViewByID(id string) *Conversation {
+	view := c.snapshotView()
+	conv, ok := view.convs[id]
+	if !ok {
+		return nil
+	}
+	return view.conversation(conv)
+}
+
 // CreateGroup creates a conversation space with shared settings and a
-// personal-space bookmark, returning its space URI.
+// personal-space bookmark, updates the local cache, notifies Listener, and
+// returns its space URI.
 func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
 	var id string
 	err := c.runOp(ctx, func(r *remoteClient) error {
+		days := daysFromMask(int64(daysMask))
+		known := make(map[string]bool)
+		for _, conv := range c.store.Snapshot().Conversations {
+			known[conv.ID] = true
+		}
+		engine := r.engine(nil)
+		// Reconcile a previous attempt whose remote CreateSpace succeeded but
+		// whose local cache write failed, so retrying CreateGroup never creates
+		// a duplicate remote conversation.
+		if existing, found, rerr := engine.FindCreatedGroup(ctx, r.account, title, days, known); rerr != nil {
+			return rerr
+		} else if found {
+			id = existing.ID
+			people := []snapshot.Person{{DID: r.account.DID}}
+			for _, did := range existing.MemberDIDs {
+				if did != "" && did != r.account.DID {
+					people = append(people, snapshot.Person{DID: did})
+				}
+			}
+			return c.store.UpsertConversation(r.account.DID, existing, people...)
+		}
 		var err error
-		id, err = r.engine(nil).CreateConversationSpace(ctx, r.account, title, daysFromMask(int64(daysMask)))
+		id, err = engine.CreateConversationSpace(ctx, r.account, title, days)
+		if err != nil {
+			return err
+		}
+		ownerDID, _, ok := waffle.ParseConversationSpace(id)
+		if !ok {
+			ownerDID = r.account.DID
+		}
+		conv := snapshot.Conversation{
+			ID:         id,
+			Kind:       waffle.KindGroup,
+			Title:      waffle.CreateTitle(title),
+			OwnerDID:   ownerDID,
+			MemberDIDs: []string{r.account.DID},
+			Days:       weekdaysFromMask(int64(daysMask)),
+			Since:      time.Now().UTC(),
+		}
+		return c.store.UpsertConversation(r.account.DID, conv, snapshot.Person{DID: r.account.DID})
+	})
+	if err != nil {
+		return "", err
+	}
+	c.notifyData(id)
+	return id, nil
+}
+
+// StartDirect opens or creates the single 1:1 conversation with handleOrDID by
+// checking the viewer's authoritative personal-space bookmarks first (so
+// deduplication holds even on an empty cache or after peer withdrawal).
+func (c *WaffleClient) StartDirect(handleOrDID string) (*Conversation, error) {
+	if strings.TrimSpace(handleOrDID) == "" {
+		return nil, errors.New("mobile: StartDirect needs a handle or DID")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	var convID string
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		peerDID, peerHandle, err := resolveMemberDID(ctx, r, handleOrDID, "StartDirect")
+		if err != nil {
+			return err
+		}
+		conv, err := r.engine(nil).StartDirectSpace(ctx, r.account, peerDID, nil)
+		if err != nil {
+			return err
+		}
+		if err := c.store.UpsertConversation(r.account.DID, conv,
+			snapshot.Person{DID: r.account.DID},
+			snapshot.Person{DID: peerDID, Handle: peerHandle},
+		); err != nil {
+			return err
+		}
+		convID = conv.ID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.notifyData(convID)
+	conv := c.conversationViewByID(convID)
+	if conv == nil {
+		return nil, errors.New("mobile: direct conversation is missing from the cache")
+	}
+	return conv, nil
+}
+
+// Accept joins a conversation space by URI after verifying real access on the
+// owner's PDS or atgrp group host, bookmarks it in the viewer's personal space
+// (preserving preferences such as Muted), updates the local cache, notifies
+// Listener, and returns the conversation.
+func (c *WaffleClient) Accept(conversationID string) (*Conversation, error) {
+	return c.AcceptWithHints(conversationID, nil)
+}
+
+// AcceptWithHints behaves like Accept and accepts optional out-of-band member
+// DID hints for non-atgrp group spaces where non-owners cannot list members.
+func (c *WaffleClient) AcceptWithHints(conversationID string, memberDIDs *StringList) (*Conversation, error) {
+	if strings.TrimSpace(conversationID) == "" {
+		return nil, errors.New("mobile: Accept needs a conversation space URI")
+	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
+	var hints []string
+	hints = append(hints, c.memberHints(conversationID)...)
+	if memberDIDs != nil {
+		for i := 0; i < memberDIDs.Len(); i++ {
+			hints = append(hints, memberDIDs.Get(i))
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	var canonicalID string
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		conv, err := r.engine(nil).AcceptInvitationWithHints(ctx, r.account, conversationID, hints)
+		if err != nil {
+			return err
+		}
+		canonicalID = conv.ID
+		people := make([]snapshot.Person, 0, len(conv.MemberDIDs))
+		for _, did := range conv.MemberDIDs {
+			people = append(people, snapshot.Person{DID: did})
+		}
+		return c.store.UpsertConversation(r.account.DID, conv, people...)
+	})
+	if err != nil {
+		return nil, err
+	}
+	c.notifyData(canonicalID)
+	conv := c.conversationViewByID(canonicalID)
+	if conv == nil {
+		return nil, errors.New("mobile: accepted conversation is missing from the cache")
+	}
+	return conv, nil
+}
+
+// PublishDeclaration publishes the attached Keyring's public
+// app.sippy.temp.declaration record (rkey: self) to the viewer's public repo.
+func (c *WaffleClient) PublishDeclaration() error {
+	if c == nil || c.remote == nil {
+		return errors.New("mobile: client has no signed-in session")
+	}
+	kr := c.remote.currentKeyring()
+	if kr == nil {
+		return errors.New("mobile: PublishDeclaration needs an attached keyring")
+	}
+	rec := waffle.DeclarationRecord{
+		Type: waffle.CollectionDeclaration,
+		Keys: kr.publicEntries(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	return c.runOp(ctx, func(r *remoteClient) error {
+		return r.engine(nil).PublishDeclaration(ctx, r.account, rec)
+	})
+}
+
+// PublishMemberKey publishes the attached Keyring's in-space
+// app.sippy.temp.memberKey record (rkey: self) inside conversationID.
+func (c *WaffleClient) PublishMemberKey(conversationID string) error {
+	if c == nil || c.remote == nil {
+		return errors.New("mobile: client has no signed-in session")
+	}
+	kr := c.remote.currentKeyring()
+	if kr == nil {
+		return errors.New("mobile: PublishMemberKey needs an attached keyring")
+	}
+	rec := waffle.MemberKeyRecord{
+		Type: waffle.CollectionMemberKey,
+		Keys: kr.publicEntries(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	return c.runOp(ctx, func(r *remoteClient) error {
+		return r.engine(nil).PublishMemberKey(ctx, r.account, conversationID, rec)
+	})
+}
+
+// PublishKeyBackup validates and stores a sealed app.sippy.temp.keyBackup
+// record JSON in the viewer's personal space.
+func (c *WaffleClient) PublishKeyBackup(backupJSON []byte) error {
+	var rec waffle.KeyBackupRecord
+	if err := json.Unmarshal(backupJSON, &rec); err != nil {
+		return fmt.Errorf("mobile: decode keyBackup JSON: %w", err)
+	}
+	if err := rec.Validate(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	return c.runOp(ctx, func(r *remoteClient) error {
+		return r.engine(nil).PutKeyBackup(ctx, r.account, rec)
+	})
+}
+
+// FetchKeyBackup reads and validates the viewer's sealed
+// app.sippy.temp.keyBackup record JSON from their personal space.
+func (c *WaffleClient) FetchKeyBackup() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	var rec waffle.KeyBackupRecord
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		var err error
+		rec, err = r.engine(nil).GetKeyBackup(ctx, r.account)
 		return err
 	})
-	return id, err
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(rec)
 }
 
 func (c *WaffleClient) updateConversation(conversationID string, mutate func(waffle.SettingsRecord, bool) (string, []int)) error {
@@ -416,57 +647,270 @@ func (c *WaffleClient) updateConversation(conversationID string, mutate func(waf
 	})
 }
 
-// Rename changes a conversation's shared title while preserving its days.
+// Rename changes a group conversation's shared title while preserving its
+// days. Only the owner of a group may rename it.
 func (c *WaffleClient) Rename(conversationID, title string) error {
-	newTitle, ok := waffle.RenameTitle(title)
-	if !ok {
+	if _, ok := waffle.RenameTitle(title); !ok {
 		return errors.New("mobile: Rename needs a non-blank title of at most 100 characters")
 	}
-	return c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
-		return newTitle, settingsDays(current)
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		rec, err := r.engine(nil).RenameConversation(ctx, r.account, conversationID, title, c.memberHints(conversationID))
+		if err != nil {
+			return err
+		}
+		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+			conv.Title = rec.Title
+			return true
+		})
 	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
 }
 
 // SetDays changes a conversation's shared weekday schedule while preserving
 // its title. daysMask uses bit 0 Sunday through bit 6 Saturday.
 func (c *WaffleClient) SetDays(conversationID string, daysMask int) error {
-	return c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
-		return current.Title, daysFromMask(int64(daysMask))
-	})
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
+	days := daysFromMask(int64(daysMask))
+	if err := c.updateConversation(conversationID, func(current waffle.SettingsRecord, _ bool) (string, []int) {
+		return current.Title, days
+	}); err != nil {
+		return err
+	}
+	weekdays := weekdaysFromMask(int64(daysMask))
+	if err := c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+		conv.Days = weekdays
+		return true
+	}); err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
 }
 
 // Invite adds a member by DID or resolves a handle first, then grants read
-// and write space access.
+// and write space access. Only the owner of a group may invite.
 func (c *WaffleClient) Invite(conversationID, handleOrDID string) error {
-	input := strings.TrimSpace(handleOrDID)
-	if input == "" {
+	if strings.TrimSpace(handleOrDID) == "" {
 		return errors.New("mobile: Invite needs a handle or DID")
+	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
-	return c.runOp(ctx, func(r *remoteClient) error {
-		did := input
-		if !strings.HasPrefix(strings.ToLower(did), "did:") {
-			resolved, _, err := r.oauth.ResolveHandle(ctx, input)
-			if err != nil {
-				return err
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		did, handle, err := resolveMemberDID(ctx, r, handleOrDID, "Invite")
+		if err != nil {
+			return err
+		}
+		if err := r.engine(nil).InviteMember(ctx, r.account, conversationID, did); err != nil {
+			return err
+		}
+		snap := c.store.Snapshot()
+		for _, conv := range snap.Conversations {
+			if conv.ID != conversationID {
+				continue
 			}
-			did = resolved
+			has := false
+			for _, existing := range conv.MemberDIDs {
+				if existing == did {
+					has = true
+					break
+				}
+			}
+			if !has {
+				conv.MemberDIDs = append(conv.MemberDIDs, did)
+			}
+			return c.store.UpsertConversation(r.account.DID, conv, snapshot.Person{DID: did, Handle: handle})
 		}
-		if !strings.HasPrefix(strings.ToLower(did), "did:") {
-			return errors.New("mobile: Invite did not resolve to a DID")
-		}
-		return r.engine(nil).InviteMember(ctx, r.account, conversationID, did)
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
 }
 
-// Leave removes the viewer's bookmark and read state for a conversation.
-func (c *WaffleClient) Leave(conversationID string) error {
+// Remove revokes another member's access to a group conversation. Only the
+// owner of a group may remove another member; a 1:1 owner cannot remove the peer.
+func (c *WaffleClient) Remove(conversationID, handleOrDID string) error {
+	if strings.TrimSpace(handleOrDID) == "" {
+		return errors.New("mobile: Remove needs a handle or DID")
+	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
 	defer cancel()
-	return c.runOp(ctx, func(r *remoteClient) error {
-		return r.engine(nil).LeaveConversation(ctx, r.account, conversationID, "")
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		did, _, err := resolveMemberDID(ctx, r, handleOrDID, "Remove")
+		if err != nil {
+			return err
+		}
+		if err := r.engine(nil).RemoveMember(ctx, r.account, conversationID, did); err != nil {
+			// If remote already removed did (e.g. retry after local cache write
+			// failure), still reconcile the stale local cache entry if present.
+			if !errors.Is(err, spaces.ErrNotFound) || !c.cachedHasMember(conversationID, did) {
+				return err
+			}
+		}
+		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+			filtered := make([]string, 0, len(conv.MemberDIDs))
+			removed := false
+			for _, m := range conv.MemberDIDs {
+				if m == did {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			if !removed {
+				return false
+			}
+			conv.MemberDIDs = filtered
+			return true
+		})
 	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
+}
+
+func (c *WaffleClient) cachedHasMember(conversationID, did string) bool {
+	snap := c.store.Snapshot()
+	for _, conv := range snap.Conversations {
+		if conv.ID != conversationID {
+			continue
+		}
+		for _, m := range conv.MemberDIDs {
+			if m == did {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Withdraw cancels an invitation by revoking the invitee's space access on
+// either a group or a 1:1 conversation owned by the viewer.
+func (c *WaffleClient) Withdraw(conversationID, handleOrDID string) error {
+	if strings.TrimSpace(handleOrDID) == "" {
+		return errors.New("mobile: Withdraw needs a handle or DID")
+	}
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		did, _, err := resolveMemberDID(ctx, r, handleOrDID, "Withdraw")
+		if err != nil {
+			return err
+		}
+		if err := r.engine(nil).WithdrawInvitation(ctx, r.account, conversationID, did); err != nil {
+			if !errors.Is(err, spaces.ErrNotFound) || !c.cachedHasMember(conversationID, did) {
+				return err
+			}
+		}
+		return c.store.UpdateConversation(conversationID, func(conv *store.Conversation) bool {
+			filtered := make([]string, 0, len(conv.MemberDIDs))
+			removed := false
+			for _, m := range conv.MemberDIDs {
+				if m == did {
+					removed = true
+					continue
+				}
+				filtered = append(filtered, m)
+			}
+			if !removed {
+				return false
+			}
+			conv.MemberDIDs = filtered
+			return true
+		})
+	})
+	if err != nil {
+		return err
+	}
+	c.notifyData(conversationID)
+	return nil
+}
+
+func (r *remoteClient) groupClientFor(ctx context.Context, ownerDID string) (*groups.Client, error) {
+	if r.groupHost != "" {
+		return &groups.Client{HTTP: r.coord.httpClient, Spaces: r.coord.pds, Host: r.groupHost}, nil
+	}
+	if r.coord.pds.Resolve == nil {
+		return nil, waffle.ErrGroupHostRequired
+	}
+	origin, err := r.coord.pds.Resolve(ctx, ownerDID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", waffle.ErrGroupHostRequired, err)
+	}
+	return &groups.Client{HTTP: r.coord.httpClient, Spaces: r.coord.pds, Host: origin}, nil
+}
+
+// Leave removes the viewer's bookmark and read state for a conversation and
+// drops it from the local cache. Only non-owner members may leave.
+func (c *WaffleClient) Leave(conversationID string) error {
+	if canonical, ok := waffle.CanonicalConversationSpace(conversationID); ok {
+		conversationID = canonical
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	err := c.runOp(ctx, func(r *remoteClient) error {
+		ownerDID, _, validSpace := waffle.ParseConversationSpace(conversationID)
+		cachedConv := c.conversationViewByID(conversationID)
+		if err := r.engine(nil).LeaveConversation(ctx, r.account, conversationID, ""); err != nil {
+			// If a previous Leave succeeded remotely (deleted LeaveGroup + bookmark)
+			// and only the local store RemoveConversation failed, reconcile the
+			// stale cache entry on retry when the viewer is not the owner.
+			if !(errors.Is(err, waffle.ErrPermissionDenied) && validSpace && cachedConv != nil && ownerDID != r.account.DID) {
+				return err
+			}
+			// Verify we are not an atgrp owner/admin before reconciling. A
+			// forbidden or not-found lookup means the viewer is no longer a
+			// member (or the group is gone), so the stale cache entry is safe
+			// to drop; other lookup errors fail closed.
+			grp, gerr := r.groupClientFor(ctx, ownerDID)
+			if gerr != nil {
+				return err
+			}
+			info, gerr := grp.GetGroup(ctx, r.account, ownerDID)
+			if gerr == nil {
+				// Any active role means the remote leave/removal did not
+				// actually complete; only an empty role list is the
+				// retry-after-remote-success state safe to reconcile.
+				for _, role := range info.ViewerRoles {
+					if strings.TrimSpace(role) != "" {
+						return err
+					}
+				}
+			} else if !errors.Is(gerr, spaces.ErrForbidden) && !errors.Is(gerr, spaces.ErrNotFound) {
+				return err
+			}
+		}
+		return c.store.RemoveConversation(conversationID)
+	})
+	if err != nil {
+		return err
+	}
+	c.notifyData("all")
+	return nil
 }
 
 func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
@@ -532,9 +976,11 @@ func (c *WaffleClient) PublishEncryptedMedia(conversationID, stagingDir string, 
 	if c == nil || c.remote == nil || c.store == nil {
 		return nil, errors.New("mobile: client has no signed-in session")
 	}
-	if _, _, ok := waffle.ParseConversationSpace(conversationID); !ok {
+	canonical, ok := waffle.CanonicalConversationSpace(conversationID)
+	if !ok {
 		return nil, fmt.Errorf("mobile: invalid conversation space URI %q", conversationID)
 	}
+	conversationID = canonical
 	initData, segments, durations, err := readStagingMedia(stagingDir)
 	if err != nil {
 		return nil, err

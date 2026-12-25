@@ -208,6 +208,105 @@ func (c *ProfileClient) SaveProfile(session *Session, signer DPoPSigner, display
 	return profile, nil
 }
 
+// SaveProfileWithCoordinator refreshes the session via coord when needed,
+// shares coord's DPoP prover (including automatic nonce retries), and saves
+// the user's public app.sippy.temp.profile record.
+//
+// Avatar semantics:
+//   - len(avatarBytes) > 0: upload new avatar and replace.
+//   - len(avatarBytes) == 0 && removeAvatar: explicitly clear the avatar.
+//   - len(avatarBytes) == 0 && !removeAvatar: preserve any existing published avatar.
+func (c *ProfileClient) SaveProfileWithCoordinator(coord *SessionCoordinator, displayName, timeZone string, avatarBytes []byte, avatarMime string, removeAvatar bool) (*Profile, error) {
+	if c == nil || c.spaces == nil {
+		return nil, errors.New("mobile: profile client is not initialized")
+	}
+	if coord == nil {
+		return nil, fmt.Errorf("mobile: session coordinator is required: %w", oauth.ErrInvalidInput)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), profileTimeout)
+	defer cancel()
+
+	_, sess, err := coord.ensureAccount(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	did := sess.DID
+
+	updatedAt := time.Now().UTC().Truncate(time.Second)
+	rec := waffle.ProfileRecord{
+		Type:        waffle.ProfileCollection,
+		DisplayName: strings.TrimSpace(displayName),
+		TimeZone:    strings.TrimSpace(timeZone),
+		UpdatedAt:   updatedAt.Format(time.RFC3339),
+	}
+	if len(avatarBytes) > 0 {
+		if int64(len(avatarBytes)) > waffle.MaxProfileAvatarBytes {
+			return nil, fmt.Errorf("mobile: avatar exceeds %d bytes: %w", waffle.MaxProfileAvatarBytes, oauth.ErrInvalidInput)
+		}
+		cid, err := blob.CIDForRaw(bytes.NewReader(avatarBytes))
+		if err != nil {
+			return nil, fmt.Errorf("mobile: compute avatar CID: %w", err)
+		}
+		ref := spaces.BlobRef{Type: "blob", MimeType: avatarMime, Size: int64(len(avatarBytes))}
+		ref.Ref.Link = cid
+		rec.Avatar = &ref
+	} else if !removeAvatar {
+		var existing waffle.ProfileRecord
+		if _, err := c.spaces.GetPublicRecord(ctx, did, waffle.ProfileCollection, waffle.ProfileRKey, &existing); err == nil {
+			if waffle.ValidateProfileRecord(existing) == nil && existing.Avatar != nil {
+				copied := *existing.Avatar
+				rec.Avatar = &copied
+			}
+		} else if !errors.Is(err, spaces.ErrNotFound) {
+			return nil, fmt.Errorf("mobile: fetch existing profile before save: %w", err)
+		}
+	}
+
+	if err := waffle.ValidateProfileRecord(rec); err != nil {
+		return nil, err
+	}
+
+	recToSave := rec
+	err = coord.retrySpaces(ctx, nil, func(acct spaces.Account) error {
+		current := recToSave
+		if len(avatarBytes) > 0 && current.Avatar != nil {
+			want := *current.Avatar
+			got, uerr := c.spaces.UploadBlob(ctx, acct, want.MimeType, bytes.NewReader(avatarBytes), want.Size)
+			if uerr != nil {
+				return fmt.Errorf("mobile: upload profile avatar: %w", uerr)
+			}
+			if got.Ref.Link != want.Ref.Link || got.MimeType != want.MimeType || got.Size != want.Size {
+				return fmt.Errorf("mobile: PDS returned a different avatar blob (cid %q, mime %q, size %d)",
+					got.Ref.Link, got.MimeType, got.Size)
+			}
+			current.Avatar = &got
+			if verr := waffle.ValidateProfileRecord(current); verr != nil {
+				return verr
+			}
+		}
+		if _, perr := c.spaces.PutPublicRecord(ctx, acct, waffle.ProfileCollection, waffle.ProfileRKey, current); perr != nil {
+			return fmt.Errorf("mobile: save profile record: %w", perr)
+		}
+		rec = current
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	profile := &Profile{
+		DID:         did,
+		DisplayName: rec.DisplayName,
+		TimeZone:    rec.TimeZone,
+		UpdatedAtMs: updatedAt.UnixMilli(),
+		FromBluesky: false,
+	}
+	if rec.Avatar != nil {
+		profile.AvatarCID = rec.Avatar.Ref.Link
+	}
+	return profile, nil
+}
+
 func profileFromBluesky(p social.Profile) *Profile {
 	rec, avatarURL := waffle.ProfileFromBluesky(p, "", time.Now().UTC())
 	return &Profile{

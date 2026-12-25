@@ -67,6 +67,12 @@ var (
 	// ErrNonceRetry marks a DPoP nonce challenge (401 or 400
 	// use_dpop_nonce) that should be retried with a fresh proof and nonce.
 	ErrNonceRetry = errors.New("uploads: DPoP nonce retry required")
+	// ErrAuthRefreshRequired marks a rejected access token (401/invalid_token)
+	// that should be retried once after a bounded forced OAuth refresh.
+	ErrAuthRefreshRequired = errors.New("uploads: access token rejected; refresh required")
+	// ErrAuthRejected marks a rejected access token after the single bounded
+	// refresh already ran; the job is failed and the app must re-authenticate.
+	ErrAuthRejected = errors.New("uploads: authentication rejected after refresh")
 )
 
 // Step is one request the app must execute before the video is published.
@@ -92,13 +98,15 @@ type Step struct {
 // Job is one prepared encrypted video upload, persisted atomically in
 // queue.json together with its sealed blobs under the queue directory.
 type Job struct {
-	ID             string `json:"id"`
-	ConversationID string `json:"conversationId"`
-	AuthorDID      string `json:"authorDid"`
-	State          string `json:"state"`
-	CreatedAtMs    int64  `json:"createdAtMs"`
-	LastError      string `json:"lastError,omitempty"`
-	Steps          []Step `json:"steps"`
+	ID                string `json:"id"`
+	ConversationID    string `json:"conversationId"`
+	AuthorDID         string `json:"authorDid"`
+	State             string `json:"state"`
+	CreatedAtMs       int64  `json:"createdAtMs"`
+	LastError         string `json:"lastError,omitempty"`
+	AuthRetries       int    `json:"authRetries,omitempty"`
+	AuthRefreshIssued bool   `json:"authRefreshIssued,omitempty"`
+	Steps             []Step `json:"steps"`
 }
 
 type queueFile struct {
@@ -117,7 +125,8 @@ type Queue struct {
 
 // Open creates dir if needed and loads queue.json. A missing, corrupt or
 // unsupported queue file opens as an empty queue so the app never crashes on
-// disposable local state.
+// disposable local state. Every subsequent operation reloads under an advisory
+// directory lock so multiple instances over the same directory stay coherent.
 func Open(dir string) (*Queue, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("uploads: queue directory is required")
@@ -129,29 +138,55 @@ func Open(dir string) (*Queue, error) {
 		dir:  dir,
 		jobs: make(map[string]*Job),
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, queueFileName))
+	if err := q.withFileLock(func() error { return nil }); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+func (q *Queue) withFileLock(fn func() error) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	unlock, err := lockQueueDir(q.dir)
 	if err != nil {
-		return q, nil
+		return fmt.Errorf("uploads: lock queue directory: %w", err)
+	}
+	defer unlock()
+	q.reloadLocked()
+	return fn()
+}
+
+func (q *Queue) reloadLocked() {
+	jobs := make(map[string]*Job)
+	var order []string
+	raw, err := os.ReadFile(filepath.Join(q.dir, queueFileName))
+	if err != nil {
+		q.jobs = jobs
+		q.order = order
+		return
 	}
 	var file queueFile
 	if err := json.Unmarshal(raw, &file); err != nil || file.Version != queueVersion {
-		return q, nil
+		q.jobs = jobs
+		q.order = order
+		return
 	}
 	for _, stored := range file.Jobs {
 		job := stored
 		if !validJobID(job.ID) {
 			continue
 		}
-		if _, duplicate := q.jobs[job.ID]; duplicate {
+		if _, duplicate := jobs[job.ID]; duplicate {
 			continue
 		}
 		if job.Steps == nil {
 			job.Steps = []Step{}
 		}
-		q.jobs[job.ID] = &job
-		q.order = append(q.order, job.ID)
+		jobs[job.ID] = &job
+		order = append(order, job.ID)
 	}
-	return q, nil
+	q.jobs = jobs
+	q.order = order
 }
 
 // PrepareEncrypted validates the staged fragmented MP4, seals every blob under
@@ -163,10 +198,12 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 	if q == nil {
 		return Job{}, errors.New("uploads: nil queue")
 	}
-	if _, _, ok := waffle.ParseConversationSpace(convID); !ok {
+	canonicalConv, ok := waffle.CanonicalConversationSpace(convID)
+	if !ok {
 		return Job{}, fmt.Errorf("uploads: invalid conversation space URI %q", convID)
 	}
-	if strings.TrimSpace(authorDID) == "" || !strings.HasPrefix(authorDID, "did:") || strings.TrimSpace(authorDID) != authorDID {
+	convID = canonicalConv
+	if !waffle.IsValidDID(authorDID) {
 		return Job{}, fmt.Errorf("uploads: invalid author DID %q", authorDID)
 	}
 	if len(recipients) == 0 {
@@ -192,10 +229,12 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 		return Job{}, err
 	}
 
-	q.mu.Lock()
-	jobID, err := q.uniqueJobIDLocked()
-	q.mu.Unlock()
-	if err != nil {
+	var jobID string
+	if err := q.withFileLock(func() error {
+		var err error
+		jobID, err = q.uniqueJobIDLocked()
+		return err
+	}); err != nil {
 		return Job{}, err
 	}
 	jobDir := filepath.Join(q.dir, jobID)
@@ -334,28 +373,33 @@ func (q *Queue) PrepareEncrypted(convID, authorDID, stagingDir string, aspectW, 
 		Record:     &rec,
 	})
 
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if _, exists := q.jobs[jobID]; exists {
-		return Job{}, fmt.Errorf("uploads: job ID collision %q", jobID)
-	}
-	job := &Job{
-		ID:             jobID,
-		ConversationID: convID,
-		AuthorDID:      authorDID,
-		State:          StatePending,
-		CreatedAtMs:    time.Now().UnixMilli(),
-		Steps:          steps,
-	}
-	q.jobs[jobID] = job
-	q.order = append(q.order, jobID)
-	if err := q.persistLocked(); err != nil {
-		delete(q.jobs, jobID)
-		q.order = q.order[:len(q.order)-1]
+	var out Job
+	if err := q.withFileLock(func() error {
+		if _, exists := q.jobs[jobID]; exists {
+			return fmt.Errorf("uploads: job ID collision %q", jobID)
+		}
+		job := &Job{
+			ID:             jobID,
+			ConversationID: convID,
+			AuthorDID:      authorDID,
+			State:          StatePending,
+			CreatedAtMs:    time.Now().UnixMilli(),
+			Steps:          steps,
+		}
+		q.jobs[jobID] = job
+		q.order = append(q.order, jobID)
+		if err := q.persistLocked(); err != nil {
+			delete(q.jobs, jobID)
+			q.order = q.order[:len(q.order)-1]
+			return err
+		}
+		out = cloneJob(*job)
+		return nil
+	}); err != nil {
 		return Job{}, err
 	}
 	committed = true
-	return cloneJob(*job), nil
+	return out, nil
 }
 
 // NextStep returns the first incomplete step and advances the job state to
@@ -365,172 +409,411 @@ func (q *Queue) NextStep(jobID string) (Step, bool, error) {
 	if q == nil {
 		return Step{}, false, errors.New("uploads: nil queue")
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	job, ok := q.jobs[jobID]
-	if !ok {
-		return Step{}, false, fmt.Errorf("uploads: unknown job %q", jobID)
-	}
-	switch job.State {
-	case StateDone:
-		return Step{}, false, nil
-	case StateFailed:
-		return Step{}, false, fmt.Errorf("uploads: job %q failed: %s", jobID, job.LastError)
-	}
-	for i := range job.Steps {
-		step := &job.Steps[i]
-		if step.Done {
-			continue
+	var (
+		out Step
+		has bool
+	)
+	err := q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
 		}
-		if step.Failed {
-			return Step{}, false, fmt.Errorf("uploads: step %d of job %q failed", i, jobID)
+		switch job.State {
+		case StateDone:
+			return nil
+		case StateFailed:
+			return fmt.Errorf("uploads: job %q failed: %s", jobID, job.LastError)
 		}
-		switch step.Kind {
-		case StepKindBlob:
-			if step.CID == "" || blob.ValidateCID(step.CID) != nil {
-				return Step{}, false, fmt.Errorf("uploads: job %q step %d has invalid blob CID", jobID, i)
+		for i := range job.Steps {
+			step := &job.Steps[i]
+			if step.Done {
+				continue
 			}
-			step.BodyPath = filepath.Join(q.dir, job.ID, step.CID)
-			if job.State == StatePending {
-				oldState := job.State
-				job.State = StateUploading
-				if err := q.persistLocked(); err != nil {
-					job.State = oldState
-					return Step{}, false, err
+			if step.Failed {
+				return fmt.Errorf("uploads: step %d of job %q failed", i, jobID)
+			}
+			switch step.Kind {
+			case StepKindBlob:
+				if step.CID == "" || blob.ValidateCID(step.CID) != nil {
+					return fmt.Errorf("uploads: job %q step %d has invalid blob CID", jobID, i)
 				}
-			}
-		case StepKindRecord:
-			if step.Record == nil || step.Space == "" || step.RKey == "" {
-				return Step{}, false, fmt.Errorf("uploads: job %q record step is incomplete", jobID)
-			}
-			if job.State != StatePublishing {
-				oldState := job.State
-				job.State = StatePublishing
-				if err := q.persistLocked(); err != nil {
-					job.State = oldState
-					return Step{}, false, err
+				step.BodyPath = filepath.Join(q.dir, job.ID, step.CID)
+				if job.State == StatePending {
+					oldState := job.State
+					job.State = StateUploading
+					if err := q.persistLocked(); err != nil {
+						job.State = oldState
+						return err
+					}
 				}
+			case StepKindRecord:
+				if step.Record == nil || step.Space == "" || step.RKey == "" {
+					return fmt.Errorf("uploads: job %q record step is incomplete", jobID)
+				}
+				if job.State != StatePublishing {
+					oldState := job.State
+					job.State = StatePublishing
+					if err := q.persistLocked(); err != nil {
+						job.State = oldState
+						return err
+					}
+				}
+			default:
+				return fmt.Errorf("uploads: job %q step %d has unknown kind %q", jobID, i, step.Kind)
 			}
-		default:
-			return Step{}, false, fmt.Errorf("uploads: job %q step %d has unknown kind %q", jobID, i, step.Kind)
+			out = cloneStep(*step)
+			has = true
+			return nil
 		}
-		return cloneStep(*step), true, nil
-	}
-	return Step{}, false, nil
+		return nil
+	})
+	return out, has, err
 }
 
-// CompleteStep consumes one PDS HTTP response for the current step. It never
-// advances a step on a DPoP nonce challenge, transient failure, permanent
-// rejection or receipt mismatch. Blob files are removed only after the
-// completed step is durably persisted, so an interrupted completion is safe to
-// retry; a job's whole directory is removed once its record step succeeds.
-func (q *Queue) CompleteStep(jobID string, status int, respBody []byte) (done bool, err error) {
+// Retry resets a permanently failed job back to a runnable state so the next
+// NextStep/upload run can resume from the first incomplete step. It verifies
+// that any remaining blob file is still present on disk before clearing failure.
+func (q *Queue) Retry(jobID string) error {
+	if q == nil {
+		return errors.New("uploads: nil queue")
+	}
+	return q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
+		}
+		switch job.State {
+		case StateDone:
+			return fmt.Errorf("uploads: job %q is already done", jobID)
+		case StatePending, StateUploading, StatePublishing:
+			return nil
+		}
+		nextIdx := -1
+		completedBlobs := 0
+		for i := range job.Steps {
+			if job.Steps[i].Done {
+				if job.Steps[i].Kind == StepKindBlob {
+					completedBlobs++
+				}
+				continue
+			}
+			if nextIdx < 0 {
+				nextIdx = i
+			}
+			if job.Steps[i].Kind == StepKindBlob {
+				if job.Steps[i].CID == "" || blob.ValidateCID(job.Steps[i].CID) != nil {
+					return fmt.Errorf("uploads: job %q step %d has invalid blob CID", jobID, i)
+				}
+				p := filepath.Join(q.dir, job.ID, job.Steps[i].CID)
+				info, err := os.Lstat(p)
+				if err != nil || !info.Mode().IsRegular() {
+					return fmt.Errorf("uploads: job %q staged blob %s is missing", jobID, job.Steps[i].CID)
+				}
+			}
+		}
+		oldState, oldLast := job.State, job.LastError
+		oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
+		oldSteps := append([]Step(nil), job.Steps...)
+		for i := range job.Steps {
+			if !job.Steps[i].Done {
+				job.Steps[i].Failed = false
+			}
+		}
+		job.LastError = ""
+		job.AuthRetries = 0
+		job.AuthRefreshIssued = false
+		switch {
+		case nextIdx < 0:
+			job.State = StateDone
+		case job.Steps[nextIdx].Kind == StepKindRecord:
+			job.State = StatePublishing
+		case completedBlobs > 0:
+			job.State = StateUploading
+		default:
+			job.State = StatePending
+		}
+		if err := q.persistLocked(); err != nil {
+			job.State, job.LastError, job.Steps = oldState, oldLast, oldSteps
+			job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
+			return err
+		}
+		return nil
+	})
+}
+
+// ClaimAuthRefresh atomically claims the single bounded forced refresh for a
+// job whose step was rejected for an expired/revoked access token. It returns
+// true only the first time; subsequent requests reuse the already issued token.
+func (q *Queue) ClaimAuthRefresh(jobID string) (bool, error) {
 	if q == nil {
 		return false, errors.New("uploads: nil queue")
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	job, ok := q.jobs[jobID]
-	if !ok {
-		return false, fmt.Errorf("uploads: unknown job %q", jobID)
-	}
-	switch job.State {
-	case StateDone:
-		return true, nil
-	case StateFailed:
-		return false, fmt.Errorf("uploads: job %q failed: %s", jobID, job.LastError)
-	}
-	idx := -1
-	for i := range job.Steps {
-		if !job.Steps[i].Done {
-			idx = i
-			break
+	claimed := false
+	err := q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
 		}
-	}
-	if idx < 0 {
-		oldState := job.State
-		job.State = StateDone
+		if job.AuthRetries <= 0 || job.AuthRefreshIssued {
+			return nil
+		}
+		old := job.AuthRefreshIssued
+		job.AuthRefreshIssued = true
 		if err := q.persistLocked(); err != nil {
-			job.State = oldState
-			return false, err
+			job.AuthRefreshIssued = old
+			return err
 		}
-		_ = os.RemoveAll(filepath.Join(q.dir, job.ID))
-		return true, nil
-	}
-	step := &job.Steps[idx]
-	if isNonceRetryStatus(status, respBody) {
-		return false, fmt.Errorf("%w: status %d", ErrNonceRetry, status)
-	}
-	if status <= 0 || status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
-		oldLast := job.LastError
-		if status <= 0 {
-			job.LastError = "transport error"
-		} else {
-			job.LastError = fmt.Sprintf("HTTP %d", status)
-		}
-		if err := q.persistLocked(); err != nil {
-			job.LastError = oldLast
-			return false, err
-		}
-		return false, fmt.Errorf("%w: status %d", ErrRetryable, status)
-	}
-	if status < 200 || status > 299 {
-		msg := fmt.Sprintf("HTTP %d", status)
-		if name := xrpcErrorName(respBody); name != "" {
-			msg += " (" + name + ")"
-		}
-		oldState, oldLast, oldFailed := job.State, job.LastError, step.Failed
-		job.State = StateFailed
-		job.LastError = msg
-		step.Failed = true
-		if err := q.persistLocked(); err != nil {
-			job.State, job.LastError, step.Failed = oldState, oldLast, oldFailed
-			return false, err
-		}
-		return false, fmt.Errorf("uploads: permanent upload failure: %s", msg)
-	}
+		claimed = true
+		return nil
+	})
+	return claimed, err
+}
 
-	switch step.Kind {
-	case StepKindBlob:
-		var payload struct {
-			Blob spaces.BlobRef `json:"blob"`
-		}
-		if err := json.Unmarshal(respBody, &payload); err != nil {
-			return false, fmt.Errorf("uploads: decode blob receipt: %w", err)
-		}
-		if payload.Blob != step.ExpectedRef {
-			return false, fmt.Errorf("uploads: blob receipt does not match expected reference")
-		}
-		oldStep, oldLast := *step, job.LastError
-		step.Done = true
-		step.Failed = false
-		job.LastError = ""
-		if err := q.persistLocked(); err != nil {
-			*step = oldStep
-			job.LastError = oldLast
-			return false, err
-		}
-		if blob.ValidateCID(step.CID) == nil {
-			_ = os.Remove(filepath.Join(q.dir, job.ID, step.CID))
-		}
-		return false, nil
-	case StepKindRecord:
-		oldStep, oldState, oldLast := *step, job.State, job.LastError
-		step.Done = true
-		step.Failed = false
-		job.LastError = ""
-		job.State = StateDone
-		if err := q.persistLocked(); err != nil {
-			*step = oldStep
-			job.State = oldState
-			job.LastError = oldLast
-			return false, err
-		}
-		_ = os.RemoveAll(filepath.Join(q.dir, job.ID))
-		return true, nil
-	default:
-		return false, fmt.Errorf("uploads: unknown step kind %q", step.Kind)
+// ClearAuthRefresh forgets a claimed refresh that failed transiently so a later
+// attempt can retry it, without changing the bounded retry count.
+func (q *Queue) ClearAuthRefresh(jobID string) error {
+	if q == nil {
+		return errors.New("uploads: nil queue")
 	}
+	return q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
+		}
+		if !job.AuthRefreshIssued {
+			return nil
+		}
+		job.AuthRefreshIssued = false
+		return q.persistLocked()
+	})
+}
+
+// CompleteStep consumes one PDS HTTP response for the first incomplete step.
+// Prefer CompleteStepAt when the caller knows the step index from NextStep so
+// duplicate or out-of-order background completions can never advance a later step.
+func (q *Queue) CompleteStep(jobID string, status int, respBody []byte) (done bool, err error) {
+	return q.completeStep(jobID, -1, status, respBody, false)
+}
+
+// CompleteStepAt consumes one PDS HTTP response for the explicit stepIndex
+// returned by NextStep. A duplicate completion for an already-completed step
+// is ignored idempotently without advancing later steps; an out-of-order
+// completion for a future step is rejected without mutating state.
+func (q *Queue) CompleteStepAt(jobID string, stepIndex int, status int, respBody []byte) (done bool, err error) {
+	if stepIndex < 0 {
+		return false, fmt.Errorf("uploads: invalid step index %d", stepIndex)
+	}
+	return q.completeStep(jobID, stepIndex, status, respBody, false)
+}
+
+// CompleteStepWithNonce behaves like CompleteStepAt (or CompleteStep when
+// stepIndex < 0) and records whether the response carried a fresh DPoP-Nonce
+// header so genuine 401 DPoP nonce challenges are distinguished from 401
+// invalid_token / revoked-token rejections.
+func (q *Queue) CompleteStepWithNonce(jobID string, stepIndex int, status int, respBody []byte, hasNewNonce bool) (done bool, err error) {
+	return q.completeStep(jobID, stepIndex, status, respBody, hasNewNonce)
+}
+
+func (q *Queue) completeStep(jobID string, expectedIndex int, status int, respBody []byte, hasNewNonce bool) (done bool, err error) {
+	if q == nil {
+		return false, errors.New("uploads: nil queue")
+	}
+	var removePath string
+	var removeAll bool
+	err = q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
+		}
+		if expectedIndex >= 0 {
+			if expectedIndex >= len(job.Steps) {
+				return fmt.Errorf("uploads: step index %d out of range for job %q", expectedIndex, jobID)
+			}
+			if job.Steps[expectedIndex].Done {
+				// Stale duplicate completion for an already-finished step: ignore safely.
+				done = job.State == StateDone
+				return nil
+			}
+		}
+		switch job.State {
+		case StateDone:
+			done = true
+			return nil
+		case StateFailed:
+			return fmt.Errorf("uploads: job %q failed: %s", jobID, job.LastError)
+		}
+		idx := -1
+		for i := range job.Steps {
+			if !job.Steps[i].Done {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			oldState := job.State
+			job.State = StateDone
+			if err := q.persistLocked(); err != nil {
+				job.State = oldState
+				return err
+			}
+			removePath = filepath.Join(q.dir, job.ID)
+			removeAll = true
+			done = true
+			return nil
+		}
+		if expectedIndex >= 0 && expectedIndex != idx {
+			return fmt.Errorf("uploads: out-of-order step %d for job %q (expected %d)", expectedIndex, jobID, idx)
+		}
+		step := &job.Steps[idx]
+		markFailed := func(msg string) error {
+			oldState, oldLast, oldFailed := job.State, job.LastError, step.Failed
+			job.State = StateFailed
+			job.LastError = msg
+			step.Failed = true
+			if err := q.persistLocked(); err != nil {
+				job.State, job.LastError, step.Failed = oldState, oldLast, oldFailed
+				return err
+			}
+			return nil
+		}
+		if isNonceRetryStatus(status, respBody, hasNewNonce) {
+			return fmt.Errorf("%w: status %d", ErrNonceRetry, status)
+		}
+		if isAuthRejectedStatus(status, respBody, hasNewNonce) {
+			msg := fmt.Sprintf("HTTP %d", status)
+			if name := xrpcErrorName(respBody); name != "" {
+				msg += " (" + name + ")"
+			}
+			if job.AuthRefreshIssued {
+				// The single bounded refresh was already issued; a rejection
+				// now is definitive and fails the job.
+				if perr := markFailed(msg); perr != nil {
+					return perr
+				}
+				return fmt.Errorf("%w: %s", ErrAuthRejected, msg)
+			}
+			if job.AuthRetries == 0 {
+				oldLast := job.LastError
+				oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
+				job.AuthRetries = 1
+				job.AuthRefreshIssued = false
+				job.LastError = msg
+				if err := q.persistLocked(); err != nil {
+					job.LastError = oldLast
+					job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
+					return err
+				}
+			}
+			// Duplicate stale 401s before UploadRequest claims the refresh stay
+			// retryable and never fail the job prematurely.
+			return fmt.Errorf("%w: %s", ErrAuthRefreshRequired, msg)
+		}
+		if status <= 0 || status >= 500 || status == http.StatusTooManyRequests || status == http.StatusRequestTimeout {
+			oldLast := job.LastError
+			if status <= 0 {
+				job.LastError = "transport error"
+			} else {
+				job.LastError = fmt.Sprintf("HTTP %d", status)
+			}
+			if err := q.persistLocked(); err != nil {
+				job.LastError = oldLast
+				return err
+			}
+			return fmt.Errorf("%w: status %d", ErrRetryable, status)
+		}
+		if status < 200 || status > 299 {
+			msg := fmt.Sprintf("HTTP %d", status)
+			if name := xrpcErrorName(respBody); name != "" {
+				msg += " (" + name + ")"
+			}
+			if perr := markFailed(msg); perr != nil {
+				return perr
+			}
+			return fmt.Errorf("uploads: permanent upload failure: %s", msg)
+		}
+
+		switch step.Kind {
+		case StepKindBlob:
+			var payload struct {
+				Blob spaces.BlobRef `json:"blob"`
+			}
+			if err := json.Unmarshal(respBody, &payload); err != nil {
+				if perr := markFailed("invalid blob receipt JSON"); perr != nil {
+					return perr
+				}
+				return fmt.Errorf("uploads: decode blob receipt: %w", err)
+			}
+			if payload.Blob != step.ExpectedRef {
+				if perr := markFailed("blob receipt mismatch"); perr != nil {
+					return perr
+				}
+				return fmt.Errorf("uploads: blob receipt does not match expected reference")
+			}
+			oldStep, oldLast := *step, job.LastError
+			oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
+			step.Done = true
+			step.Failed = false
+			job.LastError = ""
+			job.AuthRetries = 0
+			job.AuthRefreshIssued = false
+			if err := q.persistLocked(); err != nil {
+				*step = oldStep
+				job.LastError = oldLast
+				job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
+				return err
+			}
+			if blob.ValidateCID(step.CID) == nil {
+				removePath = filepath.Join(q.dir, job.ID, step.CID)
+			}
+			return nil
+		case StepKindRecord:
+			var payload struct {
+				URI string `json:"uri"`
+				CID string `json:"cid"`
+			}
+			if err := json.Unmarshal(respBody, &payload); err != nil {
+				if perr := markFailed("invalid record receipt JSON"); perr != nil {
+					return perr
+				}
+				return fmt.Errorf("uploads: decode record receipt: %w", err)
+			}
+			if strings.TrimSpace(payload.URI) == "" || strings.TrimSpace(payload.CID) == "" {
+				if perr := markFailed("record receipt missing uri or cid"); perr != nil {
+					return perr
+				}
+				return errors.New("uploads: record receipt is missing uri or cid")
+			}
+			oldStep, oldState, oldLast := *step, job.State, job.LastError
+			oldRetries, oldIssued := job.AuthRetries, job.AuthRefreshIssued
+			step.Done = true
+			step.Failed = false
+			job.LastError = ""
+			job.AuthRetries = 0
+			job.AuthRefreshIssued = false
+			job.State = StateDone
+			if err := q.persistLocked(); err != nil {
+				*step = oldStep
+				job.State = oldState
+				job.LastError = oldLast
+				job.AuthRetries, job.AuthRefreshIssued = oldRetries, oldIssued
+				return err
+			}
+			removePath = filepath.Join(q.dir, job.ID)
+			removeAll = true
+			done = true
+			return nil
+		default:
+			return fmt.Errorf("uploads: unknown step kind %q", step.Kind)
+		}
+	})
+	if removePath != "" {
+		if removeAll {
+			_ = os.RemoveAll(removePath)
+		} else {
+			_ = os.Remove(removePath)
+		}
+	}
+	return done, err
 }
 
 // Pending returns every job whose state is not done, in insertion order.
@@ -538,16 +821,18 @@ func (q *Queue) Pending() []Job {
 	if q == nil {
 		return []Job{}
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	out := make([]Job, 0, len(q.order))
-	for _, id := range q.order {
-		job, ok := q.jobs[id]
-		if !ok || job.State == StateDone {
-			continue
+	out := []Job{}
+	_ = q.withFileLock(func() error {
+		out = make([]Job, 0, len(q.order))
+		for _, id := range q.order {
+			job, ok := q.jobs[id]
+			if !ok || job.State == StateDone {
+				continue
+			}
+			out = append(out, cloneJob(*job))
 		}
-		out = append(out, cloneJob(*job))
-	}
+		return nil
+	})
 	return out
 }
 
@@ -556,13 +841,19 @@ func (q *Queue) Get(jobID string) (Job, bool) {
 	if q == nil {
 		return Job{}, false
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	job, ok := q.jobs[jobID]
-	if !ok {
-		return Job{}, false
-	}
-	return cloneJob(*job), true
+	var (
+		out   Job
+		found bool
+	)
+	_ = q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if ok {
+			out = cloneJob(*job)
+			found = true
+		}
+		return nil
+	})
+	return out, found
 }
 
 // Cancel removes a job from the queue and deletes its staged blobs. The queue
@@ -572,29 +863,35 @@ func (q *Queue) Cancel(jobID string) error {
 	if q == nil {
 		return errors.New("uploads: nil queue")
 	}
-	q.mu.Lock()
-	job, ok := q.jobs[jobID]
-	if !ok {
-		q.mu.Unlock()
-		return fmt.Errorf("uploads: unknown job %q", jobID)
-	}
-	oldOrder := append([]string(nil), q.order...)
-	nextOrder := make([]string, 0, len(q.order)-1)
-	for _, id := range q.order {
-		if id != jobID {
-			nextOrder = append(nextOrder, id)
+	var removeDir string
+	err := q.withFileLock(func() error {
+		job, ok := q.jobs[jobID]
+		if !ok {
+			return fmt.Errorf("uploads: unknown job %q", jobID)
 		}
-	}
-	delete(q.jobs, jobID)
-	q.order = nextOrder
-	if err := q.persistLocked(); err != nil {
-		q.jobs[jobID] = job
-		q.order = oldOrder
-		q.mu.Unlock()
+		oldOrder := append([]string(nil), q.order...)
+		nextOrder := make([]string, 0, len(q.order)-1)
+		for _, id := range q.order {
+			if id != jobID {
+				nextOrder = append(nextOrder, id)
+			}
+		}
+		delete(q.jobs, jobID)
+		q.order = nextOrder
+		if err := q.persistLocked(); err != nil {
+			q.jobs[jobID] = job
+			q.order = oldOrder
+			return err
+		}
+		removeDir = filepath.Join(q.dir, job.ID)
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	q.mu.Unlock()
-	_ = os.RemoveAll(filepath.Join(q.dir, job.ID))
+	if removeDir != "" {
+		_ = os.RemoveAll(removeDir)
+	}
 	return nil
 }
 
@@ -695,17 +992,35 @@ func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func isNonceRetryStatus(status int, body []byte) bool {
+func isNonceRetryStatus(status int, body []byte, hasNewNonce bool) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnauthorized {
+		return false
+	}
+	name := xrpcErrorName(body)
+	if name == "use_dpop_nonce" {
+		return true
+	}
+	// Only an otherwise-empty 401 carrying a fresh DPoP-Nonce header is a
+	// legacy nonce challenge. Any named error (invalid_token, etc.) is an auth
+	// rejection even when the server also refreshes its nonce header.
+	return status == http.StatusUnauthorized && name == "" && hasNewNonce
+}
+
+func isAuthRejectedStatus(status int, body []byte, hasNewNonce bool) bool {
+	if isNonceRetryStatus(status, body, hasNewNonce) {
+		return false
+	}
 	if status == http.StatusUnauthorized {
 		return true
 	}
 	if status != http.StatusBadRequest {
 		return false
 	}
-	var payload struct {
-		Error string `json:"error"`
+	switch xrpcErrorName(body) {
+	case "invalid_token", "invalid_dpop_proof", "AuthenticationRequired", "AuthMissing":
+		return true
 	}
-	return json.Unmarshal(body, &payload) == nil && payload.Error == "use_dpop_nonce"
+	return false
 }
 
 func xrpcErrorName(body []byte) string {

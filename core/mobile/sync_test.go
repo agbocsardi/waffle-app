@@ -48,6 +48,14 @@ type syncTestPDS struct {
 
 	didByPath map[string]string
 	members   map[string][]spaces.Member
+	forbidden map[string]bool
+
+	groupRoles             map[string]map[string][]string
+	groupForbiddenExmember bool
+	failLeaveGroup         bool
+	beforePutReadState     func()
+	afterListRecordsRead   func(collection string)
+	rejectedAccessTokens   map[string]bool
 
 	personalURI       string
 	personalReady     bool
@@ -64,14 +72,17 @@ type syncTestPDS struct {
 func newSyncTestPDS(t *testing.T) (*syncTestPDS, *httptest.Server) {
 	t.Helper()
 	f := &syncTestPDS{
-		t:             t,
-		records:       make(map[string][]spaces.Record),
-		publicRecords: make(map[string]json.RawMessage),
-		blobs:         make(map[string][]byte),
-		profiles:      make(map[string]any),
-		uploads:       make(map[string][]byte),
-		didByPath:     make(map[string]string),
-		members:       make(map[string][]spaces.Member),
+		t:                    t,
+		records:              make(map[string][]spaces.Record),
+		publicRecords:        make(map[string]json.RawMessage),
+		blobs:                make(map[string][]byte),
+		profiles:             make(map[string]any),
+		uploads:              make(map[string][]byte),
+		didByPath:            make(map[string]string),
+		members:              make(map[string][]spaces.Member),
+		forbidden:            make(map[string]bool),
+		groupRoles:           make(map[string]map[string][]string),
+		rejectedAccessTokens: make(map[string]bool),
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(f.serveHTTP))
 	f.serverURL = srv.URL
@@ -88,6 +99,31 @@ func (f *syncTestPDS) registerDID(name string) string {
 	did := f.didFor(name)
 	f.didByPath[f.pathFor(name)] = did
 	return did
+}
+
+func syncAccessToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	for _, prefix := range []string{"Bearer ", "DPoP "} {
+		if strings.HasPrefix(auth, prefix) {
+			return strings.TrimPrefix(auth, prefix)
+		}
+	}
+	return ""
+}
+
+func (f *syncTestPDS) tokenDID(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	for _, prefix := range []string{"Bearer ", "DPoP "} {
+		if strings.HasPrefix(auth, prefix) {
+			tok := strings.TrimPrefix(auth, prefix)
+			for _, p := range []string{"tok:", "svc:"} {
+				if strings.HasPrefix(tok, p) {
+					return strings.TrimPrefix(tok, p)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func syncRecKey(space, repo, collection string) string {
@@ -205,6 +241,52 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/xrpc/com.atproto.server.describeServer":
+		writeJSONResp(http.StatusOK, map[string]any{
+			"did":                  "did:web:groups.example",
+			"availableUserDomains": []string{".groups.example"},
+		})
+	case "/xrpc/com.atproto.server.getServiceAuth":
+		writeJSONResp(http.StatusOK, map[string]any{"token": "svc:" + f.tokenDID(r)})
+	case "/xrpc/org.atgrp.internal.getGroup":
+		caller := f.tokenDID(r)
+		gid := r.URL.Query().Get("group")
+		f.mu.Lock()
+		rolesByUser, ok := f.groupRoles[gid]
+		var roles []string
+		if ok {
+			roles = append([]string(nil), rolesByUser[caller]...)
+		}
+		forbiddenExmember := f.groupForbiddenExmember
+		f.mu.Unlock()
+		if !ok {
+			writeJSONResp(http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
+			return
+		}
+		if len(roles) == 0 && forbiddenExmember {
+			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
+		writeJSONResp(http.StatusOK, map[string]any{"did": gid, "viewerRoles": roles})
+	case "/xrpc/org.atgrp.leaveGroup":
+		caller := f.tokenDID(r)
+		var req struct {
+			Group string `json:"group"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		fail := f.failLeaveGroup
+		if !fail {
+			if rolesByUser, ok := f.groupRoles[req.Group]; ok {
+				delete(rolesByUser, caller)
+			}
+		}
+		f.mu.Unlock()
+		if fail {
+			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden"})
+			return
+		}
+		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/.well-known/oauth-protected-resource":
 		writeJSONResp(http.StatusOK, map[string]any{
 			"resource":              f.serverURL,
@@ -303,6 +385,13 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSONResp(http.StatusOK, profile)
 	case "/xrpc/com.atproto.space.getDelegationToken":
+		f.mu.Lock()
+		rejected := f.rejectedAccessTokens[syncAccessToken(r)]
+		f.mu.Unlock()
+		if rejected {
+			writeJSONResp(http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+			return
+		}
 		writeJSONResp(http.StatusOK, map[string]any{"token": "delegation-token"})
 	case "/xrpc/com.atproto.space.getSpaceCredential":
 		var req struct {
@@ -310,8 +399,18 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal(body, &req)
 		f.mu.Lock()
+		rejected := f.rejectedAccessTokens[syncAccessToken(r)]
 		ready := req.Space != f.personalURI || f.personalReady
+		denied := f.forbidden[req.Space]
 		f.mu.Unlock()
+		if rejected {
+			writeJSONResp(http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+			return
+		}
+		if denied {
+			writeJSONResp(http.StatusForbidden, map[string]any{"error": "Forbidden", "message": "not a member"})
+			return
+		}
 		if !ready {
 			writeJSONResp(http.StatusNotFound, map[string]any{"error": "SpaceNotFound"})
 			return
@@ -323,7 +422,11 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		collection := r.URL.Query().Get("collection")
 		f.mu.Lock()
 		recs := append([]spaces.Record(nil), f.records[syncRecKey(space, repo, collection)]...)
+		afterRead := f.afterListRecordsRead
 		f.mu.Unlock()
+		if afterRead != nil {
+			afterRead(collection)
+		}
 		out := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			out = append(out, map[string]any{
@@ -347,6 +450,12 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Errorf("putRecord body: %v", err)
 			writeJSONResp(http.StatusBadRequest, map[string]any{"error": "InvalidRequest"})
 			return
+		}
+		f.mu.Lock()
+		hook := f.beforePutReadState
+		f.mu.Unlock()
+		if req.Collection == waffle.CollectionReadState && hook != nil {
+			hook()
 		}
 		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		writeJSONResp(http.StatusOK, map[string]any{
@@ -410,8 +519,45 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		writeJSONResp(http.StatusOK, map[string]any{"members": members})
 	case "/xrpc/com.atproto.simplespace.putMember":
+		var req struct {
+			Space string `json:"space"`
+			DID   string `json:"did"`
+			Read  bool   `json:"read"`
+			Write bool   `json:"write"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		list := f.members[req.Space]
+		replaced := false
+		for i := range list {
+			if list[i].DID == req.DID {
+				list[i].Read, list[i].Write = req.Read, req.Write
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			list = append(list, spaces.Member{DID: req.DID, Read: req.Read, Write: req.Write})
+		}
+		f.members[req.Space] = list
+		f.mu.Unlock()
 		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/xrpc/com.atproto.simplespace.removeMember":
+		var req struct {
+			Space string `json:"space"`
+			DID   string `json:"did"`
+		}
+		_ = json.Unmarshal(body, &req)
+		f.mu.Lock()
+		list := f.members[req.Space]
+		kept := make([]spaces.Member, 0, len(list))
+		for _, m := range list {
+			if m.DID != req.DID {
+				kept = append(kept, m)
+			}
+		}
+		f.members[req.Space] = kept
+		f.mu.Unlock()
 		writeJSONResp(http.StatusOK, map[string]any{})
 	case "/xrpc/com.atproto.repo.uploadBlob":
 		cid, err := blob.CIDForRaw(bytes.NewReader(body))
@@ -741,13 +887,23 @@ func TestConversationManagementMethods(t *testing.T) {
 	if !sawPutMember {
 		t.Fatal("Invite did not putMember(read=true,write=true)")
 	}
-
-	// Leave removes the bookmark (looked up from the personal space).
-	if err := client.Leave(conv); err != nil {
-		t.Fatalf("Leave: %v", err)
+	// Cache should reflect the created group, rename, set days, and invited peer.
+	convs := client.Conversations()
+	if convs.Len() != 1 || convs.Get(0).DisplayName != "Renamed crew" || convs.Get(0).DaysMask != int64(sundayMask) || convs.Get(0).Members.Len() != 1 {
+		t.Fatalf("cached conversation after lifecycle mutations = %+v", convs.Get(0))
 	}
-	if recs := f.recordsCopy(personal, viewer, waffle.CollectionBookmark); len(recs) != 0 {
-		t.Fatalf("bookmarks after Leave = %+v", recs)
+
+	// Remove removes peer from the group and updates the cache.
+	if err := client.Remove(conv, peer); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if got := client.Conversations().Get(0); got.Members.Len() != 0 {
+		t.Fatalf("cached members after Remove = %d, want 0", got.Members.Len())
+	}
+
+	// Owner cannot leave their own conversation.
+	if err := client.Leave(conv); !IsPermissionDenied(err) {
+		t.Fatalf("owner Leave err = %v, want IsPermissionDenied", err)
 	}
 }
 
@@ -928,3 +1084,211 @@ func TestReadStagingMediaRejectsSymlinksAndOversizedFiles(t *testing.T) {
 
 var _ = context.Background
 var _ = oauth.ErrReauthRequired
+
+func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
+	f, srv := newSyncTestPDS(t)
+	owner := f.registerDID("viewer")
+	peer := f.registerDID("peer")
+	third := f.registerDID("third")
+	dmConv := "at:space/" + owner + "/" + waffle.SpaceType + "/3k7xdm7654321"
+	f.conversationURI = dmConv
+	f.personalURI = waffle.PersonalSpaceURI(owner)
+	f.personalReady = false
+	f.members[dmConv] = []spaces.Member{{DID: owner, Read: true, Write: true}, {DID: peer, Read: true, Write: true}}
+
+	ownerSession := &Session{
+		DID: owner, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
+		AccessToken: "access", RefreshToken: "refresh", ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}
+	ownerListener := &syncRecordingListener{}
+	ownerClient := newSyncWaffleClient(t, srv, ownerSession, newPlatformSigner(t), ownerListener)
+	defer ownerClient.Close()
+
+	// StartDirect creates a 1:1, updates local cache, and notifies listener.
+	dm, err := ownerClient.StartDirect(peer)
+	if err != nil {
+		t.Fatalf("StartDirect: %v", err)
+	}
+	if dm == nil || dm.ID != dmConv || dm.Kind != string(waffle.KindDirect) || dm.OwnerDID != owner {
+		t.Fatalf("StartDirect = %+v", dm)
+	}
+	if dm.Members.Len() != 1 || dm.Members.Get(0).DID != peer {
+		t.Fatalf("StartDirect members = %d", dm.Members.Len())
+	}
+	_, scopes := ownerListener.snapshot()
+	if len(scopes) == 0 || scopes[len(scopes)-1] != dmConv {
+		t.Fatalf("owner DataChanged = %v, want %q", scopes, dmConv)
+	}
+
+	// Second StartDirect reuses the existing 1:1 (DirectPairKey deduplication).
+	createSpaceBefore := 0
+	for _, req := range f.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.simplespace.createSpace" {
+			createSpaceBefore++
+		}
+	}
+	dmAgain, err := ownerClient.StartDirect(peer)
+	if err != nil {
+		t.Fatalf("StartDirect second: %v", err)
+	}
+	if dmAgain.ID != dmConv {
+		t.Fatalf("StartDirect second ID = %q, want %q", dmAgain.ID, dmConv)
+	}
+	createSpaceAfter := 0
+	for _, req := range f.requestsCopy() {
+		if req.Path == "/xrpc/com.atproto.simplespace.createSpace" {
+			createSpaceAfter++
+		}
+	}
+	if createSpaceAfter != createSpaceBefore {
+		t.Fatalf("StartDirect created a duplicate space (%d -> %d)", createSpaceBefore, createSpaceAfter)
+	}
+
+	// 1:1 permission enforcement: Rename, Invite, and Remove are rejected; Withdraw is allowed.
+	if err := ownerClient.Rename(dmConv, "Cannot name DM"); !IsPermissionDenied(err) {
+		t.Fatalf("1:1 Rename err = %v, want IsPermissionDenied", err)
+	}
+	if err := ownerClient.Invite(dmConv, third); !IsPermissionDenied(err) {
+		t.Fatalf("1:1 Invite err = %v, want IsPermissionDenied", err)
+	}
+	if err := ownerClient.Remove(dmConv, peer); !IsPermissionDenied(err) {
+		t.Fatalf("1:1 Remove err = %v, want IsPermissionDenied", err)
+	}
+
+	// Peer accepts the 1:1 invitation and sees it in cache immediately.
+	f.personalURI = waffle.PersonalSpaceURI(peer)
+	f.personalReady = false
+	peerSession := &Session{
+		DID: peer, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
+		AccessToken: "access-peer", RefreshToken: "refresh-peer", ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+	}
+	peerListener := &syncRecordingListener{}
+	peerClient := newSyncWaffleClient(t, srv, peerSession, newPlatformSigner(t), peerListener)
+	defer peerClient.Close()
+
+	accepted, err := peerClient.Accept(dmConv)
+	if err != nil {
+		t.Fatalf("peer Accept: %v", err)
+	}
+	if accepted == nil || accepted.ID != dmConv || accepted.Kind != string(waffle.KindDirect) || accepted.OwnerDID != owner {
+		t.Fatalf("peer Accept = %+v", accepted)
+	}
+	if peerClient.Conversations().Len() != 1 {
+		t.Fatalf("peer cached conversations = %d, want 1", peerClient.Conversations().Len())
+	}
+
+	// Peer calling Leave clears local cache and leaves an archived durable 1:1
+	// tombstone so StartDirect cannot create a duplicate pair space.
+	if err := peerClient.Leave(dmConv); err != nil {
+		t.Fatalf("peer Leave: %v", err)
+	}
+	if peerClient.Conversations().Len() != 0 {
+		t.Fatalf("peer cached conversations after Leave = %d, want 0", peerClient.Conversations().Len())
+	}
+	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 1 {
+		t.Fatalf("peer bookmarks after Leave = %+v, want 1 archived tombstone", recs)
+	} else {
+		var tombstone waffle.BookmarkRecord
+		if err := json.Unmarshal(recs[0].Value, &tombstone); err != nil {
+			t.Fatal(err)
+		}
+		if !tombstone.Archived || tombstone.Kind != waffle.KindDirect || tombstone.PeerDID != owner {
+			t.Fatalf("peer leave tombstone = %+v", tombstone)
+		}
+	}
+	if _, err := peerClient.StartDirect(owner); !IsPermissionDenied(err) {
+		t.Fatalf("peer StartDirect after Leave err = %v, want IsPermissionDenied", err)
+	}
+
+	// Owner withdraws peer's invitation from the 1:1.
+	if err := ownerClient.Withdraw(dmConv, peer); err != nil {
+		t.Fatalf("owner Withdraw: %v", err)
+	}
+	if got := ownerClient.Conversations().Get(0); got.Members.Len() != 0 {
+		t.Fatalf("owner cached members after Withdraw = %d, want 0", got.Members.Len())
+	}
+
+	// Once withdrawn (PDS denies space credential), peer Accept fails without bookmarking
+	// or firing DataChanged, and peer StartDirect on an existing cached 1:1 is refused.
+	f.mu.Lock()
+	f.forbidden[dmConv] = true
+	f.mu.Unlock()
+	_, peerScopesBefore := peerListener.snapshot()
+	if _, err := peerClient.Accept(dmConv); err == nil {
+		t.Fatal("peer Accept succeeded when space credential is forbidden")
+	}
+	if peerClient.Conversations().Len() != 0 {
+		t.Fatalf("forbidden Accept mutated cache: %d", peerClient.Conversations().Len())
+	}
+	if _, peerScopesAfter := peerListener.snapshot(); len(peerScopesAfter) != len(peerScopesBefore) {
+		t.Fatalf("forbidden Accept fired DataChanged: %v -> %v", peerScopesBefore, peerScopesAfter)
+	}
+	if recs := f.recordsCopy(waffle.PersonalSpaceURI(peer), peer, waffle.CollectionBookmark); len(recs) != 1 {
+		t.Fatalf("forbidden Accept changed bookmark count: %+v", recs)
+	} else {
+		var bm waffle.BookmarkRecord
+		if err := json.Unmarshal(recs[0].Value, &bm); err != nil {
+			t.Fatal(err)
+		}
+		if !bm.Archived || bm.Kind != waffle.KindDirect {
+			t.Fatalf("forbidden Accept mutated tombstone: %+v", bm)
+		}
+	}
+
+	// Seed peer's cache with the peer-owned 1:1 to verify StartDirect refuses after withdrawal.
+	f.mu.Lock()
+	f.forbidden[dmConv] = false
+	f.mu.Unlock()
+	if _, err := peerClient.Accept(dmConv); err != nil {
+		t.Fatalf("peer re-accept before withdrawal check: %v", err)
+	}
+	// Peer StartDirect while access is valid returns the existing 1:1.
+	gotExisting, err := peerClient.StartDirect(owner)
+	if err != nil || gotExisting.ID != dmConv {
+		t.Fatalf("peer StartDirect while active = %+v, %v", gotExisting, err)
+	}
+	// Now revoke access on PDS: peer StartDirect must be refused with IsPermissionDenied.
+	f.mu.Lock()
+	f.forbidden[dmConv] = true
+	f.mu.Unlock()
+	if _, err := peerClient.StartDirect(owner); !IsPermissionDenied(err) {
+		t.Fatalf("peer StartDirect after withdrawal err = %v, want IsPermissionDenied", err)
+	}
+}
+
+func TestStartDirectRefreshesExpiredSessionAndNotifiesListener(t *testing.T) {
+	f, srv := newSyncTestPDS(t)
+	owner := f.registerDID("viewer")
+	peer := f.registerDID("peer")
+	dmConv := "at:space/" + owner + "/" + waffle.SpaceType + "/3k7xdmrefresh"
+	f.conversationURI = dmConv
+	f.personalURI = waffle.PersonalSpaceURI(owner)
+	f.personalReady = true
+
+	session := &Session{
+		DID: owner, PDSURL: srv.URL, Issuer: srv.URL,
+		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
+		AccessToken: "access-old", RefreshToken: "refresh-old",
+		ExpiresAtUnix: time.Now().Add(10 * time.Second).Unix(),
+	}
+	listener := &syncRecordingListener{}
+	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)
+	defer client.Close()
+
+	dm, err := client.StartDirect(peer)
+	if err != nil {
+		t.Fatalf("StartDirect with near-expiry session: %v", err)
+	}
+	if dm == nil || dm.ID != dmConv {
+		t.Fatalf("StartDirect = %+v", dm)
+	}
+	sessions, scopes := listener.snapshot()
+	if len(sessions) != 1 || sessions[0].AccessToken != "access-new" {
+		t.Fatalf("SessionChanged = %+v, want 1 refreshed session", sessions)
+	}
+	if len(scopes) != 1 || scopes[0] != dmConv {
+		t.Fatalf("DataChanged = %v, want [%s]", scopes, dmConv)
+	}
+}

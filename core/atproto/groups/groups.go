@@ -107,8 +107,7 @@ type GroupInfo struct {
 // DescribeHost returns the group host's DID and handle domains, caching a
 // validated answer. Failures are never cached.
 func (c *Client) DescribeHost(ctx context.Context) (Description, error) {
-	origin, err := c.endpoint()
-	if err != nil {
+	if _, err := c.endpoint(); err != nil {
 		return Description{}, err
 	}
 	c.mu.Lock()
@@ -118,7 +117,31 @@ func (c *Client) DescribeHost(ctx context.Context) (Description, error) {
 		cached.Domains = slices.Clone(cached.Domains)
 		return cached, nil
 	}
+	desc, err := c.fetchDescription(ctx)
+	if err != nil {
+		return Description{}, err
+	}
+	// A host without a group handle domain cannot create groups. Only a
+	// complete, validated description is cached.
+	if len(desc.Domains) == 0 || len(desc.Domains[0]) < 2 || !strings.HasPrefix(desc.Domains[0], ".") {
+		return Description{}, errors.New("groups: group host reported no usable user domains")
+	}
+	c.mu.Lock()
+	c.desc = desc
+	c.mu.Unlock()
+	desc.Domains = slices.Clone(desc.Domains)
+	return desc, nil
+}
 
+// fetchDescription reads and validates the host's describeServer answer,
+// requiring only a valid host DID. Group-host operations that address a space
+// or group by DID (GetGroup, AdmitMember, ...) work against plain PDSes too and
+// must not require group handle domains.
+func (c *Client) fetchDescription(ctx context.Context) (Description, error) {
+	origin, err := c.endpoint()
+	if err != nil {
+		return Description{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/xrpc/"+nsidDescribeServer, nil)
 	if err != nil {
 		return Description{}, fmt.Errorf("groups: build describeServer request: %w", err)
@@ -142,21 +165,10 @@ func (c *Client) DescribeHost(ctx context.Context) (Description, error) {
 	if err := decodeResponse(resp, &out); err != nil {
 		return Description{}, err
 	}
-	// A host we cannot address by DID cannot issue service auth, and a host
-	// without a group handle domain cannot create groups. Only a complete,
-	// validated description is cached.
 	if err := validateDID("group host DID", out.DID); err != nil {
 		return Description{}, err
 	}
-	if len(out.AvailableUserDomains) == 0 || len(out.AvailableUserDomains[0]) < 2 || !strings.HasPrefix(out.AvailableUserDomains[0], ".") {
-		return Description{}, errors.New("groups: group host reported no usable user domains")
-	}
-	desc := Description{DID: out.DID, Domains: slices.Clone(out.AvailableUserDomains)}
-	c.mu.Lock()
-	c.desc = desc
-	c.mu.Unlock()
-	desc.Domains = slices.Clone(desc.Domains)
-	return desc, nil
+	return Description{DID: out.DID, Domains: slices.Clone(out.AvailableUserDomains)}, nil
 }
 
 // CreateGroup creates an approval-join group on the host and returns its DID
@@ -236,10 +248,11 @@ func (c *Client) CreateSpace(ctx context.Context, user spaces.Account, groupDID,
 	if err := c.Spaces.XRPC(ctx, acct, http.MethodPost, nsidCreateSpace, nil, body, &out); err != nil {
 		return "", err
 	}
-	if out.Space != expected {
+	got, ok := canonicalGroupSpaceURI(out.Space)
+	if !ok || got != expected {
 		return "", fmt.Errorf("groups: createSpace returned space %q, want %q", out.Space, expected)
 	}
-	return out.Space, nil
+	return expected, nil
 }
 
 // DeleteSpace deletes a group-owned space.
@@ -383,9 +396,18 @@ func (c *Client) endpoint() (string, error) {
 // serviceAuth asks user's PDS for a short-lived token addressed to this group
 // host for one lexicon method.
 func (c *Client) serviceAuth(ctx context.Context, user spaces.Account, lxm string) (string, error) {
-	desc, err := c.DescribeHost(ctx)
-	if err != nil {
-		return "", err
+	c.mu.Lock()
+	desc := c.desc
+	c.mu.Unlock()
+	if desc.DID == "" {
+		// A plain PDS is not a group host and may omit group handle domains;
+		// its DID is still the right service-auth audience for probing group
+		// endpoints (which answer not-found for non-groups).
+		var err error
+		desc, err = c.fetchDescription(ctx)
+		if err != nil {
+			return "", err
+		}
 	}
 	query := url.Values{
 		"aud": {desc.DID},
@@ -585,6 +607,26 @@ func hostOrigin(raw string) (string, error) {
 // spaceURI builds at:space/<owner>/<type>/<key>.
 func spaceURI(ownerDID, spaceType, key string) string {
 	return spaceURIPrefix + ownerDID + "/" + spaceType + "/" + key
+}
+
+// canonicalGroupSpaceURI accepts both at:space/<owner>/<type>/<key> and
+// at://<owner>/space/<type>/<key> spellings and returns the canonical form.
+func canonicalGroupSpaceURI(raw string) (string, bool) {
+	if strings.HasPrefix(raw, spaceURIPrefix) {
+		parts := strings.Split(strings.TrimPrefix(raw, spaceURIPrefix), "/")
+		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+			return "", false
+		}
+		return spaceURI(parts[0], parts[1], parts[2]), true
+	}
+	if strings.HasPrefix(raw, "at://") {
+		parts := strings.Split(strings.TrimPrefix(raw, "at://"), "/")
+		if len(parts) != 4 || parts[0] == "" || parts[1] != "space" || parts[2] == "" || parts[3] == "" {
+			return "", false
+		}
+		return spaceURI(parts[0], parts[2], parts[3]), true
+	}
+	return "", false
 }
 
 const (

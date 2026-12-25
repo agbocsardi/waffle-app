@@ -31,6 +31,26 @@
             "type": "boolean",
             "description": "When true, hide this conversation from the main list without leaving it.",
             "default": false
+          },
+          "kind": {
+            "type": "string",
+            "description": "Authoritative conversation kind ('direct' or 'group') recorded in the user's personal space.",
+            "knownValues": ["direct", "group"],
+            "maxLength": 16
+          },
+          "peerDid": {
+            "type": "string",
+            "format": "did",
+            "description": "Peer DID for a 1:1 ('direct') conversation, preserved across cache clears and withdrawals."
+          },
+          "memberDids": {
+            "type": "array",
+            "description": "Optional known member DIDs for non-owner group sync hints.",
+            "maxLength": 500,
+            "items": {
+              "type": "string",
+              "format": "did"
+            }
           }
         }
       }

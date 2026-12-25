@@ -17,14 +17,22 @@ talks to PDSes and the group host directly. Status: **draft**; built in waves.
 ## Calls
 
 ```go
-// lifecycle
+// lifecycle & session coordination
 OpenWaffleClient(cacheDir string) (*WaffleClient, error) // wave 2a: cache only
 ImportSnapshot(snapshotJSON []byte) error
 LoadSample(viewerDID, viewerHandle string, nowMs int64, tz string) error // wave 3a: demo data, temporary
+NewSessionCoordinator(session *Session, signer DPoPSigner, l Listener) (*SessionCoordinator, error)
+  (sc) Session() *Session / Generation() int64 / RefreshIfNeeded() (*Session, error) / Close()
+  (sc) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
 NewWaffleClient(session *Session, signer DPoPSigner, cacheDir string, l Listener) (*WaffleClient, error) // wave 2b
+NewWaffleClientWithCoordinator(coord *SessionCoordinator, cacheDir string, l Listener) (*WaffleClient, error)
 type Listener interface { SessionChanged(s *Session); DataChanged(scope string) } // wave 2b
-(c) Sync() error // wave 2b: personal space + bookmarked conversations
+(c) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
+(c) SetGroupHost(hostURL string) error
+(c) Sync() error // wave 2b: personal space + bookmarked conversations (serialized with cache commit)
 (c) AttachKeyring(kr *Keyring) // wave 2b: viewer PQ keys for publish
+(c) PublishDeclaration() error / PublishMemberKey(conversationID string) error
+(c) PublishKeyBackup(backupJSON []byte) error / FetchKeyBackup() ([]byte, error)
 (c) Close()
 
 // Today
@@ -71,10 +79,21 @@ DemoMediaKey() []byte                 // TEMPORARY: the committed demo fixture's
 (c) ResolveHandle(handle string) (*Person, error)
 (c) MyProfile() / SaveProfile(name, tz, photoPath) / BlueskyProfile()
 
-// Conversation management (rules in core/waffle; wave 2b implements the listed subset)
-(c) StartDirect(handle) / CreateGroup(title, daysMask) / Rename / SetDays
-(c) Invite / Withdraw / Remove / Leave
-(c) Invitations() / Accept(id) / Decline(id)
+// Conversation management (rules in core/waffle)
+(c) StartDirect(handleOrDID string) (*Conversation, error)
+(c) CreateGroup(title string, daysMask int) (string, error)
+(c) Accept(conversationID string) (*Conversation, error) // verifies space credential + bookmarks
+(c) AcceptWithHints(conversationID string, memberDIDs *StringList) (*Conversation, error)
+(c) Rename(conversationID, title string) error           // group owner only
+(c) SetDays(conversationID string, daysMask int) error
+(c) Invite(conversationID, handleOrDID string) error     // group owner only
+(c) Remove(conversationID, handleOrDID string) error     // group owner only
+(c) Withdraw(conversationID, handleOrDID string) error   // group or 1:1 owner
+(c) Leave(conversationID string) error                   // non-owner member only
+IsPermissionDenied(err error) bool
+IsGroupHostRequired(err error) bool
+// Protocol-blocked in serverless ATProto Spaces (no inbound invite inbox):
+// (c) Invitations() / Decline(id) — deferred until upstream discovery exists
 (c) PublishEncryptedMedia(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (*Waffle, error) // wave 2b
 ```
 
@@ -172,13 +191,19 @@ wires the SSRF-guarded transport, identity resolver, OAuth client, spaces
 client and a per-session space request signer. Callbacks on `Listener` report
 session token rotation (`SessionChanged` with the new `*Session`) and cache
 updates (`DataChanged`, `"all"` after sync, the conversation space URI after
-publish).
+publish). Listener comparison is safe for uncomparable concrete types
+(structs with func/slice fields); equal pointers are deduplicated.
 
 `Sync` (and the other network calls) refresh the OAuth token when it is
-expired or within 60 seconds of expiry, serialized behind one mutex. A
-definitively rejected refresh surfaces `oauth.ErrReauthRequired` through
-`IsReauthRequired`; the app drops the stored session and signs in again.
-Calling `Close` is safe on clients opened either way and may be repeated.
+expired or within 60 seconds of expiry, serialized behind one mutex. If a
+signed-in request surfaces `spaces.ErrUnauthorized` (for example a `401
+invalid_token`), the client performs exactly one forced refresh through the
+coordinator and retries once. A second 401 maps to
+`oauth.ErrReauthRequired`, and `IsReauthRequired(err)` recognizes both
+`oauth.ErrReauthRequired` and `spaces.ErrUnauthorized`; the app drops the
+stored session and signs in again. A definitively rejected refresh surfaces
+the same reauth state; transient refresh failures stay retryable. Calling
+`Close` is safe on clients opened either way and may be repeated.
 
 ### Personal-space-backed sync
 
@@ -219,20 +244,106 @@ by the remote snapshot on sync.
 
 ### Conversation management
 
-`CreateGroup(title, daysMask)` creates a conversation space
-(`app.sippy.temp.conversation`), writes the initial shared `settings` record
-(`title` via `waffle.CreateTitle`, `days` from the weekday mask, bit 0 Sunday),
-ensures the viewer's personal space exists, and writes its `bookmark` under the
-space key. `Rename` validates through `waffle.RenameTitle` and preserves the
-resolved days; `SetDays` changes only the schedule, preserving the title; both
-write the actor's `settings` record (`rkey: self`) using latest-wins semantics.
+All conversation lifecycle mutations refresh the OAuth session when near expiry
+(firing `Listener.SessionChanged`), enforce the shared authorization rules in
+`core/waffle/conversations.go` (surfacing violations through
+`IsPermissionDenied`), update the local cache atomically so read views reflect
+the change immediately, and fire `Listener.DataChanged` (the conversation space
+URI, or `"all"` after `Leave`).
 
-`Invite(conversationID, handleOrDID)` resolves a handle through the core OAuth
-handle resolver when needed and calls `com.atproto.simplespace.putMember` with
-read and write access. `Leave` deletes the viewer's bookmark (resolved from the
-conversation URI when its bookmark rkey is unknown) and its `readState`
-sidecar from the personal space. `Sync` does not synthesize invitations; that
-app-level flow remains later work.
+All lifecycle APIs accept both `at:space/<owner>/<type>/<key>` and the
+`at://<owner>/space/<type>/<key>` spelling, canonicalize to `at:space/...`
+before record writes, AADs, authorization, and cache updates, and canonicalize
+a space URI returned by `CreateSpace` before validating it.
+
+- `CreateGroup(title, daysMask)` creates a conversation space
+  (`app.sippy.temp.conversation`), writes the initial shared `settings` record
+  (`title` via `waffle.CreateTitle`, `days` from the weekday mask, bit 0
+  Sunday), ensures the viewer's personal space exists, writes its `bookmark`
+  under the space key, and upserts the group in the local cache. A retry after
+  a local cache write failure reconciles the durable personal-space bookmark
+  and matching settings (not already cached) before creating, so it returns
+  the same group instead of creating a duplicate remote space.
+- `StartDirect(handleOrDID)` resolves a handle when needed, rejects self-DMs,
+  and enforces one 1:1 per DID pair (`waffle.DirectPairKey`). If the viewer
+  already owns a cached 1:1 with the peer, it re-issues space access via
+  `putMember` and returns that conversation; if the peer owns it, access is
+  verified with `GetSpaceCredential` and refused with `IsPermissionDenied` when
+  withdrawn. A peer-owned archived 1:1 tombstone (from the peer leaving) also
+  refuses with `IsPermissionDenied` until the owner re-invites. Otherwise it
+  creates a 1:1 space with an empty title, grants the peer read/write access,
+  writes the personal bookmark, and returns `*Conversation`.
+- `Accept(conversationID)` accepts an out-of-band conversation space URI by
+  first verifying real space access via `GetSpaceCredential` (never faking
+  acceptance when forbidden or missing, and rejecting self-accept by the owner),
+  reads resolved settings/members, writes or unarchives the personal-space
+  bookmark idempotently, updates the local cache, and returns `*Conversation`.
+  A bookmark listing failure fails closed without writing or changing prefs.
+  A 1:1 always returns and caches an empty title even if a peer wrote hostile
+  settings.
+- `Rename(conversationID, title)` enforces `waffle.CanRename` (group owner
+  only; 1:1s have no title), validates through `waffle.RenameTitle`, preserves
+  resolved days, and updates the cached title.
+- `SetDays(conversationID, daysMask)` changes only the schedule, preserving the
+  title; any member may write their own `settings` (`rkey: self`) using
+  latest-wins semantics.
+- `Invite(conversationID, handleOrDID)` enforces `waffle.CanInvite` (group
+  owner only; 1:1s cannot add members), resolves a handle when needed, calls
+  `com.atproto.simplespace.putMember` with read and write access, and adds the
+  member to the local cache.
+- `Remove(conversationID, handleOrDID)` enforces `waffle.CanRemoveOthers`
+  (group owner only; never self; a 1:1 owner cannot remove the peer), calls
+  `com.atproto.simplespace.removeMember`, and removes the member from the local
+  cache. If a previous attempt removed the member remotely but failed to update
+  the cache, retrying reconciles the cached member instead of failing not-found.
+- `Withdraw(conversationID, handleOrDID)` enforces `waffle.CanWithdrawInvite`
+  (owner of a group or 1:1; never self), calls
+  `com.atproto.simplespace.removeMember`, and removes the invitee from the local
+  cache. Because `simplespace` `listMembers` does not distinguish pending vs
+  bookmarked members (bookmarks live in each user's private personal space),
+  withdrawing revokes the target DID's space access on the owner's PDS. Its
+  retry also reconciles a stale local cache after a remote success.
+- `Leave(conversationID)` enforces `waffle.CanLeave` (non-owner member only;
+  owners cannot leave), deletes the viewer's personal-space `readState`
+  sidecar, and removes the conversation from the local cache. For a peer in a
+  peer-owned 1:1, the personal `bookmark` is archived as a durable non-visible
+  tombstone (not deleted) so the one-conversation-per-pair identity survives;
+  for all other leaves the bookmark is deleted. Caller-supplied bookmark keys
+  are ignored in favor of the bookmark matched by canonical space. An atgrp
+  Leave retry after a local cache write failure reconciles the stale cache
+  entry only after confirming the viewer has no active role left (empty role
+  list, or a 403/404 group lookup); an owner, admin, or member role preserves
+  the local conversation.
+  (`simplespace` `removeMember` is owner-only, so leaving removes the
+  conversation from the viewer's account across their devices.)
+- Atgrp group-owned conversations resolve authority from the configured group
+  host or, when none is configured, from the owner DID's resolved host. Plain
+  PDS group probes that answer not-found or unsupported-method (including
+  `GroupNotFound`, `XRPCNotSupported`, generic 404/501) use user-owned
+  simplespace rules; an unreachable/unresolvable group host returns an
+  explicit `ErrGroupHostRequired` (`IsGroupHostRequired`), never a user-owned
+  fallback. Forbidden group/space credential errors wrap `ErrPermissionDenied`;
+  atgrp authority resolution and `Accept` fail closed on credential or settings
+  read errors instead of faking access. `Sync` skips one forbidden group
+  authority rather than aborting other bookmarks. For user-owned simplespace
+  groups, non-owner membership discovery remains limited to known/cached
+  member DIDs and supplied hints because `listMembers` is owner-only; atgrp
+  member lists are authoritative through the group host.
+- `ActiveMemberKeys` fails closed on declaration fetch/validation errors
+  (only an explicit not-found or a valid record with no usable key skips a
+  member) and uses the authoritative group member list rather than partial
+  hints when an atgrp group host is resolvable.
+
+**Protocol-blocked operations:** Serverless ATProto Spaces (`simplespace`) has
+no inbound invitation inbox or "spaces shared with me" discovery endpoint, and
+non-owners cannot revoke their own entry on an owner's PDS. `Invitations()` and
+`Decline(id)` are therefore blocked upstream and intentionally not stubbed;
+invitations are shared out-of-band (space URI / native share sheet) and
+accepted via `Accept(conversationID)`. Additionally, `atgrp` currently exposes
+no `deleteGroup` endpoint, so if `CreateSpace` fails after
+`org.atgrp.internal.createGroup` succeeds, the newly created group cannot be
+deleted automatically (subsequent failures after `CreateSpace` clean up the
+space via `DeleteSpace`).
 
 ### Encrypted publish
 
@@ -315,11 +426,13 @@ no extra blob requests.
 
 `PushReadState(conversationID)` computes the latest `CreatedAt` among locally
 seen videos of that conversation (if any) and writes the viewer's
-`app.sippy.temp.readState` sidecar in their personal space. `MarkSeenAndSync`
-marks the given IDs seen locally first, then best-effort pushes readState for
-each affected conversation when signed in: local state always succeeds
-offline, a local write error is returned directly, and a remote push failure is
-returned after the local write has succeeded.
+`app.sippy.temp.readState` sidecar in their personal space. The remote
+read-modify-write is serialized per cursor in-process and fails closed on
+malformed existing readState; a valid newer remote cursor is never regressed.
+`MarkSeenAndSync` marks the given IDs seen locally first, then best-effort
+pushes readState for each affected conversation when signed in: local state
+always succeeds offline, a local write error is returned directly, and a
+remote push failure is returned after the local write has succeeded.
 
 ### Resumable background uploads (`core/uploads` + `mobile.UploadManager`)
 
@@ -329,10 +442,15 @@ survive app suspension and process restarts without holding a whole clip in RAM:
 
 ```go
 NewUploadManager(session *Session, signer DPoPSigner, cacheDir string, listener Listener) (*UploadManager, error)
+NewUploadManagerWithCoordinator(coord *SessionCoordinator, cacheDir string, listener Listener) (*UploadManager, error)
+(m) UpdateSession(expectedRefreshToken string, next *Session) (bool, error)
+(m) SetGroupHost(hostURL string) error
 (m) AttachKeyring(kr *Keyring)
 (m) PrepareSend(conversationID, stagingDir string, aspectW, aspectH int64, metadataJSON []byte) (string, error)
 (m) UploadRequest(uploadID string) (*HTTPRequest, error)
 (m) CompleteUpload(uploadID string, status int, body []byte, dpopNonce string) (bool, error)
+(m) CompleteUploadStep(uploadID string, stepIndex int, status int, body []byte, dpopNonce string) (bool, error)
+(m) RetryUpload(uploadID string) error
 (m) PendingUploads() *UploadList
 (m) CancelUpload(uploadID string) error
 (m) Close()
@@ -349,11 +467,34 @@ IsUploadRetryable(err error) bool
   proof for the next incomplete step: file-backed `BodyPath` for
   `com.atproto.repo.uploadBlob` steps, then JSON `BodyBytes` for
   `com.atproto.space.createRecord`.
-- `CompleteUpload` caches any returned `DPoP-Nonce` header on the PDS origin,
-  verifies exact blob receipt equality (`CID`, `size`, `mimeType`, `$type`)
-  before advancing, treats `status <= 0` / `401` / `400 use_dpop_nonce` / `408`
-  / `429` / `5xx` as retryable without advancing, and deletes staged blobs once
-  the record step completes (or on `CancelUpload`).
+- `CompleteUploadStep` (preferred over `CompleteUpload`) takes
+  `HTTPRequest.StepIndex`, ignores duplicate completions for already-completed
+  steps idempotently, rejects out-of-order steps without mutating state,
+  validates exact blob receipts AND non-empty `uri`/`cid` record receipts,
+  caches any returned `DPoP-Nonce` header on the PDS origin, treats
+  `status <= 0` / `400 use_dpop_nonce` (or an otherwise-empty 401 with a fresh
+  `DPoP-Nonce` header) / `408` / `429` / `5xx` as retryable without advancing,
+  persists permanent 4xx / bad-receipt failures as `failed` with `LastError`,
+  and deletes staged blobs once the record step completes (or on
+  `CancelUpload`). A `401` carrying an explicit auth error such as
+  `invalid_token` is not a nonce challenge: the first rejection returns
+  `uploads.ErrAuthRefreshRequired` and persists one bounded retry, the next
+  `UploadRequest` claims and performs one forced OAuth refresh (persisted across
+  restart). Duplicate stale 401s delivered before the refresh is claimed stay
+  refresh-required; a rejection received after the refresh was issued marks the
+  job `failed` with `uploads.ErrAuthRejected`, which the mobile facade wraps as
+  `oauth.ErrReauthRequired`. `IsUploadRetryable` includes the refresh-required
+  error, not the final rejection.
+- `RetryUpload(uploadID)` clears permanent failure and the bounded auth-retry
+  state on a `failed` job after verifying remaining staged blobs exist on disk,
+  restoring it to `pending` / `uploading` / `publishing` for the next run.
+- `core/uploads.Queue` reloads `queue.json` under an advisory directory lock
+  (`.queue.lock`) before every read/mutation so multiple instances over the
+  same directory stay coherent.
+- `ProfileClient.SaveProfileWithCoordinator(coord, displayName, timeZone, avatarBytes, avatarMime, removeAvatar)`
+  refreshes tokens via `coord`, shares its DPoP prover/nonces, preserves the
+  existing published avatar when `avatarBytes` is empty and `removeAvatar` is
+  false, and clears it only when `removeAvatar` is true.
 
 ## Media spike: the player's read path
 
