@@ -14,7 +14,7 @@ struct RecordView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var model: CameraModel?
     @State private var isSending = false
-    @State private var sendFailed = false
+    @State private var sendError: String?
     @State private var isSent = false
 
     var body: some View {
@@ -27,7 +27,7 @@ struct RecordView: View {
                         url: url,
                         chipText: chipText,
                         isSending: isSending,
-                        sendFailed: sendFailed,
+                        sendError: sendError,
                         onRetake: retake,
                         onSend: send,
                         onClose: closeRecording
@@ -45,7 +45,7 @@ struct RecordView: View {
             await model.start()
         }
         .onDisappear {
-            if !isSent { model?.discard() }
+            if !isSent, !isSending { model?.discard() }
             model?.stop()
         }
     }
@@ -202,26 +202,27 @@ struct RecordView: View {
     /// Review's X: the take goes and so does the recording flow, exactly as if
     /// the close button on the camera had been used.
     private func closeRecording() {
+        guard !isSending else { return }
         dismiss()
     }
 
     private func send() {
         guard let url = model?.recordedURL, !isSending else { return }
         isSending = true
-        sendFailed = false
+        sendError = nil
         Task {
-            let sent = await store.send(to: conversation.id, fileURL: url)
+            let outcome = await store.send(to: conversation.id, fileURL: url)
             isSending = false
-            // The clip stays on Review with Send still there to try again.
-            guard sent else {
-                sendFailed = true
-                return
-            }
-            isSent = true
-            if let onSent {
-                onSent()
-            } else {
-                dismiss()
+            switch outcome {
+            case .savedLocally, .queuedForUpload:
+                isSent = true
+                if let onSent {
+                    onSent()
+                } else {
+                    dismiss()
+                }
+            case let .failed(message):
+                sendError = message
             }
         }
     }

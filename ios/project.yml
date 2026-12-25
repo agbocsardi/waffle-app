@@ -35,6 +35,9 @@ targets:
           UIColorName: LaunchBackground
         NSCameraUsageDescription: Waffle records short videos for your friends.
         NSMicrophoneUsageDescription: Waffle records sound with your videos.
+        # Optional atgrp group host origin. Empty in a build without one, which
+        # makes group operations fail closed instead of falling back.
+        WaffleGroupHost: $(WAFFLE_GROUP_HOST)
         # The custom-scheme OAuth callback (spec/oauth.md §3) is intercepted by
         # ASWebAuthenticationSession; declaring it here states the contract.
         CFBundleURLTypes:
@@ -57,6 +60,7 @@ targets:
         # Waffle/Infrastructure/WaffleBridging.h reads the system resolver's
         # configuration, so link libresolv.
         OTHER_LDFLAGS: $(inherited) -ObjC -lresolv
+        WAFFLE_GROUP_HOST: ""
     postCompileScripts:
       - name: Embed the dev test network's CA
         basedOnDependencyAnalysis: false

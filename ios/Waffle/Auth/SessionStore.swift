@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import WaffleCore
 
 /// The stored account session (spec/oauth.md §6): tokens, the DPoP nonce, and
@@ -117,5 +118,115 @@ enum PendingLoginStore {
 
     static func delete() throws {
         try Keychain.delete(service: service, account: account)
+    }
+}
+
+/// Serializes Keychain session activation, persistence of coordinator-reported
+/// rotations, and deletion behind a monotonic account generation so a slow or
+/// out-of-order callback can never overwrite a newer token, resurrect a
+/// signed-out session, or clobber a newly signed-in account. It is not a token
+/// refresh authority: the shared Go SessionCoordinator refreshes tokens.
+///
+/// Operations are synchronous and Mutex-serialized so the Go coordinator's
+/// `SessionChanged` listener can durably persist a rotated single-use refresh
+/// token before the core returns, while sign-out/account-switch operations in
+/// the app serialize against the same critical section.
+final class SessionAuthority: Sendable {
+    static let shared = SessionAuthority()
+
+    private struct State {
+        var generation: UInt64 = 0
+        var activeDID: String?
+    }
+
+    private let state = Mutex(State())
+
+    var generation: UInt64 {
+        state.withLock { $0.generation }
+    }
+
+    var activeDID: String? {
+        state.withLock { $0.activeDID }
+    }
+
+    /// Loads the stored session at launch and assigns it a fresh generation.
+    func loadAndActivate() throws -> (session: StoredSession, generation: UInt64)? {
+        let outcome: Result<(session: StoredSession, generation: UInt64)?, Error> = state.withLock { state in
+            do {
+                guard let stored = try SessionStore.load() else {
+                    state.generation &+= 1
+                    state.activeDID = nil
+                    return .success(nil)
+                }
+                state.generation &+= 1
+                state.activeDID = stored.did
+                return .success((stored, state.generation))
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try outcome.get()
+    }
+
+    /// Saves a newly signed-in session and advances the generation atomically
+    /// so any stale operations from a previous session are invalidated.
+    @discardableResult
+    func activateNewSignIn(_ session: StoredSession) throws -> UInt64 {
+        let outcome: Result<UInt64, Error> = state.withLock { state in
+            do {
+                try SessionStore.save(session)
+            } catch {
+                return .failure(error)
+            }
+            state.generation &+= 1
+            state.activeDID = session.did
+            return .success(state.generation)
+        }
+        return try outcome.get()
+    }
+
+    /// Persists a token rotation only if `expectedGeneration` and `session.did`
+    /// still match the active account, and `isCurrent` confirms the session is
+    /// still the coordinator's latest rotation. The freshness check runs inside
+    /// the same serialized critical section as the Keychain write so an
+    /// out-of-order callback for an already-spent refresh token can never
+    /// overwrite a newer rotation. Never reactivates a signed-out session or
+    /// overwrites a different account. Returns false when stale/superseded.
+    @discardableResult
+    func persistRotation(
+        _ session: StoredSession,
+        expectedGeneration: UInt64,
+        isCurrent: @escaping @Sendable (StoredSession) -> Bool = { _ in true }
+    ) throws -> Bool {
+        let outcome: Result<Bool, Error> = state.withLock { state in
+            guard expectedGeneration == state.generation, state.activeDID == session.did else {
+                return .success(false)
+            }
+            guard isCurrent(session) else {
+                return .success(false)
+            }
+            do {
+                try SessionStore.save(session)
+                return .success(true)
+            } catch {
+                return .failure(error)
+            }
+        }
+        return try outcome.get()
+    }
+
+    /// Invalidates the current generation and deletes the stored session record.
+    func deactivate() throws {
+        let outcome: Result<Void, Error> = state.withLock { state in
+            state.generation &+= 1
+            state.activeDID = nil
+            do {
+                try SessionStore.delete()
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        try outcome.get()
     }
 }

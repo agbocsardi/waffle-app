@@ -15,6 +15,7 @@ struct RootView: View {
     @State private var store: WaffleStore
     @State private var tab = AppTab.today
     @State private var hasStartedStore = false
+    @State private var showKeyringRestore = false
 
     @MainActor
     init() {
@@ -23,8 +24,8 @@ struct RootView: View {
         _store = State(initialValue: WaffleStore(preferences: preferences))
     }
 
-    /// Later account changes: the launch callback owns the initial seed.
-    /// "" means the demo viewer when nobody is signed in.
+    /// Tracks account transitions after initial launch Keychain read.
+    /// `nil` while loading; `""` when signed out; DID when signed in.
     private var storeViewer: String? {
         guard model.hasLoaded else { return nil }
         return model.session?.did ?? ""
@@ -56,25 +57,66 @@ struct RootView: View {
         .environment(preferences)
         .task {
             await model.load {
-                // Read the local screens alongside any token refresh, and
-                // publish them before the initial tab hierarchy is built.
-                await store.start(viewerDID: model.session?.did, viewerHandle: nil)
+                if let session = model.session {
+                    await startLive(session)
+                } else {
+                    await store.stop()
+                }
                 hasStartedStore = true
             }
         }
-        // The cache is seeded for whoever is signed in; signing in again starts
-        // it over for that account. It waits for the Keychain answer, so a
-        // launch never seeds the demo account first and then the real one.
+        // Account transitions after launch: sign-in opens a live client for that
+        // DID; sign-out stops the client and clears in-memory state.
         .task(id: storeViewer) {
             guard storeViewer != nil else { return }
-            await store.start(viewerDID: model.session?.did, viewerHandle: nil)
+            if let session = model.session {
+                await startLive(session)
+            } else {
+                await store.stop()
+            }
         }
-        // The demo data is built from the current day, so coming back on a new
-        // one re-seeds it rather than leaving yesterday on screen.
+        // Foreground sync and upload resume for signed-in accounts.
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await store.refreshDayIfNeeded() }
+            Task { await store.handleForeground() }
         }
+        .onChange(of: store.keyringNeedsRestore) { _, needs in
+            showKeyringRestore = needs && model.session != nil
+        }
+        .onChange(of: model.session?.did) { _, did in
+            if did == nil {
+                showKeyringRestore = false
+            } else if store.keyringNeedsRestore {
+                showKeyringRestore = true
+            }
+        }
+        .sheet(isPresented: $showKeyringRestore) {
+            KeyringRestoreView(model: model)
+        }
+    }
+
+    private func startLive(_ session: StoredSession) async {
+        let gen = model.sessionGeneration
+        let authority = model.authority
+        await store.startLive(
+            session: session,
+            sessionGeneration: gen,
+            persistRotation: { rotated, expectedGeneration, isCurrent in
+                try authority.persistRotation(
+                    rotated,
+                    expectedGeneration: expectedGeneration,
+                    isCurrent: isCurrent
+                )
+            },
+            onSessionRotated: { rotated, generation in
+                await model.applyRotatedSession(rotated, generation: generation)
+            },
+            onReauthRequired: { message in
+                await model.handleReauthRequired(message: message, expectedGeneration: gen) {
+                    await store.stop()
+                }
+            }
+        )
     }
 }
 

@@ -68,9 +68,6 @@ private func offPool<T>(_ work: CoreHandoff<() throws -> T>) async throws -> T {
 /// refresh may be in flight per session (spec/oauth.md §7).
 actor AuthService {
     private var client: MobileOAuthClient?
-    /// The refresh in flight. The actor is reentrant across the awaits below,
-    /// so this is what keeps a single-use refresh token from being spent twice.
-    private var refreshing: Task<StoredSession, Error>?
 
     private func oauthClient() async throws -> MobileOAuthClient {
         if let client {
@@ -127,8 +124,9 @@ actor AuthService {
         return url
     }
 
-    /// Finishes the sign-in the browser just completed, and stores the session
-    /// before returning so the tokens survive a crash right after sign-in.
+    /// Finishes the sign-in the browser just completed and returns the session
+    /// for `SessionAuthority.activateNewSignIn` to persist under a fresh
+    /// monotonic generation.
     func completeLogin(callbackURL: String) async throws -> StoredSession {
         let client = try await oauthClient()
         let pending: PendingLogin?
@@ -156,53 +154,12 @@ actor AuthService {
         }
 
         let stored = StoredSession(session: session, dpopKeyID: pending.keyID)
-        do {
-            try SessionStore.save(stored)
-        } catch {
-            // Without a stored session nothing references the key any more.
-            try? KeychainSigner.delete(keyID: pending.keyID)
-            throw AuthError.failed(error.localizedDescription)
-        }
         return stored
     }
 
-    /// Rotates the session's tokens and persists the rotated record before
-    /// returning, so a crash cannot leave the app holding a dead refresh token.
-    func refresh(_ session: StoredSession) async throws -> StoredSession {
-        if let refreshing {
-            return try await refreshing.value
-        }
-        let task = Task { try await self.performRefresh(session) }
-        refreshing = task
-        defer { refreshing = nil }
-        return try await task.value
-    }
-
-    private func performRefresh(_ session: StoredSession) async throws -> StoredSession {
-        let client = try await oauthClient()
-        guard let signer = try? KeychainSigner.load(keyID: session.dpopKeyID) else {
-            throw AuthError.keyUnavailable
-        }
-
-        let refreshed: MobileSession
-        do {
-            let core = session.coreSession()
-            refreshed = try await offPool(CoreHandoff { try client.refresh(core, signer: signer) })
-        } catch {
-            throw AuthError.from(error)
-        }
-
-        let stored = StoredSession(session: refreshed, dpopKeyID: session.dpopKeyID)
-        do {
-            try SessionStore.save(stored)
-        } catch {
-            throw AuthError.failed(error.localizedDescription)
-        }
-        return stored
-    }
-
-    /// Sign-out in the order §8 requires: the session record, then the DPoP key,
-    /// then in-memory state (the caller drops it).
+    /// Sign-out in the order §8 requires: remove the session record, DPoP key
+    /// and pending login. Token refresh is owned solely by the shared core
+    /// SessionCoordinator, so there is no independent refresh task to cancel here.
     func signOut(_ session: StoredSession?) {
         try? SessionStore.delete()
         if let keyID = session?.dpopKeyID {

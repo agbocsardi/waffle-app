@@ -9,8 +9,8 @@ struct ReviewView: View {
     /// The same chip as Record: who the waffle is for.
     let chipText: String
     var isSending: Bool
-    /// The core would not take the clip; the buttons stay, so trying again is one tap.
-    var sendFailed = false
+    /// Non-nil when staging or queueing the clip failed; buttons stay enabled for retry.
+    var sendError: String?
     var onRetake: () -> Void
     var onSend: () -> Void
     var onClose: () -> Void
@@ -39,6 +39,7 @@ struct ReviewView: View {
                     RecipientChip(text: chipText)
                     HStack {
                         VideoCloseButton(action: onClose)
+                            .disabled(isSending)
                         Spacer()
                     }
                 }
@@ -47,8 +48,8 @@ struct ReviewView: View {
 
                 Spacer(minLength: 0)
 
-                if sendFailed {
-                    Text("Couldn't save. Try again.")
+                if let sendError {
+                    Text(sendError)
                         .font(.footnote)
                         .foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center)

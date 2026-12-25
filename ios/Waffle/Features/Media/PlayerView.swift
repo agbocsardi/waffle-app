@@ -42,6 +42,25 @@ struct PlayerView: View {
                 video(model)
                 PlayerPoster(model: model)
                 VideoShade()
+                if model.isLoadingRemote {
+                    ProgressView("Decrypting…")
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                        .font(.footnote)
+                } else if let error = model.playbackError {
+                    VStack(spacing: 12) {
+                        Text(error)
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .multilineTextAlignment(.center)
+                        Button("Try again") {
+                            model.retryCurrent()
+                        }
+                        .buttonStyle(WaffleButtonStyle(kind: .secondary))
+                        .environment(\.colorScheme, .dark)
+                    }
+                    .padding(.horizontal, 32)
+                }
                 overlay(model)
             }
 
