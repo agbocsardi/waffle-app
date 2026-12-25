@@ -1,0 +1,387 @@
+import AVFoundation
+import Foundation
+import Synchronization
+import VideoToolbox
+
+/// Transcodes and segments a recorded video into compliant CMAF/fMP4 blobs for
+/// `core/uploads`:
+/// - Video: HEVC Main profile, <= 720p (long side <= 1280, short side <= 720),
+///   aspect ratio preserved, <= 30 fps, 2.5 Mbps bitrate cap, 2 s keyframes.
+/// - Audio: AAC-LC 64 kbps.
+/// - Segments: `init.mp4`, `seg-0.m4s`..`seg-(n-1).m4s`, `durations.json` (`[Int64]` ms).
+enum MediaSegmenter {
+    static let maxLongSide = 1280
+    static let maxShortSide = 720
+    static let maxFPS: Double = 30
+    static let maxVideoBitrate = 2_500_000
+    static let audioBitrate = 64_000
+    static let keyframeIntervalSeconds: Double = 2.0
+    static let segmentIntervalSeconds: Double = 6.0
+
+    struct StagedMedia: Sendable, Equatable {
+        let directory: URL
+        let segmentCount: Int
+        let durationsMs: [Int64]
+        let aspectWidth: Int64
+        let aspectHeight: Int64
+    }
+
+    struct Dimensions: Sendable, Equatable {
+        let encodedWidth: Int
+        let encodedHeight: Int
+        let displayWidth: Int64
+        let displayHeight: Int64
+    }
+
+    enum SegmenterError: Error, LocalizedError {
+        case noVideoTrack
+        case invalidDimensions
+        case writerSetupFailed(String)
+        case emptyOutput
+
+        var errorDescription: String? {
+            switch self {
+            case .noVideoTrack:
+                "The recording has no video track."
+            case .invalidDimensions:
+                "Could not determine valid video dimensions."
+            case let .writerSetupFailed(message):
+                "Could not prepare video for upload: \(message)"
+            case .emptyOutput:
+                "Video segmentation produced no playable segments."
+            }
+        }
+    }
+
+    /// Computes HEVC-safe even encoded dimensions (in natural track space) and
+    /// upright display aspect dimensions, preserving aspect ratio and capping
+    /// at 720p (long side <= 1280, short side <= 720).
+    static func computeDimensions(naturalSize: CGSize, preferredTransform: CGAffineTransform) throws -> Dimensions {
+        let rawW = abs(naturalSize.width)
+        let rawH = abs(naturalSize.height)
+        guard rawW > 0, rawH > 0 else { throw SegmenterError.invalidDimensions }
+
+        let longSide = max(rawW, rawH)
+        let shortSide = min(rawW, rawH)
+        let scale = min(
+            1.0,
+            CGFloat(maxLongSide) / longSide,
+            CGFloat(maxShortSide) / shortSide
+        )
+
+        let encodedW = evenDimension(rawW * scale)
+        let encodedH = evenDimension(rawH * scale)
+
+        let rotated = CGSize(width: encodedW, height: encodedH).applying(preferredTransform)
+        let displayW = Int64(max(2, abs(rotated.width).rounded()))
+        let displayH = Int64(max(2, abs(rotated.height).rounded()))
+
+        return Dimensions(
+            encodedWidth: encodedW,
+            encodedHeight: encodedH,
+            displayWidth: displayW,
+            displayHeight: displayH
+        )
+    }
+
+    private static func evenDimension(_ value: CGFloat) -> Int {
+        let rounded = Int(value.rounded())
+        let even = rounded - (rounded % 2)
+        return max(2, even)
+    }
+
+    /// Transcodes and segments `inputURL` into `outputDirectory`, producing
+    /// `init.mp4`, `seg-0.m4s`..., and `durations.json`.
+    static func segment(inputURL: URL, outputDirectory: URL) async throws -> StagedMedia {
+        try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+
+        let asset = AVURLAsset(url: inputURL)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw SegmenterError.noVideoTrack
+        }
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let totalDuration = try await asset.load(.duration)
+        let dims = try computeDimensions(naturalSize: naturalSize, preferredTransform: preferredTransform)
+        let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
+
+        let reader = try AVAssetReader(asset: asset)
+        let videoReaderOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            ]
+        )
+        videoReaderOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoReaderOutput) else {
+            throw SegmenterError.writerSetupFailed("Cannot read video track.")
+        }
+        reader.add(videoReaderOutput)
+
+        var audioReaderOutput: AVAssetReaderTrackOutput?
+        if let audioTrack {
+            let output = AVAssetReaderTrackOutput(
+                track: audioTrack,
+                outputSettings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsNonInterleaved: false,
+                ]
+            )
+            output.alwaysCopiesSampleData = false
+            if reader.canAdd(output) {
+                reader.add(output)
+                audioReaderOutput = output
+            }
+        }
+
+        let writer = AVAssetWriter(contentType: .mpeg4Movie)
+        writer.outputFileTypeProfile = .mpeg4AppleHLS
+        writer.preferredOutputSegmentInterval = CMTime(seconds: segmentIntervalSeconds, preferredTimescale: 600)
+        writer.initialSegmentStartTime = .zero
+        writer.shouldOptimizeForNetworkUse = false
+
+        let collector = SegmentCollector(outputDirectory: outputDirectory)
+        writer.delegate = collector
+
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoWidthKey: dims.encodedWidth,
+            AVVideoHeightKey: dims.encodedHeight,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: maxVideoBitrate,
+                AVVideoMaxKeyFrameIntervalDurationKey: keyframeIntervalSeconds,
+                AVVideoExpectedSourceFrameRateKey: Int(maxFPS),
+                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel as String,
+            ],
+        ]
+        let videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        videoWriterInput.expectsMediaDataInRealTime = false
+        videoWriterInput.transform = preferredTransform
+        guard writer.canAdd(videoWriterInput) else {
+            throw SegmenterError.writerSetupFailed("HEVC writer input rejected.")
+        }
+        writer.add(videoWriterInput)
+
+        var audioWriterInput: AVAssetWriterInput?
+        if audioReaderOutput != nil {
+            let audioSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVEncoderBitRateKey: audioBitrate,
+                AVNumberOfChannelsKey: 1,
+                AVSampleRateKey: 44_100,
+            ]
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            input.expectsMediaDataInRealTime = false
+            if writer.canAdd(input) {
+                writer.add(input)
+                audioWriterInput = input
+            }
+        }
+
+        guard writer.startWriting() else {
+            throw SegmenterError.writerSetupFailed(writer.error?.localizedDescription ?? "startWriting failed.")
+        }
+        guard reader.startReading() else {
+            writer.cancelWriting()
+            throw SegmenterError.writerSetupFailed(reader.error?.localizedDescription ?? "startReading failed.")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let pumpQueue = DispatchQueue(label: "app.waffle.media-segmenter")
+        try await pump(
+            videoReader: videoReaderOutput,
+            videoWriter: videoWriterInput,
+            audioReader: audioReaderOutput,
+            audioWriter: audioWriterInput,
+            queue: pumpQueue
+        )
+
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw reader.error ?? SegmenterError.writerSetupFailed("Asset reader failed.")
+        }
+
+        await writer.finishWriting()
+        if writer.status == .failed {
+            throw writer.error ?? SegmenterError.writerSetupFailed("Asset writer failed.")
+        }
+
+        let result = try collector.finalize(fallbackTotalDuration: totalDuration)
+        return StagedMedia(
+            directory: outputDirectory,
+            segmentCount: result.durationsMs.count,
+            durationsMs: result.durationsMs,
+            aspectWidth: dims.displayWidth,
+            aspectHeight: dims.displayHeight
+        )
+    }
+
+    private struct PumpTracks: @unchecked Sendable {
+        let videoReader: AVAssetReaderTrackOutput
+        let videoWriter: AVAssetWriterInput
+        let audioReader: AVAssetReaderTrackOutput?
+        let audioWriter: AVAssetWriterInput?
+    }
+
+    private static func pump(
+        videoReader: AVAssetReaderTrackOutput,
+        videoWriter: AVAssetWriterInput,
+        audioReader: AVAssetReaderTrackOutput?,
+        audioWriter: AVAssetWriterInput?,
+        queue: DispatchQueue
+    ) async throws {
+        // Minimum frame spacing to enforce <= 30 fps when source exceeds 30 fps.
+        let minFrameInterval = 1.0 / (maxFPS + 1.0)
+        let tracks = PumpTracks(
+            videoReader: videoReader,
+            videoWriter: videoWriter,
+            audioReader: audioReader,
+            audioWriter: audioWriter
+        )
+
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let videoDone = Mutex(false)
+            let audioDone = Mutex(tracks.audioReader == nil || tracks.audioWriter == nil)
+            let finished = Mutex(false)
+
+            let finishIfBothDone: @Sendable () -> Void = {
+                let bothDone = videoDone.withLock { $0 } && audioDone.withLock { $0 }
+                guard bothDone else { return }
+                let shouldResume = finished.withLock { already in
+                    if already { return false }
+                    already = true
+                    return true
+                }
+                if shouldResume {
+                    continuation.resume()
+                }
+            }
+
+            let lastVideoPTS = Mutex<Double?>(nil)
+            tracks.videoWriter.requestMediaDataWhenReady(on: queue) {
+                while tracks.videoWriter.isReadyForMoreMediaData {
+                    guard let sample = tracks.videoReader.copyNextSampleBuffer() else {
+                        tracks.videoWriter.markAsFinished()
+                        videoDone.withLock { $0 = true }
+                        finishIfBothDone()
+                        return
+                    }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    if pts.isFinite {
+                        let skip = lastVideoPTS.withLock { last -> Bool in
+                            if let last, pts - last < minFrameInterval {
+                                return true
+                            }
+                            last = pts
+                            return false
+                        }
+                        if skip { continue }
+                    }
+                    if !tracks.videoWriter.append(sample) {
+                        tracks.videoWriter.markAsFinished()
+                        videoDone.withLock { $0 = true }
+                        finishIfBothDone()
+                        return
+                    }
+                }
+            }
+
+            if tracks.audioReader != nil, tracks.audioWriter != nil {
+                tracks.audioWriter?.requestMediaDataWhenReady(on: queue) {
+                    guard let audioReader = tracks.audioReader, let audioWriter = tracks.audioWriter else {
+                        return
+                    }
+                    while audioWriter.isReadyForMoreMediaData {
+                        guard let sample = audioReader.copyNextSampleBuffer() else {
+                            audioWriter.markAsFinished()
+                            audioDone.withLock { $0 = true }
+                            finishIfBothDone()
+                            return
+                        }
+                        if !audioWriter.append(sample) {
+                            audioWriter.markAsFinished()
+                            audioDone.withLock { $0 = true }
+                            finishIfBothDone()
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private final class SegmentCollector: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
+    private struct State {
+        var hasInit = false
+        var durationsMs: [Int64] = []
+        var writeError: Error?
+    }
+
+    private let outputDirectory: URL
+    private let state = Mutex(State())
+
+    init(outputDirectory: URL) {
+        self.outputDirectory = outputDirectory
+    }
+
+    func assetWriter(
+        _ writer: AVAssetWriter,
+        didOutputSegmentData segmentData: Data,
+        segmentType: AVAssetSegmentType,
+        segmentReport: AVAssetSegmentReport?
+    ) {
+        state.withLock { state in
+            guard state.writeError == nil else { return }
+            do {
+                switch segmentType {
+                case .initialization:
+                    let initURL = outputDirectory.appending(path: "init.mp4")
+                    try segmentData.write(to: initURL, options: .atomic)
+                    state.hasInit = true
+                case .separable:
+                    let index = state.durationsMs.count
+                    let segURL = outputDirectory.appending(path: "seg-\(index).m4s")
+                    try segmentData.write(to: segURL, options: .atomic)
+                    let ms = Self.durationMs(from: segmentReport)
+                    state.durationsMs.append(ms)
+                @unknown default:
+                    break
+                }
+            } catch {
+                state.writeError = error
+            }
+        }
+    }
+
+    func finalize(fallbackTotalDuration: CMTime) throws -> (durationsMs: [Int64], Void) {
+        let snapshot = state.withLock { $0 }
+        if let error = snapshot.writeError {
+            throw error
+        }
+        guard snapshot.hasInit, !snapshot.durationsMs.isEmpty else {
+            throw MediaSegmenter.SegmenterError.emptyOutput
+        }
+        var durations = snapshot.durationsMs
+        let fallbackMs = max(1, min(60_000, Int64((CMTimeGetSeconds(fallbackTotalDuration) * 1000).rounded())))
+        for idx in durations.indices where durations[idx] <= 0 {
+            durations[idx] = max(1, fallbackMs / Int64(durations.count))
+        }
+        let encoded = try JSONEncoder().encode(durations)
+        try encoded.write(to: outputDirectory.appending(path: "durations.json"), options: .atomic)
+        return (durations, ())
+    }
+
+    private static func durationMs(from report: AVAssetSegmentReport?) -> Int64 {
+        guard let report else { return 0 }
+        let videoReport = report.trackReports.first(where: { $0.mediaType == .video })
+            ?? report.trackReports.first
+        guard let duration = videoReport?.duration else { return 0 }
+        let seconds = CMTimeGetSeconds(duration)
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return max(1, min(60_000, Int64((seconds * 1000).rounded())))
+    }
+}

@@ -162,8 +162,32 @@ final class AuthModel {
         isBusy = true
         defer { isBusy = false }
         await service.signOut(current)
+        if let did = current?.did {
+            AccountStorage.clearCache(forDID: did)
+        }
         session = nil
         status = nil
+    }
+
+    /// Applies a token rotation reported by a core `Listener.sessionChanged`
+    /// callback. Persists to Keychain off the main actor only if the account is
+    /// still active.
+    func applyRotatedSession(_ updated: StoredSession) {
+        guard session?.did == updated.did, session != updated else { return }
+        session = updated
+        Task.detached(priority: .utility) {
+            try? SessionStore.save(updated)
+        }
+    }
+
+    /// Handles a definitive session rejection reported by sync, playback,
+    /// profile or upload calls: drops the dead session and returns to sign-in.
+    func handleReauthRequired(message: String = AuthError.reauthRequired.localizedDescription) async {
+        guard let current = session else { return }
+        await service.signOut(current)
+        AccountStorage.clearCache(forDID: current.did)
+        session = nil
+        status = message
     }
 
     /// Rotates the tokens of `current`. A rejected session signs out; anything

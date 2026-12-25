@@ -15,6 +15,9 @@ struct Person: Identifiable, Hashable, Sendable {
     var timeZoneID: String
     /// The avatar colour used until the profile has a photo.
     var colorHex: UInt32
+    /// Optional public avatar CID or Bluesky URL from profile hydration.
+    var avatarCID: String = ""
+    var avatarURL: String = ""
 }
 
 extension Person {
@@ -49,6 +52,13 @@ struct Conversation: Identifiable, Hashable, Sendable {
 
 /// One video as the app shows and plays it.
 struct Waffle: Identifiable, Hashable, Sendable {
+    enum MediaKind: String, Hashable, Sendable {
+        case local
+        case encrypted
+        case plain
+        case unknown
+    }
+
     let id: String
     var conversationID: String
     var author: Person
@@ -56,6 +66,65 @@ struct Waffle: Identifiable, Hashable, Sendable {
     var duration: TimeInterval
     var fileURL: URL
     var seen: Bool
+    var mediaKind: MediaKind = .local
+    var aspectWidth: Int = 0
+    var aspectHeight: Int = 0
+
+    /// True when playback must fetch and decrypt from the network via
+    /// `OpenRemoteMedia` rather than opening a local file URL.
+    var isRemoteEncrypted: Bool {
+        mediaKind == .encrypted && fileURL.path(percentEncoded: false) == "/dev/null"
+    }
+}
+
+/// Truthful state of one resumable encrypted background upload job from `core/uploads`.
+struct UploadItem: Identifiable, Hashable, Sendable {
+    enum State: String, Hashable, Sendable {
+        case pending
+        case uploading
+        case publishing
+        case done
+        case failed
+    }
+
+    let id: String
+    var conversationID: String
+    var state: State
+    var completedSteps: Int
+    var totalSteps: Int
+    var createdAt: Date
+    var lastError: String
+
+    var progressFraction: Double {
+        guard totalSteps > 0 else { return 0 }
+        return min(1, max(0, Double(completedSteps) / Double(totalSteps)))
+    }
+
+    var statusLine: String {
+        switch state {
+        case .pending:
+            return lastError.isEmpty ? "Queued for upload…" : "Waiting to retry…"
+        case .uploading:
+            return "Uploading \(completedSteps) of \(totalSteps)…"
+        case .publishing:
+            return "Publishing…"
+        case .done:
+            return "Sent"
+        case .failed:
+            return lastError.isEmpty ? "Upload failed." : lastError
+        }
+    }
+}
+
+/// Outcome of tapping Send on Review.
+enum SendOutcome: Equatable, Sendable {
+    /// Demo/local-only mode: saved into the local cache only (not network delivery).
+    case savedLocally
+    /// Live mode: segmented, sealed, persisted to `UploadManager`, and handed
+    /// to `URLSession` background transfer.
+    case queuedForUpload(uploadID: String)
+    /// Failed before queueing (e.g. segmentation or recipient-key fetch failed).
+    case failed(String)
 }
 
 /// One due day of a conversation: the waffles sent on it.
