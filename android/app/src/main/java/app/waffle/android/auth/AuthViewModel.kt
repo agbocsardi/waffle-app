@@ -42,6 +42,26 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        // Observe app-wide session events so background WorkManager reauth or
+        // SessionCoordinator token rotations update foreground UI immediately.
+        viewModelScope.launch {
+            repo.events.collect { event ->
+                when (event) {
+                    is AuthSessionEvent.Rotated -> onSessionRotated(event.record)
+                    is AuthSessionEvent.Invalidated -> {
+                        val current = _state.value.session
+                        if (current?.did == event.did && current.keyAlias == event.keyAlias) {
+                            val app = getApplication<Application>() as? WaffleApplication
+                            app?.uploadQueueCoordinator?.onSignedOutIfMatching(event.did, event.keyAlias)
+                            app?.sessionCoordinatorHolder?.closeIfMatching(event.did, event.keyAlias)
+                            _state.update {
+                                AuthUiState(loaded = true, notice = event.notice)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun signIn(input: String) {
@@ -97,7 +117,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             val signedOut = repo.signOutIfMatching(did, keyAlias)
             val current = _state.value.session
             if (signedOut || (current?.did == did && current.keyAlias == keyAlias)) {
-                (getApplication<Application>() as? WaffleApplication)?.uploadQueueCoordinator?.onSignedOut()
+                val app = getApplication<Application>() as? WaffleApplication
+                app?.uploadQueueCoordinator?.onSignedOutIfMatching(did, keyAlias)
+                app?.sessionCoordinatorHolder?.closeIfMatching(did, keyAlias)
                 _state.update {
                     AuthUiState(
                         loaded = true,
@@ -111,7 +133,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         _state.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
-            (getApplication<Application>() as? WaffleApplication)?.uploadQueueCoordinator?.onSignedOut()
+            val app = getApplication<Application>() as? WaffleApplication
+            app?.uploadQueueCoordinator?.onSignedOut()
+            app?.sessionCoordinatorHolder?.closeAll()
             repo.signOut()
             _state.update { AuthUiState(loaded = true) }
         }

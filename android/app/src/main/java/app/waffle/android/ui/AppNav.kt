@@ -215,6 +215,7 @@ fun SignedInNav(
                 },
                 onSignOut = onSignOut,
                 onBack = { navController.popBackStack() },
+                store = store,
             )
         }
         composable(Routes.Profile) {

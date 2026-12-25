@@ -116,6 +116,7 @@ fun TodayScreen(
                 PendingUploadCard(
                     title = store.conversation(upload.conversationId)?.title ?: "Video",
                     upload = upload,
+                    onRetryFailed = { store.retryUpload(upload.id) },
                     onNudgeRetry = { store.nudgePendingUploads() },
                     onCancel = { store.cancelUpload(upload.id) },
                 )
@@ -196,6 +197,7 @@ private fun SyncErrorBanner(message: String, onRetry: () -> Unit) {
 internal fun PendingUploadCard(
     title: String,
     upload: PendingUpload,
+    onRetryFailed: () -> Unit,
     onNudgeRetry: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -219,8 +221,7 @@ internal fun PendingUploadCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val detail = when {
-                        upload.isFailed ->
-                            (upload.lastError.ifBlank { "Upload failed" }) + " — record again or dismiss"
+                        upload.isFailed -> upload.lastError.ifBlank { "Upload failed" }
                         upload.lastError.isNotBlank() ->
                             "Retrying (${upload.completedSteps}/${upload.totalSteps}): ${upload.lastError}"
                         upload.totalSteps > 0L ->
@@ -237,12 +238,12 @@ internal fun PendingUploadCard(
                         },
                     )
                 }
-                if (!upload.isFailed && upload.lastError.isNotBlank()) {
+                if (upload.isFailed) {
+                    TextButton(onClick = onRetryFailed) { Text("Retry") }
+                } else if (upload.lastError.isNotBlank()) {
                     TextButton(onClick = onNudgeRetry) { Text("Retry now") }
                 }
-                TextButton(onClick = onCancel) {
-                    Text(if (upload.isFailed) "Dismiss" else "Cancel")
-                }
+                TextButton(onClick = onCancel) { Text("Cancel") }
             }
             if (!upload.isFailed && upload.totalSteps > 0L) {
                 LinearProgressIndicator(

@@ -3,27 +3,28 @@ package app.waffle.android
 import android.app.Application
 import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeyringStore
+import app.waffle.android.auth.SessionCoordinatorHolder
 import app.waffle.android.data.Preferences
 import app.waffle.android.data.WaffleStore
 import app.waffle.android.upload.UploadQueueCoordinator
 import java.io.File
 import java.util.concurrent.CountDownLatch
 
-// WaffleApplication wires the two things the core cannot find on its own before
-// any screen asks for a client: the device's nameservers, and (in debug builds
-// only) the local AT Protocol test network.
-//
-// It also holds the shared Preferences, AuthRepository, KeyringStore,
-// UploadQueueCoordinator and WaffleStore instances so foreground UI and
-// background WorkManager transfers coordinate through one queue owner.
+// WaffleApplication wires process-wide singletons so foreground UI, Profile,
+// and background WorkManager all share ONE SessionCoordinator and ONE
+// UploadQueueCoordinator per active account.
 class WaffleApplication : Application() {
     val preferences: Preferences by lazy { Preferences(this) }
     val authRepository: AuthRepository by lazy { AuthRepository(this) }
+    val sessionCoordinatorHolder: SessionCoordinatorHolder by lazy {
+        SessionCoordinatorHolder(this, authRepository)
+    }
     val keyringStore: KeyringStore by lazy { KeyringStore(filesDir) }
     val uploadQueueCoordinator: UploadQueueCoordinator by lazy {
         UploadQueueCoordinator(
             context = this,
             authRepository = authRepository,
+            sessionCoordinatorHolder = sessionCoordinatorHolder,
             keyringStore = keyringStore,
             onPublished = { store.syncNow() },
         )
@@ -33,6 +34,7 @@ class WaffleApplication : Application() {
             context = this,
             preferences = preferences,
             authRepository = authRepository,
+            sessionCoordinatorHolder = sessionCoordinatorHolder,
             keyringStore = keyringStore,
             uploadQueueCoordinator = uploadQueueCoordinator,
         )
@@ -40,8 +42,6 @@ class WaffleApplication : Application() {
 
     private val coreSetup = CountDownLatch(1)
 
-    /// Blocks until the dev network and DNS servers are installed. Call it off
-    /// the main thread, before building an OAuth, sync, profile, or upload client.
     fun awaitCoreSetup() = coreSetup.await()
 
     override fun onCreate() {
@@ -53,10 +53,6 @@ class WaffleApplication : Application() {
             } finally {
                 coreSetup.countDown()
             }
-            // Raw camera takes and unencrypted fMP4 staging directories left
-            // over from a process killed before PrepareSend are disposable;
-            // queued encrypted uploads live in each account's persistent
-            // cacheDir/uploads directory and survive restarts.
             File(filesDir, "recordings").deleteRecursively()
             File(filesDir, "staging").deleteRecursively()
         }, "waffle-core-setup").start()

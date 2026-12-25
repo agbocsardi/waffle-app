@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -84,13 +85,20 @@ class UploadQueueCoordinatorTest {
             )
         }
 
-        override fun completeUpload(
+        val completedStepCalls = mutableListOf<Long>()
+        val retriedCalls = mutableListOf<String>()
+        var behavior: ((String, Long, Long, ByteArray, String) -> Boolean)? = null
+
+        override fun completeUploadStep(
             uploadId: String,
+            stepIndex: Long,
             status: Long,
             body: ByteArray,
             dpopNonce: String,
         ): Boolean {
             completedCalls += uploadId
+            completedStepCalls += stepIndex
+            behavior?.let { return it(uploadId, stepIndex, status, body, dpopNonce) }
             val job = jobs[uploadId] ?: error("unknown job $uploadId")
             when (status.toInt()) {
                 200 -> {
@@ -112,6 +120,14 @@ class UploadQueueCoordinatorTest {
                     throw PermanentErr()
                 }
             }
+        }
+
+        override fun retryUpload(uploadId: String) {
+            retriedCalls += uploadId
+            val job = jobs[uploadId] ?: error("unknown job $uploadId")
+            job.state = "pending"
+            job.lastError = ""
+            job.completedSteps = 0
         }
 
         override fun pendingUploads(): List<PendingUpload> = jobs.values.map {
@@ -149,12 +165,11 @@ class UploadQueueCoordinatorTest {
         lateinit var coordinator: UploadQueueCoordinator
         coordinator = UploadQueueCoordinator(
             sessionProvider = { currentSession },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = { _ -> },
             onPublished = { publishedCount.incrementAndGet() },
-            backendFactory = { _, _, _ ->
+            backendFactory = { _, _ ->
                 openCount.incrementAndGet()
                 backend
             },
@@ -193,12 +208,11 @@ class UploadQueueCoordinatorTest {
 
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { sessionA },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = { _ -> },
             onPublished = {},
-            backendFactory = { _, _, _ -> backend },
+            backendFactory = { _, _ -> backend },
             httpExecutor = {
                 stepStarted.complete(Unit)
                 runBlocking { releaseStep.await() }
@@ -230,12 +244,11 @@ class UploadQueueCoordinatorTest {
 
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { currentSession },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = { did -> cancelledAccounts += did },
             onPublished = {},
-            backendFactory = { _, _, _ -> backend },
+            backendFactory = { _, _ -> backend },
             httpExecutor = {
                 stepStarted.complete(Unit)
                 runBlocking { releaseStep.await() }
@@ -266,7 +279,6 @@ class UploadQueueCoordinatorTest {
 
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { sessionA },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { did, alias ->
                 signedOutPairs += did to alias
                 true
@@ -274,7 +286,7 @@ class UploadQueueCoordinatorTest {
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = {},
             onPublished = {},
-            backendFactory = { _, _, _ -> backend },
+            backendFactory = { _, _ -> backend },
             httpExecutor = { UploadHttpResponse(status = 401, body = ByteArray(0), dpopNonce = "") },
             errorClassifier = classifier,
         )
@@ -291,12 +303,11 @@ class UploadQueueCoordinatorTest {
         val backend = FakeBackend()
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { sessionA },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = {},
             onPublished = {},
-            backendFactory = { _, _, _ -> backend },
+            backendFactory = { _, _ -> backend },
             httpExecutor = { UploadHttpResponse(status = 400, body = ByteArray(0), dpopNonce = "") },
             errorClassifier = classifier,
         )
@@ -313,12 +324,11 @@ class UploadQueueCoordinatorTest {
     fun permanentBackendOpenFailureSkipsInsteadOfInfiniteRetry() = runBlocking {
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { sessionA },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = {},
             onPublished = {},
-            backendFactory = { _, _, _ -> throw IllegalStateException("DPoP key missing") },
+            backendFactory = { _, _ -> throw IllegalStateException("DPoP key missing") },
             httpExecutor = { error("should not execute HTTP") },
             errorClassifier = classifier,
         )
@@ -333,12 +343,11 @@ class UploadQueueCoordinatorTest {
         val replaceFlags = mutableListOf<Boolean>()
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { sessionA },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, replace -> replaceFlags += replace },
             cancelAccountWork = {},
             onPublished = {},
-            backendFactory = { _, _, _ -> backend },
+            backendFactory = { _, _ -> backend },
             httpExecutor = { UploadHttpResponse(status = 200, body = ByteArray(0), dpopNonce = "") },
             errorClassifier = classifier,
         )
@@ -354,12 +363,11 @@ class UploadQueueCoordinatorTest {
         var active = true
         val coordinator = UploadQueueCoordinator(
             sessionProvider = { sessionA },
-            persistRotation = { _, _, _ -> null },
             signOutMatching = { _, _ -> true },
             scheduleAccountWork = { _, _, _ -> },
             cancelAccountWork = {},
             onPublished = {},
-            backendFactory = { _, _, _ ->
+            backendFactory = { _, _ ->
                 // Simulate account switch completing while backend was opening.
                 active = false
                 backend
@@ -371,5 +379,295 @@ class UploadQueueCoordinatorTest {
         coordinator.activateAccount(sessionA, isStillActive = { active })
         assertTrue(backend.closed)
         assertTrue(coordinator.pendingUploads.value.isEmpty())
+    }
+
+    @Test
+    fun failedUploadRetryInvokesRetryUploadAndCompletesAfterRestart() = runBlocking {
+        val backend = FakeBackend()
+        var httpStatus = 400
+        fun newCoordinator() = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = { UploadHttpResponse(status = httpStatus, body = ByteArray(0), dpopNonce = "") },
+            errorClassifier = classifier,
+        )
+        val first = newCoordinator()
+        val jobId = first.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).getOrThrow()
+        assertEquals(UploadQueueCoordinator.DrainOutcome.Completed, first.drainAccount(sessionA.did, sessionA.keyAlias))
+        assertTrue(first.pendingUploads.value.single().isFailed)
+
+        httpStatus = 200
+        // New coordinator simulates process restart over the same persisted queue.
+        val restarted = newCoordinator()
+        assertTrue(restarted.retryUpload(sessionA, jobId).isSuccess)
+        assertEquals(listOf(jobId), backend.retriedCalls)
+        assertEquals(UploadQueueCoordinator.DrainOutcome.Completed, restarted.drainAccount(sessionA.did, sessionA.keyAlias))
+        assertTrue(restarted.pendingUploads.value.isEmpty())
+        assertEquals(listOf(0L, 0L, 1L), backend.completedStepCalls)
+    }
+
+    @Test
+    fun staleCallerSessionCannotOpenBackendOrScheduleWorkAfterSignOutOrSwitch() = runBlocking {
+        var current: SessionRecord? = null
+        var opens = 0
+        val scheduled = mutableListOf<String>()
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { current },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { did, _, _ -> scheduled += did },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> opens++; FakeBackend() },
+            httpExecutor = { error("should not execute HTTP") },
+            errorClassifier = classifier,
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isFailure)
+        assertTrue(coordinator.retryUpload(sessionA, "job-1").isFailure)
+        coordinator.nudgePendingUploads(sessionA)
+        assertEquals(0, opens)
+        assertTrue(scheduled.isEmpty())
+
+        current = sessionB
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isFailure)
+        assertTrue(coordinator.retryUpload(sessionA, "job-1").isFailure)
+        coordinator.nudgePendingUploads(sessionA)
+        assertEquals(0, opens)
+        assertTrue(scheduled.isEmpty())
+    }
+
+    @Test
+    fun permanentCompleteErrorThatLeavesJobRunnableStopsAfterOneAttempt() = runBlocking {
+        val backend = FakeBackend()
+        backend.behavior = { _, _, _, _, _ -> throw PermanentErr() }
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = { UploadHttpResponse(status = 200, body = ByteArray(0), dpopNonce = "") },
+            errorClassifier = classifier,
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.Completed,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(1, backend.completedCalls.size)
+    }
+
+    @Test
+    fun invalidToken401WithoutDpopNonceRefreshesOnceAndSignsOutWhenNotRotated() = runBlocking {
+        val backend = FakeBackend()
+        backend.behavior = { _, _, _, _, _ -> throw RetryableErr() }
+        val signedOut = mutableListOf<Pair<String, String>>()
+        var refreshCalls = 0
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { did, alias -> signedOut += did to alias; true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = {
+                UploadHttpResponse(
+                    status = 401,
+                    body = """{"error":"invalid_token"}""".encodeToByteArray(),
+                    dpopNonce = "",
+                )
+            },
+            errorClassifier = classifier,
+            refreshCoordinatorSession = { _, _ -> refreshCalls++; false },
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.ReauthRequired,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(1, refreshCalls)
+        assertEquals(1, backend.completedCalls.size)
+        assertEquals(listOf(sessionA.did to sessionA.keyAlias), signedOut)
+    }
+
+    @Test
+    fun invalidToken401AfterSuccessfulRefreshStillReauthsInsteadOfLooping() = runBlocking {
+        val backend = FakeBackend()
+        backend.behavior = { _, _, _, _, _ -> throw RetryableErr() }
+        var refreshCalls = 0
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = {
+                UploadHttpResponse(
+                    status = 401,
+                    body = """{"error":"invalid_token"}""".encodeToByteArray(),
+                    dpopNonce = "",
+                )
+            },
+            errorClassifier = classifier,
+            refreshCoordinatorSession = { _, _ -> refreshCalls++; true },
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.ReauthRequired,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(1, refreshCalls)
+        assertEquals(2, backend.completedCalls.size)
+    }
+
+    @Test
+    fun dpopNonce401RetriesAreBounded() = runBlocking {
+        val backend = FakeBackend()
+        backend.behavior = { _, _, _, _, _ -> throw RetryableErr() }
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = {
+                UploadHttpResponse(
+                    status = 401,
+                    body = """{"error":"use_dpop_nonce"}""".encodeToByteArray(),
+                    dpopNonce = "next-nonce",
+                )
+            },
+            errorClassifier = classifier,
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.Retry,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(3, backend.completedCalls.size)
+    }
+
+    @Test
+    fun completeUploadStepUsesPersistedInFlightStepMetadata() = runBlocking {
+        val backend = FakeBackend()
+        val store = RecordingInFlightStepStore()
+        val observed = mutableListOf<InFlightStepRecord?>()
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = { req ->
+                val record = store.load(sessionA.did)
+                observed += record
+                assertEquals(req.stepIndex, record?.stepIndex)
+                UploadHttpResponse(status = 200, body = ByteArray(0), dpopNonce = "")
+            },
+            errorClassifier = classifier,
+            inFlightStore = store,
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.Completed,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(listOf(0L, 1L), backend.completedStepCalls)
+        assertEquals(listOf(0L, 1L), observed.map { it?.stepIndex })
+        assertNull(store.load(sessionA.did))
+    }
+
+    @Test
+    fun fileInFlightStepStoreIsAccountScopedAndPersists() {
+        val root = File.createTempFile("sippy-inflight-", "").let { f ->
+            f.delete()
+            f.mkdirs()
+            f
+        }
+        try {
+            val store = FileInFlightStepStore(root)
+            store.save(sessionA.did, InFlightStepRecord("job-a", 3))
+            store.save(sessionB.did, InFlightStepRecord("job-b", 7))
+            assertEquals(InFlightStepRecord("job-a", 3), store.load(sessionA.did))
+            assertEquals(InFlightStepRecord("job-b", 7), store.load(sessionB.did))
+            store.clear(sessionA.did)
+            assertNull(store.load(sessionA.did))
+            assertEquals(InFlightStepRecord("job-b", 7), store.load(sessionB.did))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    private class RecordingInFlightStepStore : InFlightStepStore {
+        private val records = mutableMapOf<String, InFlightStepRecord>()
+        override fun save(did: String, record: InFlightStepRecord) {
+            records[did] = record
+        }
+        override fun load(did: String): InFlightStepRecord? = records[did]
+        override fun clear(did: String) {
+            records.remove(did)
+        }
+    }
+
+    @Test
+    fun accountSwitchBetweenSessionCheckAndLockAbortsPrepareNudgeAndDrain() = runBlocking {
+        var invocations = 0
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = {
+                invocations++
+                if (invocations == 2) sessionB else sessionA
+            },
+            signOutMatching = { _, _ -> error("must not sign out") },
+            scheduleAccountWork = { _, _, _ -> error("must not schedule") },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> error("must not open backend") },
+            httpExecutor = { error("must not execute HTTP") },
+            errorClassifier = classifier,
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isFailure)
+        invocations = 0
+        coordinator.nudgePendingUploads(sessionA)
+        invocations = 0
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.Skipped,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+    }
+
+    @Test
+    fun staleCallerCannotTearDownAnotherAccountsActiveBackend() = runBlocking {
+        val backendB = FakeBackend()
+        var current: SessionRecord? = sessionB
+        var opens = 0
+        val scheduled = mutableListOf<String>()
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { current },
+            signOutMatching = { _, _ -> true },
+            scheduleAccountWork = { did, _, _ -> scheduled += did },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> opens++; backendB },
+            httpExecutor = { error("must not execute HTTP") },
+            errorClassifier = classifier,
+        )
+        coordinator.activateAccount(sessionB)
+        assertEquals(1, opens)
+        assertFalse(backendB.closed)
+
+        current = null
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isFailure)
+        assertTrue(coordinator.retryUpload(sessionA, "job-1").isFailure)
+        coordinator.nudgePendingUploads(sessionA)
+        assertEquals(1, opens)
+        assertFalse(backendB.closed)
+        assertTrue(scheduled.isEmpty())
     }
 }

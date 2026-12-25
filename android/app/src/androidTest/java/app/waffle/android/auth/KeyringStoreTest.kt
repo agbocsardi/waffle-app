@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.waffle.android.data.AccountScope
 import java.io.File
+import java.util.Base64
 import java.util.UUID
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -32,7 +33,7 @@ class KeyringStoreTest {
         val store = KeyringStore(root)
         assertFalse(store.hasLocalKeyring(didA))
 
-        val first = store.loadOrCreate(didA)
+        val first = store.createNew(didA)
         val firstKeyId = first.activeKeyID()
         assertTrue(firstKeyId.isNotBlank())
         assertTrue(store.hasLocalKeyring(didA))
@@ -42,24 +43,44 @@ class KeyringStoreTest {
         assertFalse(raw.contains(didA))
         assertFalse(raw.contains("backupJson"))
 
-        val reloaded = store.loadOrCreate(didA)
+        val reloaded = store.loadExisting(didA)
         assertEquals(firstKeyId, reloaded.activeKeyID())
 
         // A second account gets its own distinct keyring.
-        val other = store.loadOrCreate(didB)
+        val other = store.createNew(didB)
         assertNotEquals(firstKeyId, other.activeKeyID())
+    }
+
+    @Test
+    fun recoversFromRemoteBackupAndRecoveryKeyText() {
+        val store = KeyringStore(root)
+        val kr = store.createNew(didA)
+        val before = kr.activeKeyID()
+        val backup = kr.sealBackupWithRecovery(didA)
+        val recoveryText = Base64.getEncoder().encodeToString(backup.getRecoveryKey())
+
+        store.delete(didA)
+        assertFalse(store.hasLocalKeyring(didA))
+        // Missing local keyring must not silently look like an empty one.
+        assertTrue(runCatching { store.loadExisting(didA) }.isFailure)
+
+        val restored = store.restoreWithRecoveryKeyText(didA, recoveryText, backup.getBackupJSON())
+        assertEquals(before, restored.activeKeyID())
+        assertEquals(before, store.loadExisting(didA).activeKeyID())
+        assertEquals(recoveryText, store.recoveryKeyText(didA))
+        assertTrue(store.backupJsonForPublish(didA)?.isNotEmpty() == true)
     }
 
     @Test
     fun rotatesAndRecoversWithPassphrase() {
         val store = KeyringStore(root)
-        val kr = store.loadOrCreate(didA)
+        val kr = store.createNew(didA)
         val before = kr.activeKeyID()
 
         store.rotateAndSave(kr, didA)
         val after = kr.activeKeyID()
         assertNotEquals(before, after)
-        assertEquals(after, store.loadOrCreate(didA).activeKeyID())
+        assertEquals(after, store.loadExisting(didA).activeKeyID())
 
         val sealed = store.sealPassphraseBackup(kr, didA, "correct horse battery staple")
         store.delete(didA)

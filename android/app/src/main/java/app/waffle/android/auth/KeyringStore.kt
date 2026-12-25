@@ -64,16 +64,42 @@ class KeyringStore(private val filesDir: File) {
     private val crypto by lazy { KeystoreAesGcm.open() }
 
     @Synchronized
-    fun loadOrCreate(did: String): Keyring {
+    fun loadExisting(did: String): Keyring {
         val file = AccountScope.keyringFile(filesDir, did)
-        if (file.isFile) {
-            val record = read(file)
-            require(record.did == did) { "keyring DID mismatch" }
-            return Mobile.openKeyringWithRecovery(did, record.recoveryKey, record.backupJson)
-        }
+        require(file.isFile) { "No saved keyring for this account." }
+        val record = read(file)
+        require(record.did == did) { "keyring DID mismatch" }
+        return Mobile.openKeyringWithRecovery(did, record.recoveryKey, record.backupJson)
+    }
+
+    // createNew is only for an account confirmed to have no remote keyBackup.
+    // Existing accounts must recover explicitly with their recovery key or
+    // passphrase rather than silently replacing keys.
+    @Synchronized
+    fun createNew(did: String): Keyring {
+        val file = AccountScope.keyringFile(filesDir, did)
+        require(!file.isFile) { "A keyring already exists for this account." }
         val created = Mobile.generateKeyring()
         persistLocked(did, created)
         return created
+    }
+
+    @Synchronized
+    fun backupJsonForPublish(did: String): ByteArray? {
+        val file = AccountScope.keyringFile(filesDir, did)
+        if (!file.isFile) return null
+        val record = read(file)
+        require(record.did == did) { "keyring DID mismatch" }
+        return record.backupJson
+    }
+
+    @Synchronized
+    fun recoveryKeyText(did: String): String? {
+        val file = AccountScope.keyringFile(filesDir, did)
+        if (!file.isFile) return null
+        val record = read(file)
+        require(record.did == did) { "keyring DID mismatch" }
+        return Base64.getEncoder().encodeToString(record.recoveryKey)
     }
 
     @Synchronized
@@ -81,6 +107,12 @@ class KeyringStore(private val filesDir: File) {
         val opened = Mobile.openKeyringWithRecovery(did, recoveryKey, backupJson)
         write(AccountScope.keyringFile(filesDir, did), KeyringBackupRecord(did, backupJson, recoveryKey))
         return opened
+    }
+
+    @Synchronized
+    fun restoreWithRecoveryKeyText(did: String, recoveryKeyText: String, backupJson: ByteArray): Keyring {
+        val recoveryKey = decodeRecoveryKey(recoveryKeyText)
+        return restoreWithRecovery(did, recoveryKey, backupJson)
     }
 
     @Synchronized
@@ -116,6 +148,29 @@ class KeyringStore(private val filesDir: File) {
             recoveryKey = sealed.getRecoveryKey(),
         )
         write(AccountScope.keyringFile(filesDir, did), record)
+    }
+
+    private fun decodeRecoveryKey(input: String): ByteArray {
+        val cleaned = input.filterNot { it.isWhitespace() }
+        require(cleaned.isNotEmpty()) { "Recovery key is required." }
+        val decoded = runCatching { Base64.getDecoder().decode(cleaned) }
+            .recoverCatching { Base64.getUrlDecoder().decode(cleaned) }
+            .recoverCatching { decodeHex(cleaned) }
+            .getOrElse { throw IllegalArgumentException("Recovery key is not valid Base64 or hex.") }
+        require(decoded.size == 32) { "Recovery key must be 32 bytes." }
+        return decoded
+    }
+
+    private fun decodeHex(raw: String): ByteArray {
+        require(raw.length == 64) { "Recovery key hex must be 64 characters." }
+        val out = ByteArray(raw.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(raw[i * 2], 16)
+            val lo = Character.digit(raw[i * 2 + 1], 16)
+            require(hi >= 0 && lo >= 0) { "Recovery key hex is invalid." }
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
     }
 
     private fun read(file: File): KeyringBackupRecord =

@@ -5,8 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
 import app.waffle.android.WaffleApplication
-import app.waffle.android.auth.AuthRepository
-import app.waffle.android.auth.KeystoreSigner
+import app.waffle.android.auth.SessionCoordinatorHolder
 import app.waffle.android.auth.SessionRecord
 import app.waffle.core.mobile.Mobile
 import app.waffle.core.mobile.Profile
@@ -48,37 +47,24 @@ sealed interface AvatarChange {
 
 internal data class ResolvedAvatar(val bytes: ByteArray, val mime: String)
 
+// KeepExisting deliberately sends no avatar bytes with removeAvatar=false so
+// core's SaveProfileWithCoordinator preserves whatever avatar is published, even
+// when this device could not fetch it or an unknown profile was imported.
 internal fun resolveAvatarForSave(
     change: AvatarChange,
     encodeLocal: (String) -> ResolvedAvatar,
-    fetchVerifiedRemote: (String) -> ResolvedAvatar?,
 ): ResolvedAvatar = when (change) {
     AvatarChange.Remove -> ResolvedAvatar(ByteArray(0), "")
     is AvatarChange.Replace -> encodeLocal(change.localPhotoPath)
-    is AvatarChange.KeepExisting -> {
-        val local = change.localPhotoPath?.takeIf { it.isNotBlank() && File(it).isFile }
-        when {
-            change.remoteAvatarCid.isNotBlank() -> {
-                if (local != null && change.localMatchesRemoteCid) {
-                    encodeLocal(local)
-                } else {
-                    fetchVerifiedRemote(change.remoteAvatarCid)
-                        ?: throw IllegalStateException(
-                            "Could not load your current profile photo; try again before saving so your photo isn’t removed.",
-                        )
-                }
-            }
-            local != null -> encodeLocal(local)
-            else -> ResolvedAvatar(ByteArray(0), "")
-        }
-    }
+    is AvatarChange.KeepExisting -> ResolvedAvatar(ByteArray(0), "")
 }
 
 // ProfileRepository wraps the core's ProfileClient for public Sippy profile
 // fetch/save and opt-in Bluesky import preview. All calls run on Dispatchers.IO.
 class ProfileRepository(
     context: Context,
-    private val authRepository: AuthRepository? = (context.applicationContext as? WaffleApplication)?.authRepository,
+    private val sessionCoordinatorHolder: SessionCoordinatorHolder? =
+        (context.applicationContext as? WaffleApplication)?.sessionCoordinatorHolder,
 ) {
     private val appContext = context.applicationContext
     private val coreSetup = appContext as? WaffleApplication
@@ -134,30 +120,21 @@ class ProfileRepository(
         avatarChange: AvatarChange,
     ): Result<ProfileData> = withContext(Dispatchers.IO) {
         runCatching {
-            // Core's ProfileClient.SaveProfile does not refresh tokens itself;
-            // route through AuthRepository's single refresh gate first and
-            // refuse to proceed with a stale/signed-out session.
-            val freshSession = if (authRepository != null) {
-                authRepository.ensureFreshSession(session.did, session.keyAlias)
-                    ?: throw IllegalStateException("Session is no longer active. Sign in again.")
-            } else {
-                session
-            }
-            val signer = KeystoreSigner.open(freshSession.keyAlias)
+            // Share the one process-wide SessionCoordinator with WaffleClient and
+            // UploadManager so profile save shares token refresh and DPoP nonces.
+            val coord = sessionCoordinatorHolder?.acquire(session)
+                ?: throw IllegalStateException("Session is no longer active. Sign in again.")
             val resolved = resolveAvatarForSave(
                 change = avatarChange,
                 encodeLocal = ::encodeLocalAvatar,
-                fetchVerifiedRemote = { cid ->
-                    downloadVerifiedAvatar(freshSession.pdsUrl, freshSession.did, cid)
-                },
             )
-            client().saveProfile(
-                freshSession.toCoreSession(),
-                signer,
+            client().saveProfileWithCoordinator(
+                coord,
                 displayName,
                 timeZone,
                 resolved.bytes,
                 resolved.mime,
+                avatarChange is AvatarChange.Remove,
             ).toData()
         }
     }

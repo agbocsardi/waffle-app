@@ -85,6 +85,7 @@ fun ProfileScreen(
     var profileLoaded by remember(liveSession?.did) { mutableStateOf(liveSession == null) }
     var avatarRemoved by remember(liveSession?.did) { mutableStateOf(false) }
     var localAvatarReplaced by remember(liveSession?.did) { mutableStateOf(false) }
+    var blueskyImported by remember(liveSession?.did) { mutableStateOf(false) }
     var loading by remember(liveSession?.did) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
@@ -177,6 +178,7 @@ fun ProfileScreen(
                         }
                         preferences.blueskyImportDismissed = true
                         blueskyPreview = null
+                        blueskyImported = true
                         statusMessage = "Imported from Bluesky. Save to publish your Sippy profile."
                     },
                     onDismiss = {
@@ -352,8 +354,15 @@ fun ProfileScreen(
                             }
                         }
                     },
-                    enabled = !saving && !loading && displayName.isNotBlank() &&
-                        (profileLoaded || avatarRemoved || localAvatarReplaced),
+                    enabled = profileSaveEnabled(
+                        profileLoaded = profileLoaded,
+                        avatarRemoved = avatarRemoved,
+                        localAvatarReplaced = localAvatarReplaced,
+                        blueskyImported = blueskyImported,
+                        displayName = displayName,
+                        loading = loading,
+                        saving = saving,
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp),
@@ -392,6 +401,17 @@ fun ProfileScreen(
         )
     }
 }
+
+internal fun profileSaveEnabled(
+    profileLoaded: Boolean,
+    avatarRemoved: Boolean,
+    localAvatarReplaced: Boolean,
+    blueskyImported: Boolean,
+    displayName: String,
+    loading: Boolean,
+    saving: Boolean,
+): Boolean = !saving && !loading && displayName.isNotBlank() &&
+    (profileLoaded || avatarRemoved || localAvatarReplaced || blueskyImported)
 
 @Composable
 private fun BlueskyImportCard(

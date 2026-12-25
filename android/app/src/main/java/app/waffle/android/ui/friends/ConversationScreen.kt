@@ -103,6 +103,7 @@ fun ConversationScreen(
                 PendingUploadCard(
                     title = "Sending to ${conversation.title}",
                     upload = upload,
+                    onRetryFailed = { store.retryUpload(upload.id) },
                     onNudgeRetry = { store.nudgePendingUploads() },
                     onCancel = { store.cancelUpload(upload.id) },
                 )

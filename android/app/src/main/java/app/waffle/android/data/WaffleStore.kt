@@ -10,7 +10,7 @@ import androidx.compose.runtime.setValue
 import app.waffle.android.WaffleApplication
 import app.waffle.android.auth.AuthRepository
 import app.waffle.android.auth.KeyringStore
-import app.waffle.android.auth.KeystoreSigner
+import app.waffle.android.auth.SessionCoordinatorHolder
 import app.waffle.android.auth.SessionRecord
 import app.waffle.android.upload.UploadQueueCoordinator
 import app.waffle.core.mobile.Keyring
@@ -131,6 +131,8 @@ data class PendingUpload(
 
 enum class LoadState { Loading, Loaded, Failed }
 
+enum class KeyringStatus { Loading, Ready, RecoveryRequired, Failed }
+
 /// WaffleStore is the app's handle on the core's WaffleClient and observes the
 /// process-wide UploadQueueCoordinator for pending background uploads.
 ///
@@ -143,10 +145,12 @@ class WaffleStore(
     private val authRepository: AuthRepository? = null,
     private val keyringStore: KeyringStore = KeyringStore(context.applicationContext.filesDir),
     private val uploadQueueCoordinator: UploadQueueCoordinator? = null,
+    private val sessionCoordinatorHolder: SessionCoordinatorHolder? =
+        (context.applicationContext as? WaffleApplication)?.sessionCoordinatorHolder,
 ) {
     private val appContext = context.applicationContext
     private val coreSetup = appContext as? WaffleApplication
-    private val profileRepository = ProfileRepository(appContext, authRepository)
+    private val profileRepository = ProfileRepository(appContext, sessionCoordinatorHolder)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mutex = Mutex()
 
@@ -180,6 +184,12 @@ class WaffleStore(
     var loadState: LoadState by mutableStateOf(LoadState.Loading)
         private set
 
+    var keyringStatus: KeyringStatus by mutableStateOf(KeyringStatus.Loading)
+        private set
+
+    var keyringError: String? by mutableStateOf(null)
+        private set
+
     private var unseenByConversation: Map<String, List<Waffle>> = emptyMap()
     private var publishedKey: ReadKey? = null
     private var shown: Map<String, Waffle> = emptyMap()
@@ -190,6 +200,12 @@ class WaffleStore(
     private var profileHydrateJob: Job? = null
     private var startJob: Job? = null
     private var teardownJob: Job? = null
+    private var keyringSetupJob: Job? = null
+    private var keyringPublicationJob: Job? = null
+    private val keyringPublicationMutex = Mutex()
+    private var declarationPublishedFor: ActiveMode? = null
+    private val memberKeysPublished = mutableSetOf<String>()
+
 
     private var readVersion = 0L
     private var detailVersion = 0L
@@ -238,6 +254,9 @@ class WaffleStore(
 
             @Volatile
             var latestRefreshToken: String = session.refreshToken
+
+            @Volatile
+            var recoveryBackupJson: ByteArray? = null
         }
 
         class Demo(override val did: String) : ActiveMode()
@@ -327,6 +346,14 @@ class WaffleStore(
         syncJob = null
         profileHydrateJob?.cancel()
         profileHydrateJob = null
+        keyringSetupJob?.cancel()
+        keyringSetupJob = null
+        keyringPublicationJob?.cancel()
+        keyringPublicationJob = null
+        declarationPublishedFor = null
+        memberKeysPublished.clear()
+        keyringStatus = KeyringStatus.Loading
+        keyringError = null
         details.clear()
         val oldClient = client
         client = null
@@ -401,6 +428,11 @@ class WaffleStore(
             syncing = false
             result.onSuccess {
                 publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+                val activeClient = mutex.withLock { if (activeMode === mode) client else null }
+                val kr = keyring
+                if (activeClient != null && kr != null && keyringStatus == KeyringStatus.Ready) {
+                    scheduleKeyringPublication(mode, activeClient)
+                }
             }.onFailure { err ->
                 Log.w(TAG, "foreground sync failed", err)
                 val ex = err as? Exception
@@ -439,38 +471,28 @@ class WaffleStore(
         }
     }
 
-    // Builds the live client and keyring off the mutex, then re-checks
-    // activeMode === mode under the mutex before committing. Any client built
-    // for a superseded mode is closed immediately so it can never leak.
+    // Builds the live client on the process-wide SessionCoordinator (shared with
+    // UploadManager and ProfileClient), then re-checks activeMode === mode under
+    // the mutex before committing. Any client built for a superseded mode is
+    // closed immediately so it can never leak.
     private suspend fun openLiveClients(mode: ActiveMode.Live): Boolean = withContext(Dispatchers.IO) {
         teardownJob?.join()
         if (activeMode !== mode) return@withContext false
         coreSetup?.awaitCoreSetup()
         if (activeMode !== mode) return@withContext false
-
-        val signer = runCatching { KeystoreSigner.open(mode.session.keyAlias) }
-            .onFailure { Log.w(TAG, "could not open KeystoreSigner", it) }
-            .getOrNull() ?: return@withContext false
+        val holder = sessionCoordinatorHolder ?: return@withContext false
+        val coord = holder.acquire(mode.session) ?: return@withContext false
         val cacheDir = AccountScope.cacheDir(appContext.filesDir, mode.session.did)
         cacheDir.mkdirs()
 
         val listener = object : Listener {
             override fun sessionChanged(updated: CoreSession?) {
                 if (updated == null) return
+                val record = SessionRecord.fromCore(updated, mode.session.keyAlias)
                 scope.launch {
-                    val expected = mode.latestRefreshToken
-                    val persisted = if (authRepository != null) {
-                        authRepository.persistRotatedSession(
-                            expectedRefreshToken = expected,
-                            updated = updated,
-                            keyAlias = mode.session.keyAlias,
-                        ) ?: return@launch
-                    } else {
-                        SessionRecord.fromCore(updated, mode.session.keyAlias)
-                    }
                     if (activeMode === mode) {
-                        mode.latestRefreshToken = persisted.refreshToken
-                        mode.onSessionRotated(persisted)
+                        mode.latestRefreshToken = record.refreshToken
+                        mode.onSessionRotated(record)
                     }
                 }
             }
@@ -484,19 +506,25 @@ class WaffleStore(
         }
 
         val openedClient = runCatching {
-            Mobile.newWaffleClient(
-                mode.session.toCoreSession(),
-                signer,
+            Mobile.newWaffleClientWithCoordinator(
+                coord,
                 cacheDir.absolutePath,
                 listener,
             )
         }.onFailure { Log.w(TAG, "could not open live WaffleClient", it) }
             .getOrNull() ?: return@withContext false
 
-        val unlockedKeyring = runCatching { keyringStore.loadOrCreate(mode.session.did) }
-            .onFailure { Log.w(TAG, "could not load/create account keyring", it) }
-            .getOrNull()
-
+        var unlockedKeyring: Keyring? = null
+        var localKeyringError: String? = null
+        if (keyringStore.hasLocalKeyring(mode.session.did)) {
+            runCatching { keyringStore.loadExisting(mode.session.did) }
+                .onSuccess { unlockedKeyring = it }
+                .onFailure {
+                    Log.w(TAG, "could not unlock saved keyring", it)
+                    localKeyringError = it.message?.takeIf { msg -> msg.isNotBlank() }
+                        ?: "Could not unlock your saved account keys."
+                }
+        }
         if (unlockedKeyring != null) {
             openedClient.attachKeyring(unlockedKeyring)
         }
@@ -517,14 +545,281 @@ class WaffleStore(
                 true
             }
         }
-        if (committed && activeMode === mode) {
-            uploadQueueCoordinator?.activateAccount(
-                session = mode.session,
-                keyring = unlockedKeyring,
-                isStillActive = { activeMode === mode },
-            )
+        if (!committed) return@withContext false
+        if (activeMode !== mode) return@withContext false
+
+        uploadQueueCoordinator?.activateAccount(
+            session = mode.session,
+            keyring = unlockedKeyring,
+            isStillActive = { activeMode === mode },
+        )
+        when {
+            unlockedKeyring != null -> {
+                setKeyringState(mode, KeyringStatus.Ready, null)
+                scheduleKeyringPublication(mode, openedClient)
+            }
+            localKeyringError != null -> {
+                setKeyringState(mode, KeyringStatus.Failed, localKeyringError)
+            }
+            else -> {
+                setKeyringState(mode, KeyringStatus.Loading, null)
+                keyringSetupJob?.cancel()
+                keyringSetupJob = scope.launch(Dispatchers.IO) {
+                    setupMissingLocalKeyring(mode, openedClient)
+                }
+            }
         }
-        committed && activeMode === mode
+        activeMode === mode
+    }
+
+    private suspend fun setKeyringState(mode: ActiveMode, status: KeyringStatus, error: String?) {
+        withContext(Dispatchers.Main.immediate) {
+            if (activeMode === mode) {
+                keyringStatus = status
+                keyringError = error
+            }
+        }
+    }
+
+    private fun isKeyBackupNotFound(err: Throwable): Boolean {
+        val message = (err.message ?: "").lowercase()
+        return message.contains("keybackup: not found") ||
+            message.contains("recordnotfound") ||
+            message.contains("not found")
+    }
+
+    // Missing local keyring: fetch the personal-space backup. If a backup exists
+    // this account must recover explicitly with its recovery key/passphrase; we
+    // never silently generate replacement keys. Only a confirmed-absent backup
+    // means this is a new account and may generate keys.
+    private suspend fun setupMissingLocalKeyring(mode: ActiveMode.Live, activeClient: WaffleClient) =
+        withContext(Dispatchers.IO) {
+            if (activeMode !== mode) return@withContext
+            val did = mode.session.did
+            val fetched = runCatching { activeClient.fetchKeyBackup() }
+            if (activeMode !== mode) return@withContext
+            fetched.onSuccess { backup ->
+                mode.recoveryBackupJson = backup
+                setKeyringState(mode, KeyringStatus.RecoveryRequired, null)
+            }.onFailure { err ->
+                if (isKeyBackupNotFound(err)) {
+                    runCatching { keyringStore.createNew(did) }
+                        .onSuccess { kr ->
+                            val attached = mutex.withLock {
+                                if (activeMode !== mode) {
+                                    false
+                                } else {
+                                    keyring = kr
+                                    activeClient.attachKeyring(kr)
+                                    true
+                                }
+                            }
+                            if (attached) {
+                                uploadQueueCoordinator?.attachKeyringIfMatching(
+                                    did,
+                                    mode.session.keyAlias,
+                                    kr,
+                                )
+                                setKeyringState(mode, KeyringStatus.Ready, null)
+                                scheduleKeyringPublication(mode, activeClient)
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (activeMode === mode) triggerSync(mode)
+                                }
+                            }
+                        }
+                        .onFailure { e ->
+                            Log.w(TAG, "could not create account keyring", e)
+                            setKeyringState(
+                                mode,
+                                KeyringStatus.Failed,
+                                e.message?.takeIf { it.isNotBlank() }
+                                    ?: "Could not create your account keys.",
+                            )
+                        }
+                } else {
+                    Log.w(TAG, "could not fetch account key backup", err)
+                    setKeyringState(
+                        mode,
+                        KeyringStatus.Failed,
+                        "Could not check for an existing key backup. Retry without replacing your keys.",
+                    )
+                }
+            }
+        }
+
+    suspend fun recoverKeyringWithRecoveryKey(recoveryKeyText: String): Result<Unit> =
+        recoverKeyring { did, backup ->
+            keyringStore.restoreWithRecoveryKeyText(did, recoveryKeyText, backup)
+        }
+
+    suspend fun recoverKeyringWithPassphrase(passphrase: String): Result<Unit> =
+        recoverKeyring { did, backup ->
+            keyringStore.restoreWithPassphrase(did, passphrase, backup)
+        }
+
+    private suspend fun recoverKeyring(block: (String, ByteArray) -> Keyring): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val mode = activeMode as? ActiveMode.Live
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Sign in before recovering account keys."),
+                )
+            val activeClient = mutex.withLock { if (activeMode === mode) client else null }
+                ?: return@withContext Result.failure(
+                    IllegalStateException("Your account is still opening. Try again."),
+                )
+            try {
+                val backup = mode.recoveryBackupJson ?: activeClient.fetchKeyBackup().also {
+                    mode.recoveryBackupJson = it
+                }
+                val kr = block(mode.session.did, backup)
+                val attached = mutex.withLock {
+                    if (activeMode !== mode) {
+                        false
+                    } else {
+                        keyring = kr
+                        activeClient.attachKeyring(kr)
+                        true
+                    }
+                }
+                if (!attached) {
+                    throw IllegalStateException("The account changed while restoring keys.")
+                }
+                uploadQueueCoordinator?.attachKeyringIfMatching(
+                    mode.session.did,
+                    mode.session.keyAlias,
+                    kr,
+                )
+                setKeyringState(mode, KeyringStatus.Ready, null)
+                scheduleKeyringPublication(mode, activeClient)
+                withContext(Dispatchers.Main.immediate) {
+                    if (activeMode === mode) triggerSync(mode)
+                }
+                Result.success(Unit)
+            } catch (e: Exception) {
+                Log.w(TAG, "keyring recovery failed", e)
+                setKeyringState(
+                    mode,
+                    if (keyringStatus == KeyringStatus.RecoveryRequired) {
+                        KeyringStatus.RecoveryRequired
+                    } else {
+                        KeyringStatus.Failed
+                    },
+                    e.message?.takeIf { it.isNotBlank() } ?: "Could not restore your account keys.",
+                )
+                Result.failure(e)
+            }
+        }
+
+    fun retryKeyringSetup() {
+        val mode = activeMode as? ActiveMode.Live ?: return
+        scope.launch {
+            if (keyringStatus == KeyringStatus.Ready) return@launch
+            setKeyringState(mode, KeyringStatus.Loading, null)
+            withContext(Dispatchers.IO) {
+                val activeClient = mutex.withLock { if (activeMode === mode) client else null }
+                    ?: return@withContext
+                val did = mode.session.did
+                if (keyringStore.hasLocalKeyring(did)) {
+                    runCatching { keyringStore.loadExisting(did) }
+                        .onSuccess { kr ->
+                            val attached = mutex.withLock {
+                                if (activeMode !== mode) {
+                                    false
+                                } else {
+                                    keyring = kr
+                                    activeClient.attachKeyring(kr)
+                                    true
+                                }
+                            }
+                            if (attached) {
+                                uploadQueueCoordinator?.attachKeyringIfMatching(
+                                    did,
+                                    mode.session.keyAlias,
+                                    kr,
+                                )
+                                setKeyringState(mode, KeyringStatus.Ready, null)
+                                scheduleKeyringPublication(mode, activeClient)
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (activeMode === mode) triggerSync(mode)
+                                }
+                            }
+                        }
+                        .onFailure { e ->
+                            setKeyringState(
+                                mode,
+                                KeyringStatus.Failed,
+                                e.message?.takeIf { it.isNotBlank() }
+                                    ?: "Could not unlock your saved account keys.",
+                            )
+                        }
+                } else {
+                    setupMissingLocalKeyring(mode, activeClient)
+                }
+            }
+        }
+    }
+
+    suspend fun recoveryKeyText(): Result<String> = withContext(Dispatchers.IO) {
+        val mode = activeMode as? ActiveMode.Live
+            ?: return@withContext Result.failure(IllegalStateException("Sign in first."))
+        val text = keyringStore.recoveryKeyText(mode.session.did)
+            ?: return@withContext Result.failure(
+                IllegalStateException("No saved recovery key on this device."),
+            )
+        Result.success(text)
+    }
+
+    // Publishes the account's declaration, sealed keyBackup and one memberKey
+    // per known conversation, retrying missing items on later syncs.
+    private fun scheduleKeyringPublication(
+        mode: ActiveMode.Live,
+        activeClient: WaffleClient,
+    ) {
+        if (activeMode !== mode) return
+        keyringPublicationJob?.cancel()
+        keyringPublicationJob = scope.launch(Dispatchers.IO) {
+            keyringPublicationMutex.withLock {
+                if (activeMode !== mode) return@withLock
+                val did = mode.session.did
+                try {
+                    if (declarationPublishedFor !== mode) {
+                        activeClient.publishDeclaration()
+                        val backup = keyringStore.backupJsonForPublish(did)
+                            ?: throw IllegalStateException("Local key backup is missing.")
+                        activeClient.publishKeyBackup(backup)
+                        if (activeMode === mode) declarationPublishedFor = mode
+                    }
+                    val convs = runCatching { activeClient.conversations() }.getOrNull()
+                    if (convs != null) {
+                        for (i in 0 until convs.len().toInt()) {
+                            if (activeMode !== mode) return@withLock
+                            val id = convs.get(i.toLong())?.getID().orEmpty()
+                            if (id.isBlank() || id in memberKeysPublished) continue
+                            activeClient.publishMemberKey(id)
+                            memberKeysPublished.add(id)
+                        }
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (activeMode === mode && keyringStatus == KeyringStatus.Ready) {
+                            keyringError = null
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "keyring publication failed", e)
+                    val ex = e as? Exception
+                    if (ex != null && Mobile.isReauthRequired(ex)) {
+                        scope.launch { mode.onReauthRequired(did, mode.session.keyAlias) }
+                    } else {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (activeMode === mode) {
+                                keyringError = e.message?.takeIf { it.isNotBlank() }
+                                    ?: "Could not publish your encryption keys yet."
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun conversation(id: String): Conversation? = conversations.firstOrNull { it.id == id }
@@ -661,6 +956,11 @@ class WaffleStore(
     ): Result<String> {
         val mode = activeMode as? ActiveMode.Live
             ?: return Result.failure(IllegalStateException("Sign in to send videos."))
+        if (keyringStatus != KeyringStatus.Ready || keyring == null) {
+            return Result.failure(
+                IllegalStateException("Restore your account keys in Settings before sending videos."),
+            )
+        }
         val coordinator = uploadQueueCoordinator
             ?: return Result.failure(IllegalStateException("Upload coordinator is not available."))
         val result = coordinator.prepareSend(
@@ -690,6 +990,21 @@ class WaffleStore(
         val mode = activeMode as? ActiveMode.Live ?: return
         scope.launch {
             uploadQueueCoordinator?.nudgePendingUploads(mode.session)
+        }
+    }
+
+    fun retryUpload(uploadId: String) {
+        val mode = activeMode as? ActiveMode.Live ?: return
+        scope.launch {
+            val result = uploadQueueCoordinator?.retryUpload(mode.session, uploadId)
+            result?.onFailure { err ->
+                val ex = err as? Exception
+                if (ex != null && Mobile.isReauthRequired(ex)) {
+                    mode.onReauthRequired(mode.session.did, mode.session.keyAlias)
+                } else {
+                    syncError = err.message?.takeIf { it.isNotBlank() } ?: "Could not retry upload."
+                }
+            }
         }
     }
 
