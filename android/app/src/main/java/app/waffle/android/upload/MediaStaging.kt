@@ -119,9 +119,8 @@ object MediaStaging {
 
                     val trackMap = mutableMapOf<Int, Int>()
                     var videoSampleCount = 0L
-                    var firstVideoPtsUs = -1L
-                    var lastVideoPtsUs = -1L
-                    var lastVideoDeltaUs = 0L
+                    var minVideoPtsUs = Long.MAX_VALUE
+                    var maxVideoPtsUs = Long.MIN_VALUE
                     try {
                         trackMap[videoTrackIdx] = muxer.addTrack(toMedia3Format(videoFormat, rotation))
                         extractor.selectTrack(videoTrackIdx)
@@ -153,25 +152,21 @@ object MediaStaging {
                             val info = BufferInfo(ptsUs, sampleSize, media3Flags)
                             muxer.writeSampleData(dstTrack, buffer, info)
                             if (srcTrack == videoTrackIdx) {
-                                if (firstVideoPtsUs < 0L) {
-                                    firstVideoPtsUs = ptsUs
-                                } else if (lastVideoPtsUs >= 0L && ptsUs > lastVideoPtsUs) {
-                                    lastVideoDeltaUs = ptsUs - lastVideoPtsUs
-                                }
-                                lastVideoPtsUs = ptsUs
+                                if (ptsUs < minVideoPtsUs) minVideoPtsUs = ptsUs
+                                if (ptsUs > maxVideoPtsUs) maxVideoPtsUs = ptsUs
                                 videoSampleCount++
                             }
                             extractor.advance()
                         }
                         require(videoSampleCount > 0L) { "Recorded video has no video samples." }
-                        if (firstVideoPtsUs >= 0L && lastVideoPtsUs > firstVideoPtsUs) {
-                            val durationUs = (lastVideoPtsUs - firstVideoPtsUs) +
-                                lastVideoDeltaUs.coerceAtLeast(0L)
-                            if (durationUs > 0L) {
-                                val derivedFps = videoSampleCount.toDouble() * 1_000_000.0 / durationUs.toDouble()
-                                require(derivedFps <= MAX_FRAME_RATE + 0.01) {
-                                    "Video frame rate ${derivedFps} fps exceeds $MAX_FRAME_RATE fps limit."
-                                }
+                        if (videoSampleCount > 1L && maxVideoPtsUs > minVideoPtsUs) {
+                            // Use the presentation-time span, independent of decode
+                            // order: N samples cover (N-1) intervals.
+                            val spanUs = maxVideoPtsUs - minVideoPtsUs
+                            val derivedFps = (videoSampleCount - 1L).toDouble() *
+                                1_000_000.0 / spanUs.toDouble()
+                            require(derivedFps <= MAX_FRAME_RATE + 0.01) {
+                                "Video frame rate ${derivedFps} fps exceeds $MAX_FRAME_RATE fps limit."
                             }
                         }
                     } finally {

@@ -30,6 +30,7 @@ class SessionCoordinatorHolder(
     private var activeRefreshToken: String = ""
     @Volatile
     private var coordinator: SessionCoordinator? = null
+    private val skipPersistence = ThreadLocal<Boolean>()
 
     /// True when this holder currently owns the live coordinator for the exact
     /// account + key alias. Safe to read without blocking (used by AuthRepository
@@ -41,22 +42,29 @@ class SessionCoordinatorHolder(
     /// creating it once per active account/keyAlias. Refuses to create or switch
     /// if the persisted session in AuthRepository no longer matches.
     suspend fun acquire(session: SessionRecord): SessionCoordinator? = withContext(Dispatchers.IO) {
-        val persisted = authRepository.currentSession()
-        if (persisted == null || persisted.did != session.did || persisted.keyAlias != session.keyAlias) {
-            return@withContext null
-        }
         mutex.withLock {
+            val persisted = authRepository.currentSession()
+            if (persisted == null || persisted.did != session.did || persisted.keyAlias != session.keyAlias) {
+                return@withLock null
+            }
             if (activeDid == persisted.did && activeKeyAlias == persisted.keyAlias && coordinator != null) {
                 return@withLock coordinator
             }
             closeLocked()
             (context.applicationContext as? WaffleApplication)?.awaitCoreSetup()
-            val signer = KeystoreSigner.open(persisted.keyAlias)
-            val keyAlias = persisted.keyAlias
-            val did = persisted.did
+            // Re-check after waiting for core setup or another coroutine: a
+            // sign-out/switch must not leave a coordinator for a dead session.
+            val committed = authRepository.currentSession()
+            if (committed == null || committed.did != session.did || committed.keyAlias != session.keyAlias) {
+                return@withLock null
+            }
+            val signer = KeystoreSigner.open(committed.keyAlias)
+            val keyAlias = committed.keyAlias
+            val did = committed.did
             val listener = object : Listener {
                 override fun sessionChanged(updated: CoreSession?) {
                     if (updated == null) return
+                    if (skipPersistence.get() == true) return
                     val expected = activeRefreshToken
                     val saved = runCatching {
                         runBlocking {
@@ -76,13 +84,13 @@ class SessionCoordinatorHolder(
                 override fun dataChanged(scope: String?) = Unit
             }
             val created = Mobile.newSessionCoordinator(
-                persisted.toCoreSession(),
+                committed.toCoreSession(),
                 signer,
                 listener,
             )
-            activeDid = persisted.did
-            activeKeyAlias = persisted.keyAlias
-            activeRefreshToken = persisted.refreshToken
+            activeDid = committed.did
+            activeKeyAlias = committed.keyAlias
+            activeRefreshToken = committed.refreshToken
             coordinator = created
             created
         }
@@ -96,17 +104,53 @@ class SessionCoordinatorHolder(
             }
         }
 
-    /// Refreshes only when the coordinator for (did, keyAlias) is active and
-    /// reports whether the coordinator actually rotated the session.
-    suspend fun refreshIfNeededFor(did: String, keyAlias: String): Boolean =
+    /// Refreshes the active coordinator's session after the PDS rejected its
+    /// access token as invalid_token. If the token was not near expiry,
+    /// RefreshIfNeeded alone is a no-op, so temporarily mark the coordinator's
+    /// in-memory session copy expired (CAS UpdateSession, without persisting the
+    /// synthetic value) and let the coordinator's single OAuth path refresh it.
+    /// Returns true only when the coordinator actually adopted a newer session.
+    suspend fun refreshRejectedTokenFor(did: String, keyAlias: String): Boolean =
         withContext(Dispatchers.IO) {
             val coord = mutex.withLock {
                 if (activeDid == did && activeKeyAlias == keyAlias) coordinator else null
             } ?: return@withContext false
-            val before = coord.generation()
+            val beforeGeneration = coord.generation()
             coord.refreshIfNeeded()
-            coord.generation() != before
+            if (coord.generation() != beforeGeneration) return@withContext true
+            val current = coord.session() ?: return@withContext false
+            if (current.getRefreshToken().isBlank()) return@withContext false
+            val expired = expiredCopy(current)
+            skipPersistence.set(true)
+            val updated = try {
+                coord.updateSession(current.getRefreshToken(), expired)
+            } finally {
+                skipPersistence.remove()
+            }
+            val latest = coord.session()
+            if (!updated) {
+                return@withContext latest != null &&
+                    latest.getRefreshToken() != current.getRefreshToken()
+            }
+            val forcedGeneration = coord.generation()
+            coord.refreshIfNeeded()
+            coord.generation() > forcedGeneration
         }
+
+    private fun expiredCopy(source: CoreSession): CoreSession {
+        val original = source
+        return CoreSession().apply {
+            setDID(original.getDID())
+            setPDSURL(original.getPDSURL())
+            setIssuer(original.getIssuer())
+            setClientID(original.getClientID())
+            setScope(original.getScope())
+            setAccessToken(original.getAccessToken())
+            setRefreshToken(original.getRefreshToken())
+            setExpiresAtUnix(0L)
+            setDPoPNonce(original.getDPoPNonce())
+        }
+    }
 
     /// Closes the active SessionCoordinator unconditionally (sign-out).
     suspend fun closeAll() = withContext(Dispatchers.IO) {

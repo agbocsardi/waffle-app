@@ -28,17 +28,28 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as? WaffleApplication)?.authRepository ?: AuthRepository(application)
     private val _state = MutableStateFlow(AuthUiState())
     val state: StateFlow<AuthUiState> = _state.asStateFlow()
+    private var authEpoch = 0L
 
     init {
         viewModelScope.launch {
+            val epoch = authEpoch
             val loaded = repo.loadSession()
+            if (epoch != authEpoch) return@launch
+            // Reconcile with the persisted store: a background invalidation may
+            // have cleared the session while loadSession was suspended in IO.
+            val persisted = repo.currentSession()
+            val notice = if (loaded.record != null && persisted == null) {
+                "That session has ended. Sign in again."
+            } else {
+                loaded.notice
+            }
             _state.update {
                 it.copy(
                     loaded = true,
-                    did = loaded.record?.did,
-                    pdsUrl = loaded.record?.pdsUrl,
-                    session = loaded.record,
-                    notice = loaded.notice,
+                    did = persisted?.did,
+                    pdsUrl = persisted?.pdsUrl,
+                    session = persisted,
+                    notice = notice,
                 )
             }
         }
@@ -50,12 +61,22 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     is AuthSessionEvent.Rotated -> onSessionRotated(event.record)
                     is AuthSessionEvent.Invalidated -> {
                         val current = _state.value.session
-                        if (current?.did == event.did && current.keyAlias == event.keyAlias) {
-                            val app = getApplication<Application>() as? WaffleApplication
-                            app?.uploadQueueCoordinator?.onSignedOutIfMatching(event.did, event.keyAlias)
-                            app?.sessionCoordinatorHolder?.closeIfMatching(event.did, event.keyAlias)
-                            _state.update {
+                        val matchesCurrent = current?.did == event.did &&
+                            current.keyAlias == event.keyAlias
+                        val startupPending = !_state.value.loaded && current == null
+                        if (!matchesCurrent && !startupPending) return@collect
+                        authEpoch++
+                        val app = getApplication<Application>() as? WaffleApplication
+                        app?.uploadQueueCoordinator?.onSignedOutIfMatching(event.did, event.keyAlias)
+                        app?.sessionCoordinatorHolder?.closeIfMatching(event.did, event.keyAlias)
+                        _state.update { state ->
+                            val session = state.session
+                            if (session == null ||
+                                (session.did == event.did && session.keyAlias == event.keyAlias)
+                            ) {
                                 AuthUiState(loaded = true, notice = event.notice)
+                            } else {
+                                state
                             }
                         }
                     }
@@ -117,6 +138,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
             val signedOut = repo.signOutIfMatching(did, keyAlias)
             val current = _state.value.session
             if (signedOut || (current?.did == did && current.keyAlias == keyAlias)) {
+                authEpoch++
                 val app = getApplication<Application>() as? WaffleApplication
                 app?.uploadQueueCoordinator?.onSignedOutIfMatching(did, keyAlias)
                 app?.sessionCoordinatorHolder?.closeIfMatching(did, keyAlias)
@@ -133,6 +155,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun signOut() {
         _state.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
+            authEpoch++
             val app = getApplication<Application>() as? WaffleApplication
             app?.uploadQueueCoordinator?.onSignedOut()
             app?.sessionCoordinatorHolder?.closeAll()

@@ -311,7 +311,7 @@ class UploadQueueCoordinator internal constructor(
         },
         inFlightStore = FileInFlightStepStore(context.applicationContext.filesDir),
         refreshCoordinatorSession = { did, keyAlias ->
-            sessionCoordinatorHolder.refreshIfNeededFor(did, keyAlias)
+            sessionCoordinatorHolder.refreshRejectedTokenFor(did, keyAlias)
         },
     )
 
@@ -625,35 +625,26 @@ class UploadQueueCoordinator internal constructor(
                                 when {
                                     errorClassifier.isReauthRequired(e) -> StepCommit.ReauthRequired
                                     errorClassifier.isRetryable(e) -> {
-                                        if (resp.dpopNonce.isNotBlank()) {
+                                        val nonceChallenge = isDpopNonceChallenge(resp.body)
+                                        val invalidToken = resp.status == 401 &&
+                                            (isInvalidTokenError(resp.body) || (!nonceChallenge && resp.dpopNonce.isBlank()))
+                                        if (invalidToken) {
+                                            // Explicit invalid_token wins even when the
+                                            // response also carries a DPoP-Nonce header.
+                                            val count = invalidTokenRetriesByJob[stepPrep.jobId] ?: 0
+                                            if (count == 0) {
+                                                invalidTokenRetriesByJob[stepPrep.jobId] = 1
+                                                StepCommit.RefreshAndRetry
+                                            } else {
+                                                StepCommit.ReauthRequired
+                                            }
+                                        } else if (nonceChallenge || resp.dpopNonce.isNotBlank()) {
                                             val retries = nonceRetriesByJob[stepPrep.jobId] ?: 0
                                             if (retries < 2) {
                                                 nonceRetriesByJob[stepPrep.jobId] = retries + 1
                                                 StepCommit.Continue
                                             } else {
                                                 StepCommit.Retry
-                                            }
-                                        } else if (resp.status == 401) {
-                                            if (isDpopNonceChallenge(resp.body)) {
-                                                val retries = nonceRetriesByJob[stepPrep.jobId] ?: 0
-                                                if (retries < 2) {
-                                                    nonceRetriesByJob[stepPrep.jobId] = retries + 1
-                                                    StepCommit.Continue
-                                                } else {
-                                                    StepCommit.Retry
-                                                }
-                                            } else {
-                                                // A 401 without a DPoP nonce challenge is an
-                                                // invalid/revoked access token. Ask the
-                                                // coordinator to refresh once; if it did not
-                                                // rotate, reauth instead of looping.
-                                                val count = invalidTokenRetriesByJob[stepPrep.jobId] ?: 0
-                                                if (count == 0) {
-                                                    invalidTokenRetriesByJob[stepPrep.jobId] = 1
-                                                    StepCommit.RefreshAndRetry
-                                                } else {
-                                                    StepCommit.ReauthRequired
-                                                }
                                             }
                                         } else {
                                             StepCommit.Retry
@@ -790,6 +781,12 @@ class UploadQueueCoordinator internal constructor(
         if (body.isEmpty()) return false
         val text = runCatching { body.toString(Charsets.UTF_8) }.getOrDefault("")
         return text.contains("use_dpop_nonce")
+    }
+
+    private fun isInvalidTokenError(body: ByteArray): Boolean {
+        if (body.isEmpty()) return false
+        val text = runCatching { body.toString(Charsets.UTF_8) }.getOrDefault("")
+        return text.contains("invalid_token")
     }
 
     private fun logWarn(message: String, error: Throwable) {

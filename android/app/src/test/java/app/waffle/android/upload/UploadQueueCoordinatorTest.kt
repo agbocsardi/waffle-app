@@ -670,4 +670,37 @@ class UploadQueueCoordinatorTest {
         assertFalse(backendB.closed)
         assertTrue(scheduled.isEmpty())
     }
+
+    @Test
+    fun invalidToken401WithDpopNonceHeaderStillRefreshesAndReauths() = runBlocking {
+        val backend = FakeBackend()
+        backend.behavior = { _, _, _, _, _ -> throw RetryableErr() }
+        val signedOut = mutableListOf<Pair<String, String>>()
+        var refreshCalls = 0
+        val coordinator = UploadQueueCoordinator(
+            sessionProvider = { sessionA },
+            signOutMatching = { did, alias -> signedOut += did to alias; true },
+            scheduleAccountWork = { _, _, _ -> },
+            cancelAccountWork = {},
+            onPublished = {},
+            backendFactory = { _, _ -> backend },
+            httpExecutor = {
+                UploadHttpResponse(
+                    status = 401,
+                    body = """{"error":"invalid_token","message":"revoked"}""".encodeToByteArray(),
+                    dpopNonce = "fresh-nonce",
+                )
+            },
+            errorClassifier = classifier,
+            refreshCoordinatorSession = { _, _ -> refreshCalls++; false },
+        )
+        assertTrue(coordinator.prepareSend(sessionA, "conv-1", File("/tmp/s1"), 720, 1280).isSuccess)
+        assertEquals(
+            UploadQueueCoordinator.DrainOutcome.ReauthRequired,
+            coordinator.drainAccount(sessionA.did, sessionA.keyAlias),
+        )
+        assertEquals(1, refreshCalls)
+        assertEquals(1, backend.completedCalls.size)
+        assertEquals(listOf(sessionA.did to sessionA.keyAlias), signedOut)
+    }
 }

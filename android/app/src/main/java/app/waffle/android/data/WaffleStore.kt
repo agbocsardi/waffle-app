@@ -583,9 +583,11 @@ class WaffleStore(
 
     private fun isKeyBackupNotFound(err: Throwable): Boolean {
         val message = (err.message ?: "").lowercase()
-        return message.contains("keybackup: not found") ||
-            message.contains("recordnotfound") ||
-            message.contains("not found")
+        val mentionsKeyBackup = message.contains("keybackup")
+        val absent = message.contains("not found") ||
+            message.contains("notfound") ||
+            message.contains("recordnotfound")
+        return mentionsKeyBackup && absent
     }
 
     // Missing local keyring: fetch the personal-space backup. If a backup exists
