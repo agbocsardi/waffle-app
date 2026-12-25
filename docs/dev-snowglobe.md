@@ -66,61 +66,84 @@ coordinator's current session copy rather than a stale login snapshot), both
 PDS addresses (`PDSA`, `PDSB`), `Spaces` and `HTTP`.
 
 **State reconciliation — exact coverage.** Setup and `Close` reconcile the
-fixture accounts through the PDS/group-host APIs: list spaces with
-`com.atproto.space.listSpaces`; list each account's records in those spaces
-with `com.atproto.space.listRecords` (falling back to parsing record URIs when
-collection/rkey fields are absent) and delete them; delete owned non-personal
-spaces; delete the known Sippy public `profile` and `declaration` records; and
-on every atgrp host in `WAFFLE_SNOWGLOBE_GROUP_HOST`, discovered from a fixture
-`WaffleClient.SetGroupHost` at teardown, or added with `TrackGroupHost`, list
-the actor's groups with `org.atgrp.internal.getActorGroups` and delete them
-with `org.atgrp.internal.deleteGroup`. The fixture then calls
+fixture accounts through the PDS APIs (hard failures, retryable): list spaces
+with `com.atproto.space.listSpaces`; list each account's records in those
+spaces with `com.atproto.space.listRecords` (falling back to parsing record
+URIs when collection/rkey fields are absent) and delete them; delete owned
+non-personal spaces; delete the known Sippy public `profile` and `declaration`
+records. Group-host reconciliation is **best-effort only**: for every atgrp host
+in `WAFFLE_SNOWGLOBE_GROUP_HOST`, discovered from a fixture
+`WaffleClient.SetGroupHost` at teardown, or added with `TrackGroupHost`, the
+fixture attempts `org.atgrp.internal.getActorGroups` and
+`org.atgrp.internal.deleteGroup`. Per `spec/core-api.md`, atgrp currently
+exposes no `deleteGroup` endpoint, so unsupported answers (404/501/not
+supported), unreachable/transient list or delete errors are recorded as
+warnings (logged and returned by `CloseWarnings()`), never fail `Close`, and
+never block sign-out. Group cleanup is not guaranteed. The fixture then calls
 `EnsurePersonalSpace(ctx, account)` (also exported for tests), which creates
 `app.sippy.temp.personal` with `skey=self` through
 `com.atproto.simplespace.createSpace` and treats `SpaceAlreadyExists` as
-success. Call `TrackSpace`/`TrackRecord` for explicit extra cleanup attempts;
-the API reconciliation also covers WaffleClient-created spaces/records.
-Coverage limits: public repo collections other than profile/declaration cannot
-be enumerated through the PDS API, group-host state that is not a group
-returned by `getActorGroups` (or a host not configured/discovered, such as a
-host set only on an `UploadManager`) is not touched, and a member PDS can
-retain a peer-owned space's metadata row (with no records) after its authority
-deletes the space because the member PDS has no API to drop it.
+success. Call `TrackSpace`/`TrackRecord` for explicit extra cleanup; a failed
+tracked deletion is returned as a retryable `Close` error. Coverage limits:
+public repo collections other than profile/declaration cannot be enumerated
+through the PDS API; group-host state that is not a group returned by
+`getActorGroups` (or a host not configured/discovered, such as a host set only
+on an `UploadManager`) is not touched; and a member PDS can retain a
+peer-owned space's metadata row (with no records) after its authority deletes
+the space because the member PDS has no API to drop it.
 
 **SHIMMED WIRE BOUNDARY.** `core/mobile/snowglobe_shim_test.go` is a test-only
 two-way transport shim: the current Snowglobe spaces-alpha PDS validates
 space-references as `at://<did>/space/<type>/<key>`, while the production core
-and spec use `at:space/<did>/<type>/<key>`. The shim rewrites outgoing XRPC
-space-refs (query and JSON body) to the PDS form and rewrites incoming JSON
-responses, including embedded record values, back to `at:space/...` so core
-validators accept them; DPoP proofs stay valid because htu omits the query.
-Live fixture tests using this shim prove **shimmed wire behavior only, not
-production wire conformance**; the production core wire format and the PDS are
-unchanged pending the coordinator's decision. Core personal-space creation
-also calls `com.atproto.space.createSpace`, which this PDS does not implement
-(502), so the fixture ensures the personal space through the simplespace
-endpoint above. Without an existing personal space, `WaffleClient.Sync` fails
-with PDS `400 InvalidRequest` rather than `spaces.ErrNotFound` because the
-missing-space `getSpaceCredential` path is not mapped; `EnsurePersonalSpace`
-avoids that precondition, and the live smoke exercises `Sync` on both accounts
-plus a bookmark write/read-back round-trip through the two-way shim.
+and spec use `at:space/<did>/<type>/<key>`. Exact shim scope:
+- Paths `/xrpc/com.atproto.*` only, both request and JSON response.
+- Query key exactly `space` on those paths (enumerated from core call sites;
+  it is the only query key carrying a space ref).
+- JSON string values whose entire value is a space ref or record URI under a
+  space, anchored to `did:` authorities and rewritten structurally (not by raw
+  byte regex): outgoing `at:space/...` becomes `at://.../space/...`, incoming
+  `at://.../space/...` becomes `at:space/...` including embedded record values.
+
+Intentionally uncovered paths: `/xrpc/org.atgrp.*` is NOT shimmed because the
+Snowglobe atgrp group host already accepts core `at:space` refs in
+`getGroupAuth`/`deleteSpace`/`AdmitMember`/`EjectMember` (rewriting them to
+`at://` makes group creation fail with 400 InvalidRequest); auth and `app.bsky`
+endpoints are untouched too. Known shim limitations: non-JSON bodies such as
+blobs are untouched; a JSON string is rewritten only when its whole value is a
+space/record ref, so a larger prose string containing one is left alone, while
+a user-prose field whose whole value happens to equal such a URI is
+indistinguishable and would be rewritten. DPoP
+proofs stay valid because htu omits the query and body. Live fixture tests
+using this shim prove **shimmed wire behavior only, not production wire
+conformance**; the production core wire format and the PDS are unchanged
+pending the coordinator's decision. Core personal-space creation also calls
+`com.atproto.space.createSpace`, which this PDS does not implement (502), so
+the fixture ensures the personal space through the simplespace endpoint above.
+Without an existing personal space, `WaffleClient.Sync` fails with PDS `400
+InvalidRequest` rather than `spaces.ErrNotFound` because the missing-space
+`getSpaceCredential` path is not mapped; `EnsurePersonalSpace` avoids that
+precondition, and the live smoke exercises `Sync` on both accounts plus a
+bookmark write/read-back round-trip through the two-way shim.
 
 **Teardown guarantees and limits.** `Close` (also registered with `t.Cleanup`)
-runs state reconciliation first while sessions are still live. If state cleanup
-fails, `Close` returns the joined error without signing out, leaving the
-sessions live so a later `Close` can retry cleanup (the `t.Cleanup` wrapper
+runs state reconciliation and tracked cleanup first while sessions are still
+live. If that PDS/tracked cleanup fails, `Close` returns the joined error
+without signing out, leaving the sessions live so a later `Close` can retry
+failed cleanup (failed tracked entries stay retryable; the `t.Cleanup` wrapper
 fails the test on a non-nil error; startup of the next fixture also reconciles
-leftovers with fresh logins). Only after cleanup succeeds does it attempt OAuth
+leftovers with fresh logins). Group-host cleanup errors are warnings only and
+do not trigger this path. Only after cleanup succeeds does `Close` attempt OAuth
 sign-out for every signed-in account so refresh tokens are revoked; failed
 sign-outs are returned, and another `Close` retries only accounts not yet
 signed out. It then closes clients/coordinators and clears `SetDevNetwork`.
-Errors are readable with `CloseError()`. Accounts themselves are not deleted
-(Snowglobe CLI has no account-delete command and the fixture has no admin
-credentials), so deterministic accounts are reused. Manual cleanup for the
-limits above is `snowglobe down -v` or the Snowglobe admin deleteAccount
-endpoint. Deleting the env file loses the login for the deterministic names,
-and blobs are left to the PDS's own retention (`spec/media.md`). Do not use the
-same deterministic accounts concurrently.
+Hard errors are readable with `CloseError()`; best-effort warnings with
+`CloseWarnings()`. Accounts themselves are not deleted (Snowglobe CLI has no
+account-delete command and the fixture has no admin credentials), so
+deterministic accounts are reused. Manual cleanup for the limits above is
+`snowglobe down -v` or the Snowglobe admin deleteAccount endpoint. Deleting the
+env file loses the login for the deterministic names, and blobs are left to
+the PDS's own retention (`spec/media.md`). Do not use the same deterministic
+accounts concurrently.
 
 ## How the apps reach it
 

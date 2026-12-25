@@ -133,6 +133,7 @@ type SnowglobeFixture struct {
 	groupHosts     map[string]bool
 	stateClean     bool
 	closeErr       error
+	warnings       []string
 }
 
 // NewSnowglobeFixture requires the Snowglobe env vars; without
@@ -483,33 +484,33 @@ func (f *SnowglobeFixture) Close() error {
 		f.mu.Unlock()
 	}
 
+	cleanupFailed := false
+	if len(trackedErrs) > 0 {
+		errs = append(errs, trackedErrs...)
+		cleanupFailed = true
+	}
 	if !stateClean {
 		if err := f.resetAccountState(ctx); err != nil {
-			// Tracked deletion is redundant with the wider reconciliation; only
-			// report its failures when the wider reset also failed.
-			errs = append(errs, trackedErrs...)
 			errs = append(errs, fmt.Errorf("reset account state: %w", err))
-			// Keep the sessions live so a later Close can retry cleanup before
-			// sign-out; the error is surfaced now by Close/CloseError or the
-			// t.Cleanup wrapper.
-			if devErr := SetDevNetwork("", nil, ""); devErr != nil {
-				errs = append(errs, fmt.Errorf("clear dev network: %w", devErr))
-			}
-			result := errors.Join(errs...)
+			cleanupFailed = true
+		} else {
 			f.mu.Lock()
-			f.closeErr = result
+			f.stateClean = true
 			f.mu.Unlock()
-			return result
 		}
+	}
+	if cleanupFailed {
+		// Keep the sessions live so a later Close can retry cleanup before
+		// sign-out; the error is surfaced now by Close/CloseError or the
+		// t.Cleanup wrapper.
+		if devErr := SetDevNetwork("", nil, ""); devErr != nil {
+			errs = append(errs, fmt.Errorf("clear dev network: %w", devErr))
+		}
+		result := errors.Join(errs...)
 		f.mu.Lock()
-		f.stateClean = true
-		for _, record := range f.trackedRecords {
-			record.done = true
-		}
-		for _, space := range f.trackedSpaces {
-			space.done = true
-		}
+		f.closeErr = result
 		f.mu.Unlock()
+		return result
 	}
 
 	for _, account := range accounts {
@@ -547,7 +548,7 @@ func (f *SnowglobeFixture) Close() error {
 	return result
 }
 
-// CloseError returns the error recorded by the most recent Close call.
+// CloseError returns the hard error recorded by the most recent Close call.
 func (f *SnowglobeFixture) CloseError() error {
 	if f == nil {
 		return nil
@@ -555,6 +556,28 @@ func (f *SnowglobeFixture) CloseError() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.closeErr
+}
+
+// CloseWarnings returns best-effort cleanup warnings (for example unsupported
+// or unreachable group-host endpoints) recorded so far. Warnings never fail
+// Close and never block sign-out.
+func (f *SnowglobeFixture) CloseWarnings() []string {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.warnings...)
+}
+
+func (f *SnowglobeFixture) warnf(format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	f.mu.Lock()
+	f.warnings = append(f.warnings, message)
+	f.mu.Unlock()
+	if f.t != nil {
+		f.t.Logf("snowglobe fixture warning: %s", message)
+	}
 }
 
 // resetAccountState reconciles deterministic fixture-account state that the
@@ -627,9 +650,7 @@ func (f *SnowglobeFixture) resetAccountState(ctx context.Context) error {
 			}
 		}
 	}
-	if err := f.resetGroupHostState(ctx, accounts); err != nil {
-		errs = append(errs, err)
-	}
+	f.resetGroupHostState(ctx, accounts)
 	return errors.Join(errs...)
 }
 
@@ -678,8 +699,7 @@ func (f *SnowglobeFixture) groupHostAccount(ctx context.Context, acct spaces.Acc
 	return spaces.Account{DID: acct.DID, PDS: hostURL, AccessJWT: out.Token}, nil
 }
 
-func (f *SnowglobeFixture) resetGroupHostState(ctx context.Context, accounts []*SnowglobeAccount) error {
-	var errs []error
+func (f *SnowglobeFixture) resetGroupHostState(ctx context.Context, accounts []*SnowglobeAccount) {
 	for _, host := range f.configuredGroupHosts() {
 		hostURL := strings.TrimRight(strings.TrimSpace(host), "/")
 		if hostURL == "" {
@@ -688,11 +708,11 @@ func (f *SnowglobeFixture) resetGroupHostState(ctx context.Context, accounts []*
 		client := &groups.Client{HTTP: f.HTTP, Spaces: f.Spaces, Host: hostURL}
 		desc, err := client.DescribeHost(ctx)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("group host %s describe: %w", hostURL, err))
+			f.warnf("group host %s describe skipped: %v", hostURL, err)
 			continue
 		}
 		if desc.DID == "" {
-			errs = append(errs, fmt.Errorf("group host %s reported no DID", hostURL))
+			f.warnf("group host %s reported no DID; skipping group cleanup", hostURL)
 			continue
 		}
 		groupsByDID := make(map[string][]*SnowglobeAccount)
@@ -702,12 +722,12 @@ func (f *SnowglobeFixture) resetGroupHostState(ctx context.Context, accounts []*
 			}
 			acct, err := account.SpacesAccount(ctx)
 			if err != nil {
-				errs = append(errs, fmt.Errorf("%s spaces account for group host %s: %w", account.Name, hostURL, err))
+				f.warnf("%s spaces account for group host %s skipped: %v", account.Name, hostURL, err)
 				continue
 			}
 			hostAcct, err := f.groupHostAccount(ctx, acct, hostURL, desc.DID, "org.atgrp.internal.getActorGroups")
 			if err != nil {
-				errs = append(errs, fmt.Errorf("%s group host %s service auth: %w", account.Name, hostURL, err))
+				f.warnf("%s group host %s service auth skipped: %v", account.Name, hostURL, err)
 				continue
 			}
 			var out struct {
@@ -716,7 +736,7 @@ func (f *SnowglobeFixture) resetGroupHostState(ctx context.Context, accounts []*
 				} `json:"groups"`
 			}
 			if err := f.Spaces.XRPC(ctx, hostAcct, http.MethodGet, "org.atgrp.internal.getActorGroups", url.Values{"actor": {account.DID}}, nil, &out); err != nil {
-				errs = append(errs, fmt.Errorf("%s group host %s list groups: %w", account.Name, hostURL, err))
+				f.warnf("%s group host %s list groups skipped: %v", account.Name, hostURL, err)
 				continue
 			}
 			for _, group := range out.Groups {
@@ -752,11 +772,10 @@ func (f *SnowglobeFixture) resetGroupHostState(ctx context.Context, accounts []*
 				break
 			}
 			if !deleted {
-				errs = append(errs, fmt.Errorf("group host %s delete group %s: %w", hostURL, groupDID, errors.Join(groupErrs...)))
+				f.warnf("group host %s delete group %s skipped: %v", hostURL, groupDID, errors.Join(groupErrs...))
 			}
 		}
 	}
-	return errors.Join(errs...)
 }
 
 func (f *SnowglobeFixture) listAccountSpaces(ctx context.Context, acct spaces.Account) ([]string, error) {
