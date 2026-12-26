@@ -1,5 +1,7 @@
 package app.waffle.android.ui.friends
 
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +39,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,6 +63,18 @@ import java.time.ZoneId
 // direct, everyone's waffles in a row for a group. Rewatch only, except that a
 // missing waffle on a due day is a tap away from recording it
 // (design/sketches/archive-and-android.html).
+//
+// The share action sends the conversation space URI through the system share
+// sheet: invitations are out-of-band, and the recipient pastes it into Accept
+// invitation (spec/core-api.md).
+private fun shareInvitation(context: Context, conversationID: String) {
+    val share = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, conversationID)
+    }
+    context.startActivity(Intent.createChooser(share, "Share invitation"))
+}
+
 @Composable
 fun ConversationScreen(
     store: WaffleStore,
@@ -74,6 +90,10 @@ fun ConversationScreen(
     LaunchedEffect(conversationID) {
         if (store.detailNow(conversationID) == null) store.loadDetail(conversationID)
     }
+    // The header is drawn from the conversation the list already showed,
+    // so the page arrives whole; only the rounds wait for the read.
+    val conversation = detail?.conversation ?: store.conversation(conversationID)
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize()) {
         TopAppBar(
             title = {},
@@ -82,12 +102,15 @@ fun ConversationScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Friends")
                 }
             },
+            actions = {
+                if (conversation != null) {
+                    IconButton(onClick = { shareInvitation(context, conversation.id) }) {
+                        Icon(Icons.Filled.Share, contentDescription = "Share invitation")
+                    }
+                }
+            },
         )
-        // The header is drawn from the conversation the list already showed,
-        // so the page arrives whole; only the rounds wait for the read.
-        val conversation = detail?.conversation
-            ?: store.conversation(conversationID)
-            ?: return@Column
+        if (conversation == null) return@Column
         val rounds = detail?.rounds.orEmpty()
         val convUploads = store.pendingUploads.filter { it.conversationId == conversation.id }
         LazyColumn(

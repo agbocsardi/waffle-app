@@ -119,8 +119,9 @@ The Today pilot uses paper, moss actions and a labeled honey New badge in both a
    thumbnail opens the Player for that conversation's unseen waffles.
 6. **Friends**: one row per conversation (avatar or stacked avatars, name,
    "Wednesdays · N weeks" / "Wed & Sun · 5 people", latest thumbnail). A "+"
-   button opens an "Invite by handle" sheet whose button is disabled with
-   "Coming soon".
+   button opens an "Invite by handle" sheet that starts (or reopens) a 1:1 by
+   handle and accepts a shared conversation link; a conversation's share action
+   sends that link through the system share sheet.
 7. **Conversation** (push from Friends): header avatar, name, "Every Wednesday"
    (plus "· 5:41 pm in Hong Kong" for a direct peer in another zone). Rounds,
    newest first, labelled "This week" or the date. Direct: theirs and mine side
