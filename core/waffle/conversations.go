@@ -1,19 +1,17 @@
 package waffle
 
 import (
-	"errors"
-	"strings"
-
 	"tangled.org/agbocsardi.com/sippy/core/waffle/records"
+	"tangled.org/agbocsardi.com/sippy/core/waffle/records/synccore"
 )
 
 // ErrPermissionDenied reports that the caller's role or conversation kind does
 // not allow the requested lifecycle operation.
-var ErrPermissionDenied = errors.New("waffle: permission denied")
+var ErrPermissionDenied = synccore.ErrPermissionDenied
 
 // ErrGroupHostRequired reports that an atgrp group operation cannot be
 // authorized or resolved because no group host client is configured.
-var ErrGroupHostRequired = errors.New("waffle: group host not configured")
+var ErrGroupHostRequired = synccore.ErrGroupHostRequired
 
 // IsValidDID reports whether did conforms to strict AT Protocol DID syntax:
 // "did:<method>:<id>" with lowercase ASCII method, non-empty ASCII printable
@@ -23,19 +21,13 @@ func IsValidDID(did string) bool { return records.IsValidDID(did) }
 // MemberRole returns actorDID's standing in a conversation owned by ownerDID
 // when membership is known. Non-members hold no role ("").
 func MemberRole(ownerDID, actorDID string, isMember bool) Role {
-	if !isMember || actorDID == "" {
-		return ""
-	}
-	if ownerDID != "" && actorDID == ownerDID {
-		return RoleOwner
-	}
-	return RoleMember
+	return records.MemberRole(ownerDID, actorDID, isMember)
 }
 
 // ConversationRole returns actorDID's standing assuming actorDID is a known
 // member of a conversation owned by ownerDID. Empty actorDID yields no role.
 func ConversationRole(ownerDID, actorDID string) Role {
-	return MemberRole(ownerDID, actorDID, actorDID != "")
+	return records.ConversationRole(ownerDID, actorDID)
 }
 
 // Kind is a conversation kind. It is an alias of string so the shared
@@ -50,56 +42,45 @@ const (
 )
 
 // Role is a person's standing in a conversation.
-type Role string
+type Role = records.Role
 
 const (
 	// RoleOwner runs the conversation.
-	RoleOwner Role = "owner"
+	RoleOwner Role = records.RoleOwner
 	// RoleMember has joined the conversation.
-	RoleMember Role = "member"
+	RoleMember Role = records.RoleMember
 	// RoleInvited holds a pending invitation and is not a member yet.
-	RoleInvited Role = "invited"
+	RoleInvited Role = records.RoleInvited
 )
 
 const (
 	// DefaultTitle is the title a group gets when its creator gives none.
-	DefaultTitle = "New Conversation"
+	DefaultTitle = records.DefaultTitle
 	// MaxTitleLength bounds a conversation title, in runes.
-	MaxTitleLength = 100
+	MaxTitleLength = records.MaxTitleLength
 	// UntitledGroupName stands in for a group whose title is empty.
-	UntitledGroupName = "Untitled group"
+	UntitledGroupName = records.UntitledGroupName
 )
 
 // DirectPairKey is the order-independent key of a DID pair, so a 1:1 has one
 // identity whichever side started it. The web prototype stored this exact
 // format ("<lower DID> <higher DID>"), so existing keys stay valid.
 func DirectPairKey(a, b string) string {
-	if b < a {
-		a, b = b, a
-	}
-	return a + " " + b
+	return records.DirectPairKey(a, b)
 }
 
 // CreateTitle applies the title rules for a new conversation: trim the request,
 // fall back to DefaultTitle, and cap the length so one long paste cannot bloat
 // every conversation list.
 func CreateTitle(title string) string {
-	title = strings.TrimSpace(title)
-	if title == "" {
-		return DefaultTitle
-	}
-	return truncateTitle(title)
+	return records.CreateTitle(title)
 }
 
 // RenameTitle trims a requested new title and reports whether it may be used.
 // Unlike CreateTitle it never substitutes a default: a blank or over-long
 // rename is rejected so the caller can keep the old title.
 func RenameTitle(title string) (string, bool) {
-	title = strings.TrimSpace(title)
-	if title == "" || len([]rune(title)) > MaxTitleLength {
-		return "", false
-	}
-	return title, true
+	return records.RenameTitle(title)
 }
 
 // ConversationName is what a conversation is called on screen: in a 1:1 the
@@ -109,18 +90,7 @@ func RenameTitle(title string) (string, bool) {
 // falls back like a group. Decorations such as an "@" prefix are left to each
 // app.
 func ConversationName(kind Kind, title, peerDisplayName, peerHandle string) string {
-	if kind == KindDirect {
-		if name := strings.TrimSpace(peerDisplayName); name != "" {
-			return name
-		}
-		if peerHandle != "" {
-			return peerHandle
-		}
-	}
-	if title == "" {
-		return UntitledGroupName
-	}
-	return title
+	return records.ConversationName(kind, title, peerDisplayName, peerHandle)
 }
 
 // The permission rules below are the ones the web prototype's handlers
@@ -130,13 +100,13 @@ func ConversationName(kind Kind, title, peerDisplayName, peerHandle string) stri
 // CanRename reports whether role may change the title. A 1:1 has no title, so
 // only the owner of a group may rename it.
 func CanRename(kind Kind, role Role) bool {
-	return kind == KindGroup && role == RoleOwner
+	return records.CanRename(kind, role)
 }
 
 // CanInvite reports whether role may invite an account. A 1:1 has no admin, so
 // only the owner of a group may invite.
 func CanInvite(kind Kind, role Role) bool {
-	return kind == KindGroup && role == RoleOwner
+	return records.CanInvite(kind, role)
 }
 
 // CanWithdrawInvite reports whether role may cancel a pending invitation. The
@@ -144,27 +114,18 @@ func CanInvite(kind Kind, role Role) bool {
 // peer's invite too. Only the owner starting the 1:1 again re-issues it; the
 // peer starting it is refused until then.
 func CanWithdrawInvite(role Role) bool {
-	return role == RoleOwner
+	return records.CanWithdrawInvite(role)
 }
 
 // CanRemoveOthers reports whether role may remove another member. A 1:1 has no
 // admin: its owner can only leave, never drop the peer.
 func CanRemoveOthers(kind Kind, role Role) bool {
-	return kind == KindGroup && role == RoleOwner
+	return records.CanRemoveOthers(kind, role)
 }
 
 // CanLeave reports whether role may remove themselves. The owner cannot leave,
 // because the conversation would be left without one; this holds for a 1:1 and
 // a group alike.
 func CanLeave(role Role) bool {
-	return role == RoleMember
-}
-
-// truncateTitle shortens title to MaxTitleLength runes.
-func truncateTitle(title string) string {
-	runes := []rune(title)
-	if len(runes) > MaxTitleLength {
-		return string(runes[:MaxTitleLength])
-	}
-	return title
+	return records.CanLeave(role)
 }
