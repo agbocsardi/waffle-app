@@ -282,7 +282,7 @@ func TestEmittedRecordsPassGoatLexValidate(t *testing.T) {
 	if err != nil {
 		t.Skip("goat not on PATH; skipping schema cross-check")
 	}
-	catalog := filepath.Join("..", "..", "lexicons")
+	catalog := filepath.Join("..", "..", "..", "lexicons")
 	now := time.Date(2026, 12, 17, 18, 0, 0, 0, time.UTC)
 
 	kp, err := groupkeys.GenerateKeyPair(now)

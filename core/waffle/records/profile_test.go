@@ -186,7 +186,7 @@ func TestProfileRecordPassesGoatLexValidate(t *testing.T) {
 	if err != nil {
 		t.Skip("goat not on PATH; skipping schema cross-check")
 	}
-	catalog := filepath.Join("..", "..", "lexicons")
+	catalog := filepath.Join("..", "..", "..", "lexicons")
 
 	avatarCID := cidOf(t, "goat-profile-avatar")
 	avatar := spaces.BlobRef{Type: "blob", MimeType: "image/png", Size: 2048}
