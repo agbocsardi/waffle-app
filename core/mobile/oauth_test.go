@@ -234,12 +234,18 @@ func newFixture(t *testing.T) *fixture {
 // refuses loopback test servers, so tests inject the plain test client.
 func (f *fixture) client(t *testing.T) *OAuthClient {
 	t.Helper()
+	return f.clientWithScope(t, "")
+}
+
+func (f *fixture) clientWithScope(t *testing.T, scope string) *OAuthClient {
+	t.Helper()
 	return &OAuthClient{
 		clientID:    testNativeClient,
 		redirectURI: testRedirectURI,
 		oauth: oauth.NewClient(testHTTPClient(), func(context.Context, string) (string, error) { return f.pds.URL, nil }, oauth.ClientConfig{
 			NativeClientID:    testNativeClient,
 			NativeRedirectURI: testRedirectURI,
+			Scope:             scope,
 		}, nil, mobileTestClock),
 	}
 }
@@ -320,6 +326,44 @@ func TestStartLogin(t *testing.T) {
 	verifyProof(t, proofs[0], signer)
 	if signer.callCount() == 0 {
 		t.Fatal("the app's signer was never asked to sign")
+	}
+}
+
+// TestStartLoginUsesPermissionSetScope guards the native client's least-privilege
+// scope: the permission set plus opaque blob uploads must be sent to PAR and
+// returned unchanged when the provider grants it.
+func TestStartLoginUsesPermissionSetScope(t *testing.T) {
+	f := newFixture(t)
+	client := f.clientWithScope(t, oauth.ScopePermissionSetTemp)
+	signer := newPlatformSigner(t)
+	start, err := client.StartLogin(testDID, signer)
+	if err != nil {
+		t.Fatalf("StartLogin: %v", err)
+	}
+	pars, _, _ := f.recorded()
+	if len(pars) != 1 {
+		t.Fatalf("recorded %d PARs, want 1", len(pars))
+	}
+	if got := pars[0].Get("scope"); got != oauth.ScopePermissionSetTemp {
+		t.Fatalf("PAR scope = %q, want %q", got, oauth.ScopePermissionSetTemp)
+	}
+
+	f.setToken(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"access_token":  testAccessToken,
+			"token_type":    "DPoP",
+			"expires_in":    3600,
+			"refresh_token": testRefreshToken,
+			"scope":         oauth.ScopePermissionSetTemp,
+			"sub":           testDID,
+		})
+	})
+	session, err := client.CompleteLogin(f.callback(start, "code-1", start.State, f.as.URL), start.StoredState, signer)
+	if err != nil {
+		t.Fatalf("CompleteLogin: %v", err)
+	}
+	if session.Scope != oauth.ScopePermissionSetTemp {
+		t.Fatalf("session scope = %q, want %q", session.Scope, oauth.ScopePermissionSetTemp)
 	}
 }
 

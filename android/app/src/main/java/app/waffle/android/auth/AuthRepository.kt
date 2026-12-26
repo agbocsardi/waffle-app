@@ -201,7 +201,7 @@ class AuthRepository(context: Context) {
     // client waits for that setup (WaffleApplication).
     private fun client(): OAuthClient = client ?: run {
         coreSetup?.awaitCoreSetup()
-        Mobile.newOAuthClient(OAuthConfig.CLIENT_ID, OAuthConfig.REDIRECT_URI)
+        Mobile.newOAuthClientWithScope(OAuthConfig.CLIENT_ID, OAuthConfig.REDIRECT_URI, OAuthConfig.SCOPE)
     }.also { client = it }
 
     private fun nowSeconds(): Long = System.currentTimeMillis() / 1000
