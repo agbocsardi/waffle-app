@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/runtimecfg"
 	"testing"
 	"time"
 
@@ -252,7 +253,7 @@ func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
 		return nil, errors.New("mobile: loopback client metadata is incomplete")
 	}
 	opts, plcURL := devNetworkConfig()
-	httpClient, err := syncHTTPClientBuilder(opts)
+	httpClient, err := runtimecfg.SyncClientBuilder(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -328,7 +329,7 @@ func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pds
 		f.t.Fatalf("snowglobe fixture: %s session DID = %q, want %s_DID %q", name, session.DID, prefix, want)
 	}
 
-	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, syncHTTPClientBuilder)
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, runtimecfg.SyncClientBuilder)
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s NewSessionCoordinator: %v", name, err)
 	}

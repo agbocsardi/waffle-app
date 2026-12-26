@@ -3,6 +3,8 @@ package waffle
 import (
 	"errors"
 	"strings"
+
+	"tangled.org/agbocsardi.com/sippy/core/waffle/records"
 )
 
 // ErrPermissionDenied reports that the caller's role or conversation kind does
@@ -16,41 +18,7 @@ var ErrGroupHostRequired = errors.New("waffle: group host not configured")
 // IsValidDID reports whether did conforms to strict AT Protocol DID syntax:
 // "did:<method>:<id>" with lowercase ASCII method, non-empty ASCII printable
 // identifier characters, no whitespace/control/slash/query/fragment, max 2048 bytes.
-func IsValidDID(did string) bool {
-	if len(did) < len("did:a:b") || len(did) > 2048 {
-		return false
-	}
-	if !strings.HasPrefix(did, "did:") {
-		return false
-	}
-	rest := did[len("did:"):]
-	sep := strings.IndexByte(rest, ':')
-	if sep <= 0 || sep == len(rest)-1 {
-		return false
-	}
-	method := rest[:sep]
-	for i := 0; i < len(method); i++ {
-		c := method[i]
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-			return false
-		}
-	}
-	id := rest[sep+1:]
-	if id[len(id)-1] == ':' || id[len(id)-1] == '%' {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		ok := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '.' || c == '-' || c == '_' || c == ':' || c == '%'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
+func IsValidDID(did string) bool { return records.IsValidDID(did) }
 
 // MemberRole returns actorDID's standing in a conversation owned by ownerDID
 // when membership is known. Non-members hold no role ("").
@@ -76,9 +44,9 @@ type Kind = string
 
 const (
 	// KindGroup is a named group conversation, owned by an atgrp group.
-	KindGroup Kind = "group"
+	KindGroup Kind = records.KindGroup
 	// KindDirect is a 1:1 between two accounts.
-	KindDirect Kind = "direct"
+	KindDirect Kind = records.KindDirect
 )
 
 // Role is a person's standing in a conversation.

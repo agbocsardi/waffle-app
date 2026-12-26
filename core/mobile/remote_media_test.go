@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
 	"testing"
 	"time"
 
@@ -542,4 +543,21 @@ func TestMarkSeenAndSyncAndPushReadState(t *testing.T) {
 	if rs.LastSeenAt != want2 {
 		t.Fatalf("readState after PushReadState = %+v, want lastSeenAt %s", rs, want2)
 	}
+}
+
+func cidOf(t *testing.T, s string) string {
+	t.Helper()
+	cid, err := blob.CIDForRaw(bytes.NewReader([]byte(s)))
+	if err != nil {
+		t.Fatalf("blob.CIDForRaw: %v", err)
+	}
+	return cid
+}
+
+func listOf(ids ...string) *StringList {
+	list := NewStringList()
+	for _, id := range ids {
+		list.Add(id)
+	}
+	return list
 }

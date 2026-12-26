@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/runtimecfg"
 	"testing"
 	"time"
 
@@ -627,11 +628,11 @@ func (l *syncRecordingListener) snapshot() ([]*Session, []string) {
 
 func newSyncWaffleClient(t *testing.T, srv *httptest.Server, session *Session, signer DPoPSigner, listener Listener) *WaffleClient {
 	t.Helper()
-	prev := syncHTTPClientBuilder
-	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) {
+	prev := runtimecfg.SyncClientBuilder
+	runtimecfg.SyncClientBuilder = func(transport.Options) (*http.Client, error) {
 		return srv.Client(), nil
 	}
-	t.Cleanup(func() { syncHTTPClientBuilder = prev })
+	t.Cleanup(func() { runtimecfg.SyncClientBuilder = prev })
 	client, err := NewWaffleClient(session, signer, t.TempDir(), listener)
 	if err != nil {
 		t.Fatalf("NewWaffleClient: %v", err)

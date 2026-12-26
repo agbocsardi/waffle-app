@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/runtimecfg"
 	"testing"
 	"time"
 
@@ -412,11 +413,11 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 func installUploadHTTPClient(t *testing.T, srv *httptest.Server) {
 	t.Helper()
-	prev := uploadHTTPClientBuilder
-	uploadHTTPClientBuilder = func(transport.Options) (*http.Client, error) {
+	prev := runtimecfg.UploadClientBuilder
+	runtimecfg.UploadClientBuilder = func(transport.Options) (*http.Client, error) {
 		return srv.Client(), nil
 	}
-	t.Cleanup(func() { uploadHTTPClientBuilder = prev })
+	t.Cleanup(func() { runtimecfg.UploadClientBuilder = prev })
 }
 
 type uploadRecordingListener struct {

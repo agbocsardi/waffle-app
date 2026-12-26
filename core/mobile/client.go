@@ -1,15 +1,31 @@
+// Package mobile is the gomobile-bindable facade over the Waffle core. Its
+// exported signatures must stay within the types gomobile binds (strings,
+// numbers, []byte, bool, error, structs of those and pointers to them), so it
+// stays a thin wrapper over the real packages rather than holding logic.
 package mobile
 
 import (
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/social"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/transport"
+	"tangled.org/agbocsardi.com/sippy/core/blob"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/account"
+	mobiledemo "tangled.org/agbocsardi.com/sippy/core/mobile/internal/demo"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/keys"
+	mobmedia "tangled.org/agbocsardi.com/sippy/core/mobile/internal/media"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/netcfg"
 	"tangled.org/agbocsardi.com/sippy/core/store"
 	"tangled.org/agbocsardi.com/sippy/core/waffle"
 )
@@ -837,4 +853,508 @@ func newestFirst(videos []store.Video) {
 
 func oldestFirst(videos []store.Video) {
 	sort.SliceStable(videos, func(i, j int) bool { return older(videos[i], videos[j]) })
+}
+
+// coreVersion is the bundled core version the native apps display.
+const coreVersion = "0.1.0"
+
+// VideoInfo is the flat form of a waffle.VideoRecord the apps can consume
+// without touching Go types.
+type VideoInfo struct {
+	CreatedAt string
+	// MediaKind is "plain", "encrypted" or "unknown". Only plain media has
+	// blob references to play.
+	MediaKind    string
+	VideoCID     string
+	VideoSize    int64
+	PosterCID    string
+	DurationMs   int64
+	AspectWidth  int64
+	AspectHeight int64
+	// SegmentCount is the number of encrypted segments; zero for other media.
+	SegmentCount int64
+	// Playable reports whether this build can play the media: plain media with
+	// a valid video blob, or encrypted media of the scheme the core implements.
+	Playable bool
+}
+
+// Version reports the bundled core version.
+func Version() string {
+	return coreVersion
+}
+
+// CIDForRaw returns the raw CIDv1 of data.
+func CIDForRaw(data []byte) (string, error) {
+	return blob.CIDForRaw(bytes.NewReader(data))
+}
+
+// ParseVideoRecord decodes an app.sippy.temp.video record from untrusted
+// repository data and flattens it for the apps. Media the core cannot play is
+// returned with MediaKind set and Playable false, not as an error.
+func ParseVideoRecord(raw []byte) (*VideoInfo, error) {
+	var record waffle.VideoRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		return nil, err
+	}
+	if err := record.Validate(); err != nil {
+		return nil, fmt.Errorf("mobile: %w", err)
+	}
+	info := &VideoInfo{
+		CreatedAt:    record.CreatedAt,
+		MediaKind:    record.Media.Kind,
+		DurationMs:   record.DurationMs,
+		SegmentCount: int64(len(record.Media.Segments)),
+		Playable:     record.Media.Playable(),
+	}
+	if record.AspectRatio != nil {
+		info.AspectWidth = record.AspectRatio.Width
+		info.AspectHeight = record.AspectRatio.Height
+	}
+	if record.Media.Kind == waffle.MediaKindPlain {
+		info.VideoCID = record.Media.Video.Ref.Link
+		info.VideoSize = record.Media.Video.Size
+		if record.Media.Poster != nil {
+			info.PosterCID = record.Media.Poster.Ref.Link
+		}
+	}
+	return info, nil
+}
+
+// LoadSample replaces the cache with the demo data from design/ui-build.md,
+// built from nowMs in tz.
+func (c *WaffleClient) LoadSample(viewerDID, viewerHandle string, nowMs int64, tz string) error {
+	loc, err := loadLocation(tz)
+	if err != nil {
+		return err
+	}
+	snap, seen := mobiledemo.Snapshot(viewerDID, viewerHandle, time.UnixMilli(nowMs), tz, loc)
+	if err := c.store.Replace(snap); err != nil {
+		return err
+	}
+	// The demo's seen flags are cache state, like a player's, not snapshot data.
+	return c.store.MarkSeen(seen)
+}
+
+// Keyring is a gomobile-bindable handle to a user's unlocked identity-tied
+// post-quantum account keys. Private key bytes stay inside Go.
+type Keyring struct {
+	inner *keys.Keyring
+}
+
+// RecoveryBackup bundles a sealed personal-space keyBackup record JSON and the
+// freshly generated 32-byte recovery key to store in the OS password manager.
+type RecoveryBackup struct {
+	BackupJSON  []byte
+	RecoveryKey []byte
+}
+
+// GenerateKeyring creates a new Keyring with one fresh hybrid ML-KEM-768 + X25519 keypair.
+func GenerateKeyring() (*Keyring, error) {
+	inner, err := keys.GenerateKeyring()
+	if err != nil {
+		return nil, err
+	}
+	return &Keyring{inner: inner}, nil
+}
+
+// ActiveKeyID returns the keyId of the active (newest) account key.
+func (k *Keyring) ActiveKeyID() string {
+	if k == nil || k.inner == nil {
+		return ""
+	}
+	return k.inner.ActiveKeyID()
+}
+
+// Rotate generates a fresh hybrid PQ keypair, marks the previous active key as
+// revoked for new wraps, and retains all previous private keys so past videos
+// remain playable.
+func (k *Keyring) Rotate() error {
+	if k == nil || k.inner == nil {
+		return errors.New("mobile: nil keyring")
+	}
+	return k.inner.Rotate()
+}
+
+// DeclarationJSON encodes an app.sippy.temp.declaration record for the user's
+// public repo.
+func (k *Keyring) DeclarationJSON() ([]byte, error) {
+	if k == nil || k.inner == nil {
+		return nil, errors.New("mobile: nil keyring")
+	}
+	return k.inner.DeclarationJSON()
+}
+
+// MemberKeyJSON encodes an app.sippy.temp.memberKey record for an in-space
+// key override (or privacy-maximalist accounts without a public declaration).
+func (k *Keyring) MemberKeyJSON() ([]byte, error) {
+	if k == nil || k.inner == nil {
+		return nil, errors.New("mobile: nil keyring")
+	}
+	return k.inner.MemberKeyJSON()
+}
+
+// SealBackupWithRecovery generates a 256-bit recovery key and returns the
+// encrypted personal-space keyBackup record JSON alongside it.
+func (k *Keyring) SealBackupWithRecovery(userDID string) (*RecoveryBackup, error) {
+	if k == nil || k.inner == nil {
+		return nil, errors.New("mobile: nil keyring")
+	}
+	backup, err := k.inner.SealBackupWithRecovery(userDID)
+	if err != nil {
+		return nil, err
+	}
+	return &RecoveryBackup{BackupJSON: backup.BackupJSON, RecoveryKey: backup.RecoveryKey}, nil
+}
+
+// SealBackupWithPassphrase seals the keyring under a user passphrase with
+// Argon2id and returns the personal-space keyBackup record JSON.
+func (k *Keyring) SealBackupWithPassphrase(userDID, passphrase string) ([]byte, error) {
+	if k == nil || k.inner == nil {
+		return nil, errors.New("mobile: nil keyring")
+	}
+	return k.inner.SealBackupWithPassphrase(userDID, passphrase)
+}
+
+// OpenKeyringWithRecovery decrypts a recovery-key-protected keyBackup record JSON.
+func OpenKeyringWithRecovery(userDID string, recoveryKey, backupJSON []byte) (*Keyring, error) {
+	inner, err := keys.OpenKeyringWithRecovery(userDID, recoveryKey, backupJSON)
+	if err != nil {
+		return nil, err
+	}
+	return &Keyring{inner: inner}, nil
+}
+
+// OpenKeyringWithPassphrase decrypts an Argon2id passphrase-protected keyBackup record JSON.
+func OpenKeyringWithPassphrase(userDID, passphrase string, backupJSON []byte) (*Keyring, error) {
+	inner, err := keys.OpenKeyringWithPassphrase(userDID, passphrase, backupJSON)
+	if err != nil {
+		return nil, err
+	}
+	return &Keyring{inner: inner}, nil
+}
+
+// WrapVideoKey wraps a 32-byte per-video CEK for the recipients listed in
+// recipientsJSON (`[{"did":"did:plc:...","key":<PublicKeyEntry JSON>}]`) and
+// returns the UTF-8 JSON envelope blob ready for UploadBlob.
+func WrapVideoKey(spaceURI, authorDID, rkey string, cek, recipientsJSON []byte) ([]byte, error) {
+	return keys.WrapVideoKey(spaceURI, authorDID, rkey, cek, recipientsJSON)
+}
+
+// UnwrapVideoKey opens a per-video PQ envelope blob using this unlocked Keyring.
+func (k *Keyring) UnwrapVideoKey(spaceURI, authorDID, rkey, viewerDID string, envelopeJSON []byte) ([]byte, error) {
+	if k == nil || k.inner == nil {
+		return nil, errors.New("mobile: nil keyring")
+	}
+	return k.inner.UnwrapVideoKey(spaceURI, authorDID, rkey, viewerDID, envelopeJSON)
+}
+
+// SelectActiveKeyJSON applies waffle.SelectActiveKey to optional memberKey and
+// declaration record JSONs and returns the chosen PublicKeyEntry JSON (or empty
+// bytes when no usable key exists).
+func SelectActiveKeyJSON(memberKeyJSON, declarationJSON []byte) ([]byte, error) {
+	return keys.SelectActiveKeyJSON(memberKeyJSON, declarationJSON)
+}
+
+// ResolveSettingsJSON applies waffle.ResolveSettings (latest-wins with DID
+// tie-break) to a JSON array of `{"did":"...","record":{...}}` entries and
+// returns the winning SettingsRecord JSON (or empty bytes when none are valid).
+func ResolveSettingsJSON(entriesJSON []byte) ([]byte, error) {
+	return keys.ResolveSettingsJSON(entriesJSON)
+}
+
+func (k *Keyring) publicEntries() []waffle.PublicKeyEntry {
+	if k == nil || k.inner == nil {
+		return nil
+	}
+	return k.inner.PublicEntries()
+}
+
+// Errors a player can tell apart.
+var (
+	// ErrSegmentIndex means the segment index is outside the record's list.
+	ErrSegmentIndex = mobmedia.ErrSegmentIndex
+	// ErrBlobCID means a blob file's content does not hash to the CID the
+	// record names.
+	ErrBlobCID = mobmedia.ErrBlobCID
+	// ErrBlobSize means a blob file is not the size the record declares.
+	ErrBlobSize = mobmedia.ErrBlobSize
+)
+
+// MediaSource is the player's view of one encrypted waffle: the timeline the
+// record describes and the plain fMP4 bytes behind it.
+type MediaSource struct {
+	inner *mobmedia.MediaSource
+}
+
+// OpenEncryptedMedia validates an app.sippy.temp.video record and opens the
+// encrypted media it names from blobDir.
+func OpenEncryptedMedia(recordJSON []byte, blobDir string, key []byte) (*MediaSource, error) {
+	src, err := mobmedia.OpenEncryptedMedia(recordJSON, blobDir, key)
+	if err != nil {
+		return nil, err
+	}
+	return &MediaSource{inner: src}, nil
+}
+
+// OpenEncryptedMediaWithKeyring validates a record, unwraps its CEK with
+// keyring and opens the MediaSource.
+func OpenEncryptedMediaWithKeyring(recordJSON []byte, blobDir, spaceURI, authorDID, rkey, viewerDID string, keyring *Keyring) (*MediaSource, error) {
+	if keyring == nil {
+		return nil, errors.New("mobile: keyring is required")
+	}
+	src, err := mobmedia.OpenEncryptedMediaWithKeyring(recordJSON, blobDir, spaceURI, authorDID, rkey, viewerDID, keyring)
+	if err != nil {
+		return nil, err
+	}
+	return &MediaSource{inner: src}, nil
+}
+
+func newMediaSource(record waffle.VideoRecord, blobDir string, key []byte, fetcher func(ref spaces.BlobRef) ([]byte, error)) (*MediaSource, error) {
+	src, err := mobmedia.NewSource(record, blobDir, key, fetcher)
+	if err != nil {
+		return nil, err
+	}
+	return &MediaSource{inner: src}, nil
+}
+
+func readLocalBlob(blobDir string, ref spaces.BlobRef) ([]byte, error) {
+	return mobmedia.ReadLocal(blobDir, ref)
+}
+
+func writeBlobAtomic(dir, cid string, data []byte) error {
+	return mobmedia.WriteBlobAtomic(dir, cid, data)
+}
+
+// SegmentCount is the number of segments in play order.
+func (m *MediaSource) SegmentCount() int { return m.inner.SegmentCount() }
+
+// SegmentDurationMs is segment i's duration, or 0 when out of range.
+func (m *MediaSource) SegmentDurationMs(i int) int64 { return m.inner.SegmentDurationMs(i) }
+
+// SegmentStartMs is segment i's start, or 0 when out of range.
+func (m *MediaSource) SegmentStartMs(i int) int64 { return m.inner.SegmentStartMs(i) }
+
+// DurationMs is the whole clip's duration.
+func (m *MediaSource) DurationMs() int64 { return m.inner.DurationMs() }
+
+// SegmentAt is the index of the segment covering positionMs.
+func (m *MediaSource) SegmentAt(positionMs int64) int { return m.inner.SegmentAt(positionMs) }
+
+// CodecInit returns the decrypted fragmented-MP4 init.
+func (m *MediaSource) CodecInit() ([]byte, error) { return m.inner.CodecInit() }
+
+// Segment returns decrypted segment i.
+func (m *MediaSource) Segment(i int) ([]byte, error) { return m.inner.Segment(i) }
+
+// HasMetadata reports whether the record carries an encrypted metadata blob.
+func (m *MediaSource) HasMetadata() bool {
+	return m != nil && m.inner != nil && m.inner.HasMetadata()
+}
+
+// MetadataJSON reads, verifies and decrypts the optional kind-4 metadata blob.
+func (m *MediaSource) MetadataJSON() ([]byte, error) {
+	if m == nil || m.inner == nil {
+		return nil, nil
+	}
+	return m.inner.MetadataJSON()
+}
+
+// TranscriptSnippetAt returns the transcript utterance covering positionMs.
+func (m *MediaSource) TranscriptSnippetAt(positionMs int64) (string, error) {
+	if m == nil || m.inner == nil {
+		return "", nil
+	}
+	return m.inner.TranscriptSnippetAt(positionMs)
+}
+
+// FormatReplySnippet formats a timestamped reply quote.
+func (m *MediaSource) FormatReplySnippet(positionMs int64) (string, error) {
+	if m == nil || m.inner == nil {
+		return "", nil
+	}
+	return m.inner.FormatReplySnippet(positionMs)
+}
+
+// FormatNoteReply formats a viewer's timestamped note.
+func (m *MediaSource) FormatNoteReply(positionMs int64, sender, note string) (string, error) {
+	if m == nil || m.inner == nil {
+		return "", nil
+	}
+	return m.inner.FormatNoteReply(positionMs, sender, note)
+}
+
+// DemoMediaKey is the fixed content key of the committed demo fixture.
+func DemoMediaKey() []byte { return mobmedia.DemoMediaKey() }
+
+// Profile is the gomobile-bindable view of a Sippy or Bluesky profile.
+type Profile struct {
+	DID         string
+	Handle      string
+	DisplayName string
+	TimeZone    string
+	AvatarCID   string
+	AvatarURL   string
+	UpdatedAtMs int64
+	FromBluesky bool
+}
+
+// ProfileClient reads and writes public Sippy profile records and looks up
+// Bluesky profiles for optional import.
+type ProfileClient struct {
+	spaces *spaces.Client
+	social *social.Client
+	inner  *account.ProfileClient
+}
+
+// NewProfileClient returns a ProfileClient backed by the core's SSRF-guarded
+// HTTPS-only transport and identity resolver.
+func NewProfileClient() (*ProfileClient, error) {
+	inner, err := account.NewProfileClient()
+	if err != nil {
+		return nil, err
+	}
+	return &ProfileClient{inner: inner}, nil
+}
+
+func (c *ProfileClient) accountClient() *account.ProfileClient {
+	if c == nil {
+		return nil
+	}
+	if c.inner != nil {
+		return c.inner
+	}
+	return account.NewProfileClientWith(c.spaces, c.social)
+}
+
+func profileFromAccount(p *account.Profile) *Profile {
+	if p == nil {
+		return nil
+	}
+	return &Profile{
+		DID:         p.DID,
+		Handle:      p.Handle,
+		DisplayName: p.DisplayName,
+		TimeZone:    p.TimeZone,
+		AvatarCID:   p.AvatarCID,
+		AvatarURL:   p.AvatarURL,
+		UpdatedAtMs: p.UpdatedAtMs,
+		FromBluesky: p.FromBluesky,
+	}
+}
+
+func sessionToAccount(s *Session) *account.Session {
+	if s == nil {
+		return nil
+	}
+	return &account.Session{
+		DID:           s.DID,
+		PDSURL:        s.PDSURL,
+		Issuer:        s.Issuer,
+		ClientID:      s.ClientID,
+		Scope:         s.Scope,
+		AccessToken:   s.AccessToken,
+		RefreshToken:  s.RefreshToken,
+		ExpiresAtUnix: s.ExpiresAtUnix,
+		DPoPNonce:     s.DPoPNonce,
+	}
+}
+
+func sessionFromAccount(s account.Session) Session {
+	return Session{
+		DID:           s.DID,
+		PDSURL:        s.PDSURL,
+		Issuer:        s.Issuer,
+		ClientID:      s.ClientID,
+		Scope:         s.Scope,
+		AccessToken:   s.AccessToken,
+		RefreshToken:  s.RefreshToken,
+		ExpiresAtUnix: s.ExpiresAtUnix,
+		DPoPNonce:     s.DPoPNonce,
+	}
+}
+
+// FetchProfile reads did's public app.sippy.temp.profile record.
+func (c *ProfileClient) FetchProfile(did string) (*Profile, error) {
+	p, err := c.accountClient().FetchProfile(did)
+	if err != nil {
+		return nil, err
+	}
+	return profileFromAccount(p), nil
+}
+
+// PreviewBlueskyImport returns the public Bluesky profile for actor.
+func (c *ProfileClient) PreviewBlueskyImport(actor string) (*Profile, error) {
+	p, err := c.accountClient().PreviewBlueskyImport(actor)
+	if err != nil {
+		return nil, err
+	}
+	return profileFromAccount(p), nil
+}
+
+// SaveProfile validates and writes the user's public app.sippy.temp.profile record.
+func (c *ProfileClient) SaveProfile(session *Session, signer DPoPSigner, displayName, timeZone string, avatarBytes []byte, avatarMime string) (*Profile, error) {
+	p, err := c.accountClient().SaveProfile(sessionToAccount(session), signer, displayName, timeZone, avatarBytes, avatarMime)
+	if err != nil {
+		return nil, err
+	}
+	return profileFromAccount(p), nil
+}
+
+// SaveProfileWithCoordinator refreshes the session via coord when needed and saves the profile.
+func (c *ProfileClient) SaveProfileWithCoordinator(coord *SessionCoordinator, displayName, timeZone string, avatarBytes []byte, avatarMime string, removeAvatar bool) (*Profile, error) {
+	if coord == nil {
+		return nil, fmt.Errorf("mobile: session coordinator is required: %w", oauth.ErrInvalidInput)
+	}
+	p, err := c.accountClient().SaveProfileWithCoordinator(coordinatorAdapter{sc: coord}, displayName, timeZone, avatarBytes, avatarMime, removeAvatar)
+	if err != nil {
+		return nil, err
+	}
+	return profileFromAccount(p), nil
+}
+
+// SocialClient queries public ATProto AppView endpoints (Bluesky's public
+// AppView) for handle autocomplete, optional profile display metadata, and
+// opt-in follow-graph discovery.
+type SocialClient struct {
+	inner *account.SocialClient
+}
+
+// NewSocialClient returns a SocialClient backed by the core's SSRF-guarded
+// HTTPS-only transport.
+func NewSocialClient() (*SocialClient, error) {
+	inner, err := account.NewSocialClient()
+	if err != nil {
+		return nil, err
+	}
+	return &SocialClient{inner: inner}, nil
+}
+
+// SearchHandlesJSON returns a JSON array of Actor suggestions for handle typeahead.
+func (c *SocialClient) SearchHandlesJSON(query string, limit int) ([]byte, error) {
+	return c.inner.SearchHandlesJSON(query, limit)
+}
+
+// FetchProfileJSON returns an actor's public profile metadata as JSON.
+func (c *SocialClient) FetchProfileJSON(actor string) ([]byte, error) {
+	return c.inner.FetchProfileJSON(actor)
+}
+
+// FetchFollowsJSON returns one page of an actor's Bluesky follows as JSON.
+func (c *SocialClient) FetchFollowsJSON(actor, cursor string, limit int) ([]byte, error) {
+	return c.inner.FetchFollowsJSON(actor, cursor, limit)
+}
+
+// SetDevNetwork points OAuth clients created from now on at a development AT
+// Protocol network.
+func SetDevNetwork(proxyURL string, caPEM []byte, plcURL string) error {
+	return netcfg.SetDevNetwork(proxyURL, caPEM, plcURL)
+}
+
+// SetDNSServers tells the core which DNS servers the device is using.
+func SetDNSServers(servers string) error { return netcfg.SetDNSServers(servers) }
+
+func devNetworkConfig() (transport.Options, string) { return netcfg.Config() }
+
+func lookupTXT(ctx context.Context, name string) ([]string, error) {
+	return netcfg.LookupTXT(ctx, name)
 }

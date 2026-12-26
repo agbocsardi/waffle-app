@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/runtimecfg"
 	"testing"
 	"time"
 
@@ -82,9 +83,9 @@ func TestSessionCoordinatorSingleUseRefreshAndCASUpdate(t *testing.T) {
 	defer srv.Close()
 	srvURL = srv.URL
 
-	prevSync := syncHTTPClientBuilder
-	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
-	t.Cleanup(func() { syncHTTPClientBuilder = prevSync })
+	prevSync := runtimecfg.SyncClientBuilder
+	runtimecfg.SyncClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { runtimecfg.SyncClientBuilder = prevSync })
 
 	host := strings.ReplaceAll(strings.TrimPrefix(srv.URL, "https://"), ":", "%3A")
 	viewerDID := "did:web:" + host + ":viewer"
@@ -175,9 +176,9 @@ func TestNewWaffleClientResetsCacheOnAccountSwitch(t *testing.T) {
 	bob := f.registerDID("bob")
 	cacheDir := t.TempDir()
 
-	prev := syncHTTPClientBuilder
-	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
-	t.Cleanup(func() { syncHTTPClientBuilder = prev })
+	prev := runtimecfg.SyncClientBuilder
+	runtimecfg.SyncClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { runtimecfg.SyncClientBuilder = prev })
 
 	aliceClient, err := NewWaffleClient(&Session{
 		DID: alice, PDSURL: srv.URL, Issuer: srv.URL,
@@ -291,9 +292,9 @@ func TestSaveProfileWithCoordinatorPreservesAndRemovesAvatar(t *testing.T) {
 	}
 	hasProfile = true
 
-	prev := syncHTTPClientBuilder
-	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
-	t.Cleanup(func() { syncHTTPClientBuilder = prev })
+	prev := runtimecfg.SyncClientBuilder
+	runtimecfg.SyncClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { runtimecfg.SyncClientBuilder = prev })
 
 	host := strings.ReplaceAll(strings.TrimPrefix(srv.URL, "https://"), ":", "%3A")
 	viewerDID := "did:web:" + host + ":viewer"
@@ -419,9 +420,9 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prev := syncHTTPClientBuilder
-	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
-	t.Cleanup(func() { syncHTTPClientBuilder = prev })
+	prev := runtimecfg.SyncClientBuilder
+	runtimecfg.SyncClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { runtimecfg.SyncClientBuilder = prev })
 
 	bobClient, err := NewWaffleClient(&Session{
 		DID: bob, PDSURL: srv.URL, Issuer: srv.URL,
@@ -438,9 +439,9 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 	}
 
 	// UploadManager account binding: Bob cannot see or request Alice's queued upload.
-	prevUp := uploadHTTPClientBuilder
-	uploadHTTPClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
-	t.Cleanup(func() { uploadHTTPClientBuilder = prevUp })
+	prevUp := runtimecfg.UploadClientBuilder
+	runtimecfg.UploadClientBuilder = func(transport.Options) (*http.Client, error) { return srv.Client(), nil }
+	t.Cleanup(func() { runtimecfg.UploadClientBuilder = prevUp })
 
 	aliceMgr, err := NewUploadManager(&Session{
 		DID: alice, PDSURL: srv.URL, Issuer: srv.URL,

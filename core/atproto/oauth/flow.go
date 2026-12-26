@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
+	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth/clientcfg"
 )
 
 const (
@@ -128,7 +129,7 @@ func (c *Client) StartWithSigner(ctx context.Context, input string, signer dpop.
 	if err != nil {
 		return StartResult{}, err
 	}
-	clientID, redirectURI, err := c.Config.endpoints()
+	clientID, redirectURI, err := configEndpoints(c.Config)
 	if err != nil {
 		return StartResult{}, err
 	}
@@ -157,7 +158,7 @@ func (c *Client) StartWithSigner(ctx context.Context, input string, signer dpop.
 		"client_id":             {clientID},
 		"redirect_uri":          {redirectURI},
 		"response_type":         {"code"},
-		"scope":                 {c.Config.scope()},
+		"scope":                 {configScope(c.Config)},
 		"state":                 {state},
 		"code_challenge":        {codeChallenge(verifier)},
 		"code_challenge_method": {"S256"},
@@ -271,7 +272,7 @@ func (c *Client) Exchange(ctx context.Context, cb CallbackInput, st StoredState)
 	if st.ExpectedDID != "" && tokens.Sub != st.ExpectedDID {
 		return TokenSet{}, fmt.Errorf("oauth: authorized account %q is not the expected account %q: %w", tokens.Sub, st.ExpectedDID, ErrMixUp)
 	}
-	scope, err := grantedScope(tokens.Scope, c.Config.scope())
+	scope, err := clientcfg.GrantedScope(tokens.Scope, configScope(c.Config))
 	if err != nil {
 		return TokenSet{}, err
 	}
@@ -352,36 +353,6 @@ func (t tokenResponse) check() error {
 	return nil
 }
 
-// grantedScope reconciles the granted scope with the requested one. An empty
-// grant means the server accepted the request unchanged (RFC 6749 §5.1).
-func grantedScope(granted, requested string) (string, error) {
-	scope := strings.TrimSpace(granted)
-	effective := requested
-	if scope != "" {
-		effective = scope
-	}
-
-	have := scopeSet(effective)
-	if !have["atproto"] {
-		return "", fmt.Errorf("oauth: granted scope %q is missing atproto", effective)
-	}
-	for token := range scopeSet(requested) {
-		if !have[token] {
-			return "", fmt.Errorf("oauth: granted scope %q is missing %q", effective, token)
-		}
-	}
-	return effective, nil
-}
-
-// scopeSet splits a space-delimited OAuth scope into a set.
-func scopeSet(scope string) map[string]bool {
-	set := make(map[string]bool)
-	for _, token := range strings.Fields(scope) {
-		set[token] = true
-	}
-	return set
-}
-
 // verifySubject proves that issuer still fronts the PDS hosting did, and
 // returns that PDS origin.
 func (c *Client) verifySubject(ctx context.Context, did, issuer string) (string, error) {
@@ -411,7 +382,7 @@ func (c *Client) postDPoP(ctx context.Context, issuer, endpoint string, form url
 	}
 
 	for attempt := 0; ; attempt++ {
-		if err := c.Config.addClientAuthAt(form, issuer, c.currentTime()); err != nil {
+		if err := configAddClientAuthAt(c.Config, form, issuer, c.currentTime()); err != nil {
 			return 0, nil, err
 		}
 		encoded := form.Encode()
