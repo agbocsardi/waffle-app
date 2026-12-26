@@ -1,5 +1,6 @@
 package app.waffle.android.ui
 
+import android.net.Uri
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
@@ -79,9 +80,11 @@ object Routes {
     // Developer section in a debug build only.
     const val EncryptedPlaybackTest = "developer/encryptedPlayback"
 
-    fun conversation(id: String): String = "conversation/$id"
+    // Conversation IDs are at:// space URIs with slashes, so a path argument
+    // has to be encoded to stay one navigation segment.
+    fun conversation(id: String): String = "conversation/${Uri.encode(id)}"
 
-    fun record(id: String): String = "record/$id"
+    fun record(id: String): String = "record/${Uri.encode(id)}"
 
     // The player opens either a set of waffles (a round's unseen ones) or, from
     // a conversation, a single one.
@@ -196,7 +199,7 @@ fun SignedInNav(
         ) { entry ->
             ConversationScreen(
                 store = store,
-                conversationID = entry.arguments?.getString(ID_ARG).orEmpty(),
+                conversationID = Uri.decode(entry.arguments?.getString(ID_ARG).orEmpty()),
                 onBack = { navController.popBackStack() },
                 onPlay = { navController.navigate(Routes.player(it)) },
                 onRecord = { navController.navigate(Routes.record(it.id)) },
@@ -276,7 +279,9 @@ fun SignedInNav(
             route = Routes.Record,
             arguments = listOf(navArgument(ID_ARG) { type = NavType.StringType }),
         ) { entry ->
-            val conversation = store.conversation(entry.arguments?.getString(ID_ARG).orEmpty())
+            val conversation = store.conversation(
+                Uri.decode(entry.arguments?.getString(ID_ARG).orEmpty()),
+            )
             if (conversation != null) {
                 RecordScreen(
                     conversation = conversation,
@@ -314,7 +319,17 @@ fun SignedInNav(
         warmRecorder()
     }
 
-    if (showInvite) InviteSheet(onDismiss = { showInvite = false })
+    if (showInvite) {
+        InviteSheet(
+            onDismiss = { showInvite = false },
+            onStartDirect = store.conversationInvites::startDirect,
+            onAcceptInvitation = store.conversationInvites::acceptInvitation,
+            onOpenConversation = { conversationId ->
+                showInvite = false
+                navController.navigate(Routes.conversation(conversationId))
+            },
+        )
+    }
 }
 
 // Motion is quick and never in the way. Navigation's default is a 700 ms

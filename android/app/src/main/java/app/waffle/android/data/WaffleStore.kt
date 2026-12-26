@@ -226,6 +226,16 @@ class WaffleStore(
         }
     }
 
+    internal val conversationInvites: ConversationInviteFlow = ConversationInviteFlow(
+        object : ConversationInviteActions {
+            override suspend fun startDirect(handleOrDID: String): Result<Conversation> =
+                this@WaffleStore.startDirectConversation(handleOrDID)
+
+            override suspend fun acceptInvitation(conversationID: String): Result<Conversation> =
+                this@WaffleStore.acceptConversationInvitation(conversationID)
+        },
+    )
+
     val me: Person
         get() {
             val resolvedName = preferences.displayName.ifBlank {
@@ -820,6 +830,55 @@ class WaffleStore(
                 }
             }
         }
+    }
+
+    // StartDirect and Accept both update the core cache and notify listeners;
+    // publishing here makes the new conversation visible before the UI opens it.
+    // Deduplication and access checks stay in the core (one 1:1 per DID pair).
+    private suspend fun startDirectConversation(handleOrDID: String): Result<Conversation> =
+        runConversationAction("startDirect") { client -> client.startDirect(handleOrDID) }
+
+    private suspend fun acceptConversationInvitation(conversationID: String): Result<Conversation> =
+        runConversationAction("acceptInvitation") { client -> client.accept(conversationID) }
+
+    private suspend fun runConversationAction(
+        label: String,
+        action: (WaffleClient) -> CoreConversation,
+    ): Result<Conversation> {
+        val mode = activeMode as? ActiveMode.Live
+            ?: return Result.failure(
+                IllegalStateException("Sign in to start or accept conversations."),
+            )
+        val result = withContext(Dispatchers.IO) {
+            val activeClient = mutex.withLock { if (activeMode === mode) client else null }
+                ?: return@withContext Result.failure<CoreConversation>(
+                    IllegalStateException("Your account is still opening. Try again."),
+                )
+            runCatching { action(activeClient) }
+        }
+        val conversation = result.getOrElse { err ->
+            Log.w(TAG, "$label failed", err)
+            val ex = err as? Exception
+            if (ex != null && Mobile.isReauthRequired(ex)) {
+                mode.onReauthRequired(mode.session.did, mode.session.keyAlias)
+            }
+            return Result.failure(err)
+        }
+        if (activeMode !== mode) {
+            return Result.failure(
+                IllegalStateException("The account changed while updating conversations."),
+            )
+        }
+        publish(onActiveClient(mode) { cache -> readViews(cache, mode) })
+        val activeClient = mutex.withLock { if (activeMode === mode) client else null }
+            ?: return Result.failure(
+                IllegalStateException("Your account is still opening. Try again."),
+            )
+        if (keyringStatus == KeyringStatus.Ready) {
+            scheduleKeyringPublication(mode, activeClient)
+        }
+        triggerSync(mode)
+        return Result.success(conversation.toModel(activeClient))
     }
 
     fun conversation(id: String): Conversation? = conversations.firstOrNull { it.id == id }
