@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 const (
@@ -73,6 +74,8 @@ type Client struct {
 	HTTP       *http.Client
 	ResolveDID func(context.Context, string) (string, error)
 	Config     ClientConfig
+	// Now optionally overrides the clock (tests / deterministic callers).
+	Now func() time.Time
 
 	// LookupTXT resolves DNS TXT records for handle verification. Nil means
 	// net.DefaultResolver, which reads the system's resolver configuration and
@@ -102,6 +105,14 @@ type authServerDocument struct {
 type protectedResourceDocument struct {
 	Resource             string   `json:"resource"`
 	AuthorizationServers []string `json:"authorization_servers"`
+}
+
+// currentTime returns the client's clock, defaulting to time.Now.
+func (c *Client) currentTime() time.Time {
+	if c != nil && c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
 }
 
 // ResolveInput turns what a user typed into a validated Target.

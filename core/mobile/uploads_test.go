@@ -466,7 +466,7 @@ func newUploadFixture(t *testing.T, expiresIn time.Duration) *uploadFixture {
 		{DID: viewer, Read: true, Write: true},
 		{DID: peer, Read: true, Write: true},
 	})
-	now := time.Now().UTC()
+	now := mobileTestNow
 	peerKey, err := groupkeys.GenerateKeyPair(now)
 	if err != nil {
 		t.Fatal(err)
@@ -486,7 +486,7 @@ func newUploadFixture(t *testing.T, expiresIn time.Duration) *uploadFixture {
 		Scope:         testScope,
 		AccessToken:   "access-1",
 		RefreshToken:  "refresh-1",
-		ExpiresAtUnix: time.Now().Add(expiresIn).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(expiresIn).Unix(),
 		DPoPNonce:     "nonce-old",
 	}
 	return &uploadFixture{
@@ -580,6 +580,7 @@ func TestUploadManagerFullBackgroundLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUploadManager: %v", err)
 	}
+	mgr.coord.now = mobileTestClock
 	defer mgr.Close()
 	keyring, err := GenerateKeyring()
 	if err != nil {
@@ -758,6 +759,7 @@ func TestUploadManagerDPoPNonceChallengeUpdatesCachedNonce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.coord.now = mobileTestClock
 	defer mgr.Close()
 	keyring, err := GenerateKeyring()
 	if err != nil {
@@ -847,6 +849,7 @@ func TestUploadManagerUploadRequestRefreshesOAuthToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr1.coord.now = mobileTestClock
 	keyring, err := GenerateKeyring()
 	if err != nil {
 		t.Fatal(err)
@@ -863,12 +866,13 @@ func TestUploadManagerUploadRequestRefreshesOAuthToken(t *testing.T) {
 	}
 
 	expiring := *f.session
-	expiring.ExpiresAtUnix = time.Now().Add(30 * time.Second).Unix()
+	expiring.ExpiresAtUnix = mobileTestNow.Add(30 * time.Second).Unix()
 	listener := &uploadRecordingListener{}
 	mgr2, err := NewUploadManager(&expiring, f.signer, f.cache, listener)
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr2.coord.now = mobileTestClock
 	defer mgr2.Close()
 	req, err := mgr2.UploadRequest(uploadID)
 	if err != nil {
@@ -905,6 +909,7 @@ func TestUploadManagerReopenResumesMidUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr1.coord.now = mobileTestClock
 	keyring, err := GenerateKeyring()
 	if err != nil {
 		t.Fatal(err)
@@ -942,6 +947,7 @@ func TestUploadManagerReopenResumesMidUpload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen NewUploadManager: %v", err)
 	}
+	mgr2.coord.now = mobileTestClock
 	defer mgr2.Close()
 	mgr2.AttachKeyring(keyring)
 	pending = mgr2.PendingUploads()
@@ -1004,6 +1010,7 @@ func TestUploadManagerCancelRemovesPendingJobAndBlobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mgr.coord.now = mobileTestClock
 	defer mgr.Close()
 	keyring, err := GenerateKeyring()
 	if err != nil {
@@ -1038,6 +1045,7 @@ func TestUploadManagerCancelRemovesPendingJobAndBlobs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen after cancel: %v", err)
 	}
+	reopened.coord.now = mobileTestClock
 	defer reopened.Close()
 	if reopened.PendingUploads().Len() != 0 {
 		t.Fatal("canceled job reappeared after reopen")

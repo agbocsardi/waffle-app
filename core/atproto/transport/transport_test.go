@@ -20,12 +20,16 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // --- test PKI ---------------------------------------------------------------
+
+var (
+	testCertNotBefore = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	testCertNotAfter  = time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+)
 
 type testCA struct {
 	pem  []byte
@@ -43,8 +47,8 @@ func newTestCA(t *testing.T) *testCA {
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "waffle test CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotBefore:             testCertNotBefore,
+		NotAfter:              testCertNotAfter,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -90,8 +94,8 @@ func (ca *testCA) leaf(t *testing.T, hosts ...string) tls.Certificate {
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: hosts[0]},
 		DNSNames:              hosts,
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotBefore:             testCertNotBefore,
+		NotAfter:              testCertNotAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
@@ -614,26 +618,8 @@ func TestNoRedirectsFollowed(t *testing.T) {
 }
 
 func TestAmbientProxyEnvIgnored(t *testing.T) {
-
-	var accepted atomic.Int32
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			accepted.Add(1)
-			conn.Close()
-		}
-	}()
-
-	t.Setenv("HTTP_PROXY", "http://"+ln.Addr().String())
-	t.Setenv("HTTPS_PROXY", "http://"+ln.Addr().String())
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	t.Setenv("NO_PROXY", "")
 
 	sentinel := errors.New("direct dial reached")
@@ -647,7 +633,15 @@ func TestAmbientProxyEnvIgnored(t *testing.T) {
 		t.Fatalf("newClient: %v", err)
 	}
 
-	if tr, ok := client.Transport.(*http.Transport); ok && tr.Proxy != nil {
+	routing, ok := client.Transport.(*routingTransport)
+	if !ok {
+		t.Fatalf("client transport = %T, want *routingTransport", client.Transport)
+	}
+	direct, ok := routing.direct.(*http.Transport)
+	if !ok {
+		t.Fatalf("direct transport = %T, want *http.Transport", routing.direct)
+	}
+	if direct.Proxy != nil {
 		t.Fatal("direct transport must not consult proxy settings")
 	}
 
@@ -658,11 +652,6 @@ func TestAmbientProxyEnvIgnored(t *testing.T) {
 	}
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("expected direct dial error, got %v", err)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	if n := accepted.Load(); n != 0 {
-		t.Fatalf("ambient proxy env must be ignored, but %d connection(s) reached it", n)
 	}
 }
 

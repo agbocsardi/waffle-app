@@ -96,7 +96,7 @@ func (c *Client) RefreshWithSigner(ctx context.Context, did, issuer, clientID, r
 		Scope:        tokens.Scope,
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
-		ExpiresAt:    expiresAt(tokens.ExpiresIn),
+		ExpiresAt:    expiresAt(c.currentTime(), tokens.ExpiresIn),
 		DPoPKey:      softwareKey(signer),
 		DPoPSigner:   signer,
 		DPoPNonce:    prover.Nonce(server.Issuer),

@@ -622,6 +622,7 @@ func newSyncWaffleClient(t *testing.T, srv *httptest.Server, session *Session, s
 	if err != nil {
 		t.Fatalf("NewWaffleClient: %v", err)
 	}
+	client.remote.coord.now = mobileTestClock
 	client.social = &social.Client{HTTP: srv.Client(), BaseURL: srv.URL}
 	return client
 }
@@ -654,7 +655,7 @@ func TestNewWaffleClientSyncRefreshListenerAndViews(t *testing.T) {
 		{DID: viewer, Read: true, Write: true},
 		{DID: peer, Read: true, Write: true},
 	}
-	now := time.Now().UTC()
+	now := mobileTestNow
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 	})
@@ -678,7 +679,7 @@ func TestNewWaffleClientSyncRefreshListenerAndViews(t *testing.T) {
 		Scope:         "atproto transition:generic",
 		AccessToken:   "access-old",
 		RefreshToken:  "refresh-old",
-		ExpiresAtUnix: time.Now().Add(30 * time.Second).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(30 * time.Second).Unix(),
 		DPoPNonce:     "nonce-old",
 	}
 	signer := newPlatformSigner(t)
@@ -697,7 +698,7 @@ func TestNewWaffleClientSyncRefreshListenerAndViews(t *testing.T) {
 		t.Fatalf("SessionChanged calls = %d, want 1", len(sessions))
 	}
 	if sessions[0].AccessToken != "access-new" || sessions[0].RefreshToken != "refresh-new" ||
-		sessions[0].ExpiresAtUnix <= time.Now().Unix() {
+		sessions[0].ExpiresAtUnix <= mobileTestNow.Add(time.Hour).Unix() {
 		t.Fatalf("SessionChanged session = %+v", sessions[0])
 	}
 	if len(data) != 1 || data[0] != "all" {
@@ -729,7 +730,7 @@ func TestNewWaffleClientSyncRefreshListenerAndViews(t *testing.T) {
 		t.Fatalf("members = %+v", c.Members)
 	}
 
-	today, err := client.Today(time.Now().UnixMilli(), "UTC")
+	today, err := client.Today(mobileTestNow.UnixMilli(), "UTC")
 	if err != nil {
 		t.Fatalf("Today: %v", err)
 	}
@@ -765,7 +766,7 @@ func TestSyncRejectedRefreshSurfacesReauthRequired(t *testing.T) {
 		Scope:         "atproto transition:generic",
 		AccessToken:   "access-old",
 		RefreshToken:  "refresh-old",
-		ExpiresAtUnix: time.Now().Add(-time.Minute).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(-time.Minute).Unix(),
 	}
 	listener := &syncRecordingListener{}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)
@@ -801,7 +802,7 @@ func TestConversationManagementMethods(t *testing.T) {
 		Scope:         "atproto transition:generic",
 		AccessToken:   "access",
 		RefreshToken:  "refresh",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	listener := &syncRecordingListener{}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)
@@ -919,7 +920,7 @@ func TestPublishEncryptedMediaWrapsUploadsAndUpdatesCache(t *testing.T) {
 		{DID: viewer, Read: true, Write: true},
 		{DID: peer, Read: true, Write: true},
 	}
-	now := time.Now().UTC()
+	now := mobileTestNow
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 	})
@@ -947,7 +948,7 @@ func TestPublishEncryptedMediaWrapsUploadsAndUpdatesCache(t *testing.T) {
 		Scope:         "atproto transition:generic",
 		AccessToken:   "access",
 		RefreshToken:  "refresh",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	listener := &syncRecordingListener{}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)
@@ -1099,7 +1100,7 @@ func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
 	ownerSession := &Session{
 		DID: owner, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
-		AccessToken: "access", RefreshToken: "refresh", ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		AccessToken: "access", RefreshToken: "refresh", ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	ownerListener := &syncRecordingListener{}
 	ownerClient := newSyncWaffleClient(t, srv, ownerSession, newPlatformSigner(t), ownerListener)
@@ -1162,7 +1163,7 @@ func TestStartDirectAcceptWithdrawAndLeaveLifecycle(t *testing.T) {
 	peerSession := &Session{
 		DID: peer, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
-		AccessToken: "access-peer", RefreshToken: "refresh-peer", ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		AccessToken: "access-peer", RefreshToken: "refresh-peer", ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	peerListener := &syncRecordingListener{}
 	peerClient := newSyncWaffleClient(t, srv, peerSession, newPlatformSigner(t), peerListener)
@@ -1271,7 +1272,7 @@ func TestStartDirectRefreshesExpiredSessionAndNotifiesListener(t *testing.T) {
 		DID: owner, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
 		AccessToken: "access-old", RefreshToken: "refresh-old",
-		ExpiresAtUnix: time.Now().Add(10 * time.Second).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(10 * time.Second).Unix(),
 	}
 	listener := &syncRecordingListener{}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)

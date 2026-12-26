@@ -284,7 +284,7 @@ func TestPDSEndpointCache(t *testing.T) {
 	defer server.Close()
 
 	resolver := newTestResolver(t, server.URL)
-	now := time.Now()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	resolver.now = func() time.Time { return now }
 
 	for i := 0; i < 3; i++ {
@@ -344,9 +344,15 @@ func TestPDSEndpointDoesNotCacheErrors(t *testing.T) {
 func TestPDSEndpointConcurrent(t *testing.T) {
 	const did = "did:plc:abc123"
 	var requests int32
+	var waiters int32
+	ready := make(chan struct{})
+	release := make(chan struct{})
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&requests, 1)
-		time.Sleep(5 * time.Millisecond)
+		if atomic.AddInt32(&waiters, 1) == 2 {
+			close(ready)
+		}
+		<-release
 		fmt.Fprint(w, didDocJSON(did, pdsService("#atproto_pds", "https://pds.example.com")))
 	}))
 	defer server.Close()
@@ -367,8 +373,10 @@ func TestPDSEndpointConcurrent(t *testing.T) {
 			}
 		}()
 	}
+	<-ready
+	close(release)
 	wg.Wait()
-	if got := atomic.LoadInt32(&requests); got < 1 {
-		t.Fatalf("requests = %d, want at least 1", got)
+	if got := atomic.LoadInt32(&requests); got < 2 {
+		t.Fatalf("requests = %d, want at least 2 concurrent fetches", got)
 	}
 }

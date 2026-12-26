@@ -56,6 +56,7 @@ var nonceChallenge = regexp.MustCompile(`(?i)\berror\s*=\s*"?use_dpop_nonce"?`)
 // recently handed out by each origin. It is safe for concurrent use.
 type Prover struct {
 	signer Signer
+	now    func() time.Time
 	// jwk is the signer's public key as published at construction. It is
 	// snapshotted so a signer that rotates keys cannot split one session across
 	// two public keys.
@@ -196,6 +197,14 @@ func NewProverWithSigner(signer Signer) (*Prover, error) {
 	}, nil
 }
 
+// currentTime returns the prover's clock, defaulting to time.Now.
+func (p *Prover) currentTime() time.Time {
+	if p != nil && p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
 // Proof returns a DPoP proof JWT for one request. nonce is attached when the
 // server has demanded one, and accessToken (when set) is bound to the proof
 // through the "ath" claim.
@@ -220,7 +229,7 @@ func (p *Prover) Proof(method, rawURL, nonce, accessToken string) (string, error
 		JTI:   b64.EncodeToString(jti),
 		HTM:   strings.ToUpper(method),
 		HTU:   htu,
-		IAT:   time.Now().Unix(),
+		IAT:   p.currentTime().Unix(),
 		Nonce: nonce,
 	}
 	if accessToken != "" {

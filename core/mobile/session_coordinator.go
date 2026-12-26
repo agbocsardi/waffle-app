@@ -37,7 +37,16 @@ type SessionCoordinator struct {
 	pds        *spaces.Client
 	prover     *dpop.Prover
 	dpopSigner dpop.Signer
+	now        func() time.Time
 	closeOnce  sync.Once
+}
+
+// currentTime returns the coordinator's clock, defaulting to time.Now.
+func (sc *SessionCoordinator) currentTime() time.Time {
+	if sc != nil && sc.now != nil {
+		return sc.now()
+	}
+	return time.Now()
 }
 
 // accountFor builds the spaces account for sess using the coordinator's shared
@@ -104,7 +113,9 @@ func (sc *SessionCoordinator) syncEngine(groupHost string, signer spaces.Request
 	if groupHost != "" {
 		grpClient = sc.groupClient(groupHost)
 	}
-	return waffle.NewSyncEngine(sc.pds, grpClient, signer)
+	engine := waffle.NewSyncEngine(sc.pds, grpClient, signer)
+	engine.Now = sc.currentTime
+	return engine
 }
 
 func validateSessionForCoordinator(session *Session) error {
@@ -163,7 +174,7 @@ func newSessionCoordinatorWithBuilder(session *Session, signer DPoPSigner, liste
 	if session.DPoPNonce != "" {
 		prover.SetNonce(session.Issuer, session.DPoPNonce)
 	}
-	return &SessionCoordinator{
+	coord := &SessionCoordinator{
 		session:    cloneSession(session),
 		generation: 1,
 		listener:   listener,
@@ -172,7 +183,8 @@ func newSessionCoordinatorWithBuilder(session *Session, signer DPoPSigner, liste
 		pds:        pds,
 		prover:     prover,
 		dpopSigner: adapter,
-	}, nil
+	}
+	return coord, nil
 }
 
 // Session returns a copy of the current session.
@@ -309,7 +321,7 @@ func (sc *SessionCoordinator) ensureAccount(ctx context.Context, extraListener L
 		rotated *Session
 		err     error
 	)
-	if sc.session.AccessToken == "" || sc.session.ExpiresAtUnix <= time.Now().Add(refreshSkew).Unix() {
+	if sc.session.AccessToken == "" || sc.session.ExpiresAtUnix <= sc.currentTime().Add(refreshSkew).Unix() {
 		rotated, err = sc.refreshSessionLocked(ctx)
 		if err != nil {
 			sc.mu.Unlock()

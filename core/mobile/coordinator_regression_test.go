@@ -92,13 +92,14 @@ func TestSessionCoordinatorSingleUseRefreshAndCASUpdate(t *testing.T) {
 		DID: viewerDID, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", Scope: "atproto transition:generic",
 		AccessToken: "access-1", RefreshToken: "refresh-1",
-		ExpiresAtUnix: time.Now().Add(-time.Minute).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(-time.Minute).Unix(),
 	}
 	listener := &syncRecordingListener{}
 	coord, err := NewSessionCoordinator(expired, newPlatformSigner(t), listener)
 	if err != nil {
 		t.Fatalf("NewSessionCoordinator: %v", err)
 	}
+	coord.now = mobileTestClock
 	defer coord.Close()
 
 	client, err := NewWaffleClientWithCoordinator(coord, t.TempDir(), nil)
@@ -181,14 +182,15 @@ func TestNewWaffleClientResetsCacheOnAccountSwitch(t *testing.T) {
 	aliceClient, err := NewWaffleClient(&Session{
 		DID: alice, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-a",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}, newPlatformSigner(t), cacheDir, nil)
 	if err != nil {
 		t.Fatalf("alice NewWaffleClient: %v", err)
 	}
+	aliceClient.remote.coord.now = mobileTestClock
 	if err := aliceClient.store.UpsertConversation(alice, snapshot.Conversation{
 		ID: "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xalice0001", Kind: waffle.KindGroup, Title: "Alice Private",
-		OwnerDID: alice, MemberDIDs: []string{alice}, Since: time.Now().UTC(),
+		OwnerDID: alice, MemberDIDs: []string{alice}, Since: mobileTestNow,
 	}, snapshot.Person{DID: alice}); err != nil {
 		t.Fatal(err)
 	}
@@ -198,12 +200,13 @@ func TestNewWaffleClientResetsCacheOnAccountSwitch(t *testing.T) {
 	bobClient, err := NewWaffleClient(&Session{
 		DID: bob, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-b",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}, newPlatformSigner(t), cacheDir, nil)
 	defer bobClient.Close()
 	if err != nil {
 		t.Fatalf("bob NewWaffleClient: %v", err)
 	}
+	bobClient.remote.coord.now = mobileTestClock
 	if bobClient.Conversations().Len() != 0 {
 		t.Fatalf("bob saw %d of alice's cached conversations", bobClient.Conversations().Len())
 	}
@@ -284,7 +287,7 @@ func TestSaveProfileWithCoordinatorPreservesAndRemovesAvatar(t *testing.T) {
 	// Seed existing profile with avatar.
 	savedProfile = waffle.ProfileRecord{
 		Type: waffle.ProfileCollection, DisplayName: "Old Name", TimeZone: "UTC",
-		Avatar: &existingAvatar, UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Avatar: &existingAvatar, UpdatedAt: mobileTestNow.Format(time.RFC3339),
 	}
 	hasProfile = true
 
@@ -298,12 +301,13 @@ func TestSaveProfileWithCoordinatorPreservesAndRemovesAvatar(t *testing.T) {
 		DID: viewerDID, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID:    "https://ios.waffle.app/oauth/client-metadata.json",
 		AccessToken: "access-expired", RefreshToken: "refresh-old",
-		ExpiresAtUnix: time.Now().Add(-time.Minute).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(-time.Minute).Unix(),
 	}
 	coord, err := NewSessionCoordinator(expired, newPlatformSigner(t), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	coord.now = mobileTestClock
 	defer coord.Close()
 	profClient := &ProfileClient{spaces: coord.pds}
 
@@ -340,13 +344,13 @@ func TestPushReadStateIsMonotonicUnderConcurrency(t *testing.T) {
 	f.personalURI = personal
 	f.personalReady = true
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
-		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano),
+		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: mobileTestNow.Add(-time.Hour).Format(time.RFC3339Nano),
 	})
 
 	session := &Session{
 		DID: viewer, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "access",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), nil)
 	defer client.Close()
@@ -409,7 +413,7 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 		Version: snapshot.SnapshotVersion, ViewerDID: "",
 		Conversations: []snapshot.Conversation{{
 			ID: "at:space/" + alice + "/" + waffle.SpaceType + "/3k7xstale0001", Kind: waffle.KindGroup, Title: "Stale",
-			OwnerDID: alice, MemberDIDs: []string{alice}, Since: time.Now().UTC(),
+			OwnerDID: alice, MemberDIDs: []string{alice}, Since: mobileTestNow,
 		}},
 	}); err != nil {
 		t.Fatal(err)
@@ -422,12 +426,13 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 	bobClient, err := NewWaffleClient(&Session{
 		DID: bob, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-b",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}, newPlatformSigner(t), cacheDir, nil)
 	defer bobClient.Close()
 	if err != nil {
 		t.Fatalf("bob NewWaffleClient: %v", err)
 	}
+	bobClient.remote.coord.now = mobileTestClock
 	if bobClient.Conversations().Len() != 0 {
 		t.Fatalf("bob saw %d stale conversations from unbound cache", bobClient.Conversations().Len())
 	}
@@ -440,11 +445,12 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 	aliceMgr, err := NewUploadManager(&Session{
 		DID: alice, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-a",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}, newPlatformSigner(t), cacheDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	aliceMgr.coord.now = mobileTestClock
 	defer aliceMgr.Close()
 	kr, err := GenerateKeyring()
 	if err != nil {
@@ -464,11 +470,12 @@ func TestAccountIsolationEmptyViewerAndUploadQueue(t *testing.T) {
 	bobMgr, err := NewUploadManager(&Session{
 		DID: bob, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: "https://ios.waffle.app/oauth/client-metadata.json", AccessToken: "tok-b",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}, newPlatformSigner(t), cacheDir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	bobMgr.coord.now = mobileTestClock
 	defer bobMgr.Close()
 
 	if bobMgr.PendingUploads().Len() != 0 {

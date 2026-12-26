@@ -94,8 +94,7 @@ func TestSnowglobeEncryptedMediaUpload(t *testing.T) {
 		segmentPlain[i] = snowglobeRandom(t, snowglobeSegmentBytes)
 	}
 
-	// 1. Seal and upload every blob, timing each one and the run as a whole.
-	uploadStart := time.Now()
+	// 1. Seal and upload every blob.
 	var totalBytes int64
 	initRef := snowglobeUpload(t, ctx, client, alice, "init", key, media.KindInit, 0, snowglobeSegmentCount, initPlain)
 	totalBytes += initRef.Size
@@ -106,13 +105,13 @@ func TestSnowglobeEncryptedMediaUpload(t *testing.T) {
 	}
 	posterRef := snowglobeUpload(t, ctx, client, alice, "poster", key, media.KindPoster, 0, snowglobeSegmentCount, posterPlain)
 	totalBytes += posterRef.Size
-	t.Logf("uploaded %d sealed blobs, %d MiB, in %s", snowglobeSegmentCount+2, totalBytes>>20, time.Since(uploadStart))
+	t.Logf("uploaded %d sealed blobs, %d MiB", snowglobeSegmentCount+2, totalBytes>>20)
 
 	// 2. The record itself, built from the core's types and validated before it
 	// leaves the process.
 	record := waffle.VideoRecord{
 		Type:      waffle.CollectionVideo,
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		CreatedAt: "2026-12-20T12:00:00Z",
 		Media:     snowglobeEncryptedMedia(initRef, segmentRefs, &posterRef),
 	}
 	if err := record.Validate(); err != nil {
@@ -154,13 +153,12 @@ func TestSnowglobeEncryptedMediaUpload(t *testing.T) {
 		t.Fatal("Bob decoded record lost its poster")
 	}
 
-	fetchStart := time.Now()
 	snowglobeFetchOpen(t, ctx, client, bobCred, alice.DID, "init", key, media.KindInit, 0, snowglobeSegmentCount, got.Media.Init, initPlain)
 	for i := range got.Media.Segments {
 		snowglobeFetchOpen(t, ctx, client, bobCred, alice.DID, "segment "+strconv.Itoa(i), key, media.KindSegment, uint32(i), snowglobeSegmentCount, got.Media.Segments[i].Blob, segmentPlain[i])
 	}
 	snowglobeFetchOpen(t, ctx, client, bobCred, alice.DID, "poster", key, media.KindPoster, 0, snowglobeSegmentCount, *got.Media.Poster, posterPlain)
-	t.Logf("fetched and decrypted %d blobs, %d MiB, in %s", snowglobeSegmentCount+2, totalBytes>>20, time.Since(fetchStart))
+	t.Logf("fetched and decrypted %d blobs, %d MiB", snowglobeSegmentCount+2, totalBytes>>20)
 
 	// 4. Informational: whether a space getBlob honours a Range header. The
 	// production client never sends one, so this uses the test-only probe.
@@ -202,7 +200,7 @@ func TestSnowglobeEncryptedMediaUpload(t *testing.T) {
 		initRef := snowglobeUpload(t, ctx, client, alice, "orphan init", orphanKey, media.KindInit, 0, 1, initPlain)
 		record := waffle.VideoRecord{
 			Type:      waffle.CollectionVideo,
-			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			CreatedAt: "2026-12-20T12:00:00Z",
 			Media:     snowglobeEncryptedMedia(initRef, []spaces.BlobRef{segmentRef}, nil),
 		}
 		if err := record.Validate(); err != nil {
@@ -258,28 +256,25 @@ func snowglobeEncryptedMedia(init spaces.BlobRef, segments []spaces.BlobRef, pos
 	}
 }
 
-// snowglobeUpload seals plaintext and uploads the sealed bytes, logging how
-// long the upload took.
+// snowglobeUpload seals plaintext and uploads the sealed bytes.
 func snowglobeUpload(t *testing.T, ctx context.Context, client *spaces.Client, author spaces.Account, label string, key []byte, kind media.Kind, index, count uint32, plaintext []byte) spaces.BlobRef {
 	t.Helper()
 	sealed, err := media.Seal(key, kind, index, count, plaintext)
 	if err != nil {
 		t.Fatalf("seal %s: %v", label, err)
 	}
-	started := time.Now()
 	ref, err := client.UploadBlob(ctx, author, snowglobeBlobMime, bytes.NewReader(sealed), int64(len(sealed)))
 	if err != nil {
 		t.Fatalf("upload %s: %v", label, err)
 	}
-	t.Logf("upload %s: %d bytes in %s", label, len(sealed), time.Since(started))
+	t.Logf("upload %s: %d bytes", label, len(sealed))
 	return ref
 }
 
 // snowglobeFetchOpen fetches one blob as Bob, opens it and compares it to the
-// original plaintext, logging how long the read took.
+// original plaintext.
 func snowglobeFetchOpen(t *testing.T, ctx context.Context, client *spaces.Client, cred spaces.Credential, repoDID, label string, key []byte, kind media.Kind, index, count uint32, ref spaces.BlobRef, want []byte) {
 	t.Helper()
-	started := time.Now()
 	rc, size, err := client.GetBlob(ctx, cred, repoDID, ref.Ref.Link)
 	if err != nil {
 		t.Fatalf("GetBlob %s: %v", label, err)
@@ -299,7 +294,7 @@ func snowglobeFetchOpen(t *testing.T, ctx context.Context, client *spaces.Client
 	if !bytes.Equal(opened, want) {
 		t.Fatalf("%s plaintext mismatch", label)
 	}
-	t.Logf("get+open %s: %d sealed bytes in %s", label, len(sealed), time.Since(started))
+	t.Logf("get+open %s: %d sealed bytes", label, len(sealed))
 }
 
 // snowglobeRandom returns n crypto-random bytes as stand-in media.

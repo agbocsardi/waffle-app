@@ -32,8 +32,8 @@ func TestRefresh(t *testing.T) {
 	if tokens.DPoPKey != key {
 		t.Fatal("token set did not keep the session DPoP key")
 	}
-	if remaining := time.Until(tokens.ExpiresAt); remaining < 59*time.Minute || remaining > 61*time.Minute {
-		t.Fatalf("expiry in %v, want about an hour", remaining)
+	if want := oauthTestNow.Add(time.Hour); !tokens.ExpiresAt.Equal(want) {
+		t.Fatalf("expiry = %v, want %v", tokens.ExpiresAt, want)
 	}
 
 	calls := f.tokenCalls()
