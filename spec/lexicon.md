@@ -160,8 +160,10 @@ Names shown under `app.sippy.temp.*` until the production domain is bought.
   manage spaces), the user's `personal` space, and the public `declaration`
   and `profile` records.
 - Requested as `include:app.sippy.temp.authBasic` plus a separate `blob:` scope
-  for uploads. Not wired into the apps yet (they still request
-  `atproto transition:generic`).
+  for uploads. The native apps request this scope; the authorization server
+  resolves the permission-set and space lexicons, so they must be published
+  before sign-in with it can succeed. The fixture's wildcard `space:` scope is
+  test-only reconciliation and never belongs in hosted client metadata.
 
 ## 4. Replies & external chat handoff
 
@@ -197,7 +199,8 @@ removed from v1 scope):
 4. Buy the production Sippy domain; rename `app.sippy.temp.*` once to the
    final NSID authority, drop `plainMedia`, and make `encryptedMedia.key`
    required.
-5. Switch the apps' OAuth scope to `include:<ns>.authBasic` + `blob:`.
+5. Rename the apps' OAuth scope, hosted metadata `scope` and lexicons from
+   `include:app.sippy.temp.authBasic` to `include:<ns>.authBasic` plus `blob:`.
 6. Run `goat lex lint` and `goat lex breaking` against published versions on
    every subsequent change.
 7. Publish `_lexicon` TXT records and run `goat lex publish`.

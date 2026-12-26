@@ -51,6 +51,18 @@ for both prefixes, plus `WAFFLE_SNOWGLOBE_PDS_A` and `_PDS_B` for the fixture.
 Rerunning the script finds the same accounts through `snowglobe account`; keep
 the env file, because it holds the generated passwords.
 
+Publish the draft lexicons into the test network's lexicon authority before
+native sign-in with the permission-set scope (`include:app.sippy.temp.authBasic`):
+
+```bash
+cd <folder holding snowglobe.yml>
+snowglobe lexicons <path-to-sippy>/lexicons/app/sippy/temp
+```
+
+Without those records the authorization server cannot resolve the permission
+set (or typed space) lexicons and PAR fails `invalid_scope`. This writes only
+to the disposable test network's `lex-authority` account, never a real account.
+
 `NewSnowglobeFixture(t)` skips without `WAFFLE_SNOWGLOBE_PROXY`; otherwise it
 requires `WAFFLE_SNOWGLOBE_CA`, the Alice/Bob identifiers (or handles) and
 passwords, and reads `WAFFLE_SNOWGLOBE_PDS_A`/`_B` (falling back to the
@@ -58,9 +70,10 @@ script's `WAFFLE_SNOWGLOBE_ALICE_PDS`/`BOB_PDS`, then the defaults), plus
 optional `WAFFLE_PLC_URL` and comma-separated `WAFFLE_SNOWGLOBE_GROUP_HOST`
 (for startup reconciliation of atgrp hosts). It signs each account in through
 the mobile `OAuthClient` over a test-only loopback public client with a wildcard
-`space:` scope for reconciliation, because Snowglobe's spaces-alpha PDS checks
-explicit `space:` permissions the production native client metadata does not
-declare. The returned fixture has `Alice` and `Bob` (each with `Identifier`,
+`space:` scope for reconciliation: the fixture must list and clear every space
+it created, while the native app requests the narrower permission set
+(`include:app.sippy.temp.authBasic` plus `blob:`) declared by its hosted
+metadata. The returned fixture has `Alice` and `Bob` (each with `Identifier`,
 `DID`, `Signer`, `OAuth`, `Coordinator`, `Client` and `Session()` returning the
 coordinator's current session copy rather than a stale login snapshot), both
 PDS addresses (`PDSA`, `PDSB`), `Spaces` and `HTTP`.
