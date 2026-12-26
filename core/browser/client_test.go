@@ -19,7 +19,7 @@ func TestPendingBoundToTabAndOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := Pending{State: "one", Expires: time.Now().Add(time.Minute), Login: oauth.StoredState{RedirectURI: "https://free.example/oauth/callback", ClientID: "https://free.example/oauth/client-metadata.json"}}
+	p := Pending{State: "one", Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), Login: oauth.StoredState{RedirectURI: "https://free.example/oauth/callback", ClientID: "https://free.example/oauth/client-metadata.json"}}
 	for _, cb := range []string{"https://other.example/oauth/callback?state=one&code=a", "https://free.example/oauth/callback?state=two&code=a", "https://free.example/oauth/callback?state=one&code=a&code=b"} {
 		if _, err := c.Complete(context.Background(), p, cb); !errors.Is(err, oauth.ErrInvalidInput) && !errors.Is(err, oauth.ErrMixUp) {
 			t.Fatalf("bad callback reached exchange: %v", err)

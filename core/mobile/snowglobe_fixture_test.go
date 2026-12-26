@@ -263,12 +263,7 @@ func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
 	return &OAuthClient{
 		clientID:    metadata.ClientID,
 		redirectURI: metadata.RedirectURIs[0],
-		oauth: &oauth.Client{
-			HTTP:       httpClient,
-			ResolveDID: resolver.PDSEndpoint,
-			Config:     config,
-			LookupTXT:  lookupTXT,
-		},
+		oauth:       oauth.NewClient(httpClient, resolver.PDSEndpoint, config, lookupTXT, nil),
 	}, nil
 }
 

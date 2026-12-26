@@ -30,6 +30,7 @@ func newRound3WaffleClient(t *testing.T, srv *httptest.Server, session *Session,
 	if err != nil {
 		t.Fatalf("NewWaffleClient: %v", err)
 	}
+	client.remote.coord.now = mobileTestClock
 	return client
 }
 
@@ -38,7 +39,7 @@ func round3Session(did, pdsURL, accessToken string, expires time.Duration) *Sess
 		DID: did, PDSURL: pdsURL, Issuer: pdsURL,
 		ClientID: testNativeClient, Scope: testScope,
 		AccessToken: accessToken, RefreshToken: "refresh-1",
-		ExpiresAtUnix: time.Now().Add(expires).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(expires).Unix(),
 	}
 }
 
@@ -221,7 +222,7 @@ func TestRound3RemoveWithdrawCacheFailureRetryReconciles(t *testing.T) {
 				{DID: peer, Read: true, Write: true},
 			}
 			f.mu.Unlock()
-			now := time.Now().UTC()
+			now := mobileTestNow
 			f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 				Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 				Kind: waffle.KindGroup,
@@ -304,7 +305,7 @@ func TestRound3CanonicalMobileLifecycle(t *testing.T) {
 		{DID: third, Read: true, Write: true},
 	}
 	f.mu.Unlock()
-	now := time.Now().UTC()
+	now := mobileTestNow
 	createdAt := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-3 * time.Hour).Format(time.RFC3339Nano),
@@ -532,6 +533,7 @@ func TestRound3Upload401InvalidTokenBoundedRefreshAndReauth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		mgr.coord.now = mobileTestClock
 		defer mgr.Close()
 		kr, err := GenerateKeyring()
 		if err != nil {
@@ -623,6 +625,7 @@ func TestRound3Upload401InvalidTokenBoundedRefreshAndReauth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		mgr.coord.now = mobileTestClock
 		defer mgr.Close()
 		kr, err := GenerateKeyring()
 		if err != nil {
@@ -677,6 +680,7 @@ func TestRound3Upload401InvalidTokenBoundedRefreshAndReauth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		mgr.coord.now = mobileTestClock
 		defer mgr.Close()
 		kr, err := GenerateKeyring()
 		if err != nil {
@@ -720,7 +724,7 @@ func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
 	f.personalURI = waffle.PersonalSpaceURI(viewer)
 	f.personalReady = true
 
-	now := time.Now().UTC()
+	now := mobileTestNow
 	peerKP, err := groupkeys.GenerateKeyPair(now)
 	if err != nil {
 		t.Fatal(err)
@@ -743,12 +747,13 @@ func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
 		DID: viewer, PDSURL: srv.URL, Issuer: srv.URL,
 		ClientID: testNativeClient, Scope: testScope,
 		AccessToken: "tok:" + viewer, RefreshToken: "refresh-1",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	mgr, err := NewUploadManager(session, newPlatformSigner(t), t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("NewUploadManager: %v", err)
 	}
+	mgr.coord.now = mobileTestClock
 	defer mgr.Close()
 	// No keyring attached: success proves the remote member's key was discovered.
 	jobID, err := mgr.PrepareSend(conv, writeUploadStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{6000}), 0, 0, nil)
@@ -770,7 +775,7 @@ func TestRound3ConcurrentMobilePushReadStateMonotonic(t *testing.T) {
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = true
-	now := time.Now().UTC()
+	now := mobileTestNow
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 		Kind: waffle.KindGroup,
@@ -864,7 +869,7 @@ func TestRound3SyncLifecycleOrderingSerialized(t *testing.T) {
 		{DID: peer, Read: true, Write: true},
 	}
 	f.mu.Unlock()
-	now := time.Now().UTC()
+	now := mobileTestNow
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 		Kind: waffle.KindGroup,
@@ -946,7 +951,7 @@ func TestRound3PrepareSendForeground401BoundedRefreshAndReauth(t *testing.T) {
 				f.rejectedAccessTokens["access-new"] = true
 			}
 			f.mu.Unlock()
-			now := time.Now().UTC()
+			now := mobileTestNow
 			peerKP, err := groupkeys.GenerateKeyPair(now)
 			if err != nil {
 				t.Fatal(err)
@@ -964,12 +969,13 @@ func TestRound3PrepareSendForeground401BoundedRefreshAndReauth(t *testing.T) {
 				DID: viewer, PDSURL: srv.URL, Issuer: srv.URL,
 				ClientID: testNativeClient, Scope: testScope,
 				AccessToken: "access-old", RefreshToken: "refresh-old",
-				ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+				ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 			}
 			mgr, err := NewUploadManager(session, newPlatformSigner(t), t.TempDir(), listener)
 			if err != nil {
 				t.Fatal(err)
 			}
+			mgr.coord.now = mobileTestClock
 			defer mgr.Close()
 			kr, err := GenerateKeyring()
 			if err != nil {

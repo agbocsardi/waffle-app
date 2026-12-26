@@ -291,7 +291,7 @@ func (c *Client) Exchange(ctx context.Context, cb CallbackInput, st StoredState)
 		Scope:        scope,
 		AccessToken:  tokens.AccessToken,
 		RefreshToken: tokens.RefreshToken,
-		ExpiresAt:    expiresAt(tokens.ExpiresIn),
+		ExpiresAt:    expiresAt(c.currentTime(), tokens.ExpiresIn),
 		DPoPKey:      softwareKey(signer),
 		DPoPSigner:   signer,
 		DPoPNonce:    prover.Nonce(server.Issuer),
@@ -411,7 +411,7 @@ func (c *Client) postDPoP(ctx context.Context, issuer, endpoint string, form url
 	}
 
 	for attempt := 0; ; attempt++ {
-		if err := c.Config.addClientAuth(form, issuer); err != nil {
+		if err := c.Config.addClientAuthAt(form, issuer, c.currentTime()); err != nil {
 			return 0, nil, err
 		}
 		encoded := form.Encode()
@@ -515,10 +515,10 @@ func validRequestURI(raw string) bool {
 	return true
 }
 
-// expiresAt converts expires_in into an absolute expiry.
-func expiresAt(seconds int64) time.Time {
+// expiresAt converts expires_in into an absolute expiry relative to now.
+func expiresAt(now time.Time, seconds int64) time.Time {
 	if seconds <= 0 {
 		return time.Time{}
 	}
-	return time.Now().Add(time.Duration(seconds) * time.Second)
+	return now.Add(time.Duration(seconds) * time.Second)
 }

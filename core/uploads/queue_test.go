@@ -19,7 +19,7 @@ import (
 
 func testRecipient(t *testing.T, did string) (groupkeys.Recipient, *groupkeys.KeyPair) {
 	t.Helper()
-	kp, err := groupkeys.GenerateKeyPair(time.Now().UTC())
+	kp, err := groupkeys.GenerateKeyPair(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("GenerateKeyPair: %v", err)
 	}

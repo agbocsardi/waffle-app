@@ -736,7 +736,7 @@ func TestBookmarkPrefsIdempotentLeaveCleanupAndStrictValidation(t *testing.T) {
 	_, spaceKey, _ := ParseConversationSpace(dm.ID)
 	bobPersonal := PersonalSpaceURI(bob)
 	rawMuted, _ := json.Marshal(BookmarkRecord{
-		Type: CollectionBookmark, Space: dm.ID, JoinedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		Type: CollectionBookmark, Space: dm.ID, JoinedAt: "2026-12-20T12:00:00Z",
 		Muted: true, Archived: true, Kind: KindDirect, PeerDID: alice,
 	})
 	s.mu.Lock()
@@ -760,7 +760,7 @@ func TestBookmarkPrefsIdempotentLeaveCleanupAndStrictValidation(t *testing.T) {
 
 	// Finding 7: Leave deletes readState first; if readState delete fails once,
 	// bookmark survives so retry deletes BOTH readState and bookmark cleanly.
-	rawRS, _ := json.Marshal(ReadStateRecord{Type: CollectionReadState, LastSeenAt: time.Now().UTC().Format(time.RFC3339Nano)})
+	rawRS, _ := json.Marshal(ReadStateRecord{Type: CollectionReadState, LastSeenAt: "2026-12-20T12:00:00Z"})
 	s.mu.Lock()
 	s.putRecord(bobPersonal, bob, CollectionReadState, spaceKey, rawRS)
 	s.failDeleteReadOnce = true
@@ -796,7 +796,7 @@ func TestActiveMemberKeysDeclarationFallbackAndKeyBackup(t *testing.T) {
 	ctx := context.Background()
 	const alice, bob = "did:plc:alice", "did:plc:bob"
 	engine := NewSyncEngine(testPDSClient(srv), nil, testSpaceSigner(t))
-	now := time.Now().UTC()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 	dm, err := engine.StartDirectSpace(ctx, s.account(alice, srv), bob, nil)
 	if err != nil {

@@ -27,7 +27,7 @@ func setupSyncConversation(t *testing.T, f *syncTestPDS, viewer, peer string) (p
 		{DID: viewer, Read: true, Write: true},
 		{DID: peer, Read: true, Write: true},
 	}
-	now := time.Now().UTC()
+	now := mobileTestNow
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 	})
@@ -62,7 +62,7 @@ func newRemoteMediaEnv(t *testing.T, expiresIn time.Duration, listener Listener)
 		Scope:         "atproto transition:generic",
 		AccessToken:   "access-old",
 		RefreshToken:  "refresh-old",
-		ExpiresAtUnix: time.Now().Add(expiresIn).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(expiresIn).Unix(),
 		DPoPNonce:     "nonce-old",
 	}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), listener)
@@ -182,7 +182,7 @@ func TestSyncHydratesProfiles(t *testing.T) {
 		{DID: peerC, Read: true, Write: true},
 		{DID: peerD, Read: true, Write: true},
 	}
-	now := time.Now().UTC()
+	now := mobileTestNow
 	f.addRecord(personal, viewer, waffle.CollectionBookmark, "bm1", waffle.BookmarkRecord{
 		Type: waffle.CollectionBookmark, Space: conv, JoinedAt: now.Add(-time.Hour).Format(time.RFC3339Nano),
 	})
@@ -217,7 +217,7 @@ func TestSyncHydratesProfiles(t *testing.T) {
 		Scope:         "atproto transition:generic",
 		AccessToken:   "access",
 		RefreshToken:  "refresh",
-		ExpiresAtUnix: time.Now().Add(time.Hour).Unix(),
+		ExpiresAtUnix: mobileTestNow.Add(time.Hour).Unix(),
 	}
 	client := newSyncWaffleClient(t, srv, session, newPlatformSigner(t), nil)
 	defer client.Close()
