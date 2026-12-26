@@ -697,8 +697,8 @@ func TestNewWaffleClientSyncRefreshListenerAndViews(t *testing.T) {
 	if len(sessions) != 1 {
 		t.Fatalf("SessionChanged calls = %d, want 1", len(sessions))
 	}
-	if sessions[0].AccessToken != "access-new" || sessions[0].RefreshToken != "refresh-new" ||
-		sessions[0].ExpiresAtUnix <= mobileTestNow.Add(time.Hour).Unix() {
+	if want := mobileTestNow.Add(time.Hour).Unix(); sessions[0].AccessToken != "access-new" || sessions[0].RefreshToken != "refresh-new" ||
+		sessions[0].ExpiresAtUnix != want {
 		t.Fatalf("SessionChanged session = %+v", sessions[0])
 	}
 	if len(data) != 1 || data[0] != "all" {

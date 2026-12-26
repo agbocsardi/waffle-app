@@ -237,15 +237,10 @@ func (f *fixture) client(t *testing.T) *OAuthClient {
 	return &OAuthClient{
 		clientID:    testNativeClient,
 		redirectURI: testRedirectURI,
-		oauth: &oauth.Client{
-			HTTP:       testHTTPClient(),
-			ResolveDID: func(context.Context, string) (string, error) { return f.pds.URL, nil },
-			Config: oauth.ClientConfig{
-				NativeClientID:    testNativeClient,
-				NativeRedirectURI: testRedirectURI,
-			},
-			Now: mobileTestClock,
-		},
+		oauth: oauth.NewClient(testHTTPClient(), func(context.Context, string) (string, error) { return f.pds.URL, nil }, oauth.ClientConfig{
+			NativeClientID:    testNativeClient,
+			NativeRedirectURI: testRedirectURI,
+		}, nil, mobileTestClock),
 	}
 }
 

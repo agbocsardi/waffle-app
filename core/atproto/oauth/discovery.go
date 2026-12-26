@@ -107,6 +107,19 @@ type protectedResourceDocument struct {
 	AuthorizationServers []string `json:"authorization_servers"`
 }
 
+// NewClient builds a Client with the given transport, DID resolver, client
+// configuration, TXT lookup and clock. lookupTXT and now may be nil to use the
+// production defaults.
+func NewClient(httpClient *http.Client, resolveDID func(context.Context, string) (string, error), config ClientConfig, lookupTXT func(context.Context, string) ([]string, error), now func() time.Time) *Client {
+	return &Client{
+		HTTP:       httpClient,
+		ResolveDID: resolveDID,
+		Config:     config,
+		LookupTXT:  lookupTXT,
+		Now:        now,
+	}
+}
+
 // currentTime returns the client's clock, defaulting to time.Now.
 func (c *Client) currentTime() time.Time {
 	if c != nil && c.Now != nil {

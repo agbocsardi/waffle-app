@@ -87,7 +87,7 @@ func NewWithScope(origin, scope string) (*Client, error) {
 	}
 	// Browsers cannot issue raw DNS requests. Use the existing HTTPS
 	// handle path or an explicit provider URL for DNS-only accounts.
-	auth := oauth.Client{HTTP: h, ResolveDID: resolver.PDSEndpoint, Config: config, LookupTXT: func(context.Context, string) ([]string, error) { return nil, nil }}
+	auth := *oauth.NewClient(h, resolver.PDSEndpoint, config, func(context.Context, string) ([]string, error) { return nil, nil }, nil)
 	return &Client{auth: auth, pds: spaces.Client{HTTP: h, Resolve: resolver.PDSEndpoint}, clientID: meta.ID, redirect: meta.Redirects[0]}, nil
 }
 

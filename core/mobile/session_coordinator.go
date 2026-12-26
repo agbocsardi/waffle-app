@@ -160,12 +160,10 @@ func newSessionCoordinatorWithBuilder(session *Session, signer DPoPSigner, liste
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build session resolver: %w", err)
 	}
-	oauthClient := &oauth.Client{
-		HTTP:       httpClient,
-		ResolveDID: resolver.PDSEndpoint,
-		Config:     oauthConfigForSession(session),
-		LookupTXT:  lookupTXT,
-	}
+	var coord *SessionCoordinator
+	oauthClient := oauth.NewClient(httpClient, resolver.PDSEndpoint, oauthConfigForSession(session), lookupTXT, func() time.Time {
+		return coord.currentTime()
+	})
 	pds := &spaces.Client{HTTP: httpClient, Resolve: resolver.PDSEndpoint}
 	prover, err := dpop.NewProverWithSigner(adapter)
 	if err != nil {
@@ -174,7 +172,7 @@ func newSessionCoordinatorWithBuilder(session *Session, signer DPoPSigner, liste
 	if session.DPoPNonce != "" {
 		prover.SetNonce(session.Issuer, session.DPoPNonce)
 	}
-	coord := &SessionCoordinator{
+	coord = &SessionCoordinator{
 		session:    cloneSession(session),
 		generation: 1,
 		listener:   listener,

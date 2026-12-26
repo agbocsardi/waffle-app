@@ -143,10 +143,15 @@ func (c ClientConfig) clientAssertion(clientID, audience string, now time.Time) 
 // client sends nothing extra: its client_id alone identifies it. audience is
 // the issuer the request is addressed to.
 func (c ClientConfig) addClientAuth(form url.Values, audience string) error {
+	return c.addClientAuthAt(form, audience, time.Now())
+}
+
+// addClientAuthAt is addClientAuth at an explicit clock instant.
+func (c ClientConfig) addClientAuthAt(form url.Values, audience string, now time.Time) error {
 	if !c.Confidential() {
 		return nil
 	}
-	assertion, err := c.clientAssertion(form.Get("client_id"), audience, time.Now())
+	assertion, err := c.clientAssertion(form.Get("client_id"), audience, now)
 	if err != nil {
 		return err
 	}

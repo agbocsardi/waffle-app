@@ -411,7 +411,7 @@ func (c *Client) postDPoP(ctx context.Context, issuer, endpoint string, form url
 	}
 
 	for attempt := 0; ; attempt++ {
-		if err := c.Config.addClientAuth(form, issuer); err != nil {
+		if err := c.Config.addClientAuthAt(form, issuer, c.currentTime()); err != nil {
 			return 0, nil, err
 		}
 		encoded := form.Encode()
