@@ -157,12 +157,12 @@ func TestProofHeaderAndClaims(t *testing.T) {
 	prover := mustProver(t, key)
 
 	rawURL := "https://pds.example.com/xrpc/com.atproto.space.createRecord?space=at%3A%2Fx&repo=did%3Aplc%3Aa#fragment"
-	before := time.Now().Unix()
+	proofTime := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	prover.now = func() time.Time { return proofTime }
 	proof, err := prover.Proof(http.MethodPost, rawURL, "nonce-1", "access-token")
 	if err != nil {
 		t.Fatalf("Proof: %v", err)
 	}
-	after := time.Now().Unix()
 
 	header, claims, _ := splitProof(t, proof)
 
@@ -219,8 +219,8 @@ func TestProofHeaderAndClaims(t *testing.T) {
 	if !ok {
 		t.Fatalf("iat = %v", claims["iat"])
 	}
-	if int64(iat) < before || int64(iat) > after {
-		t.Errorf("iat = %d, want within [%d, %d]", int64(iat), before, after)
+	if want := proofTime.Unix(); int64(iat) != want {
+		t.Errorf("iat = %d, want %d", int64(iat), want)
 	}
 	if len(claims) != 6 {
 		t.Errorf("claims = %v, want exactly jti/htm/htu/iat/nonce/ath", claims)

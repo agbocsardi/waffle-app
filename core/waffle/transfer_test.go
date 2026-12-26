@@ -114,7 +114,7 @@ func TestSealerMetadataAndPQKeyEnvelope(t *testing.T) {
 		t.Fatal("AddMetadata allowed second call")
 	}
 
-	kp, err := groupkeys.GenerateKeyPair(time.Now().UTC())
+	kp, err := groupkeys.GenerateKeyPair(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
 	}

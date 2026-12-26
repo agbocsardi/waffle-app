@@ -108,7 +108,7 @@ func TestSnowglobePrivateVideo(t *testing.T) {
 	}
 	recRef, err := client.CreateRecord(ctx, alice, spaceURI, "app.sippy.temp.video", "", videoRecord{
 		Type:      "app.sippy.temp.video",
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		CreatedAt: "2026-12-20T12:00:00Z",
 		Media:     plainMedia{Type: "app.sippy.temp.defs#plainMedia", Video: blobRef},
 	})
 	if err != nil {

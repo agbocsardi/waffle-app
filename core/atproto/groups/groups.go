@@ -73,12 +73,21 @@ type Client struct {
 	HTTP   *http.Client
 	Spaces XRPCCaller
 	Host   string
+	now    func() time.Time
 
 	mu        sync.Mutex
 	desc      Description
 	lastTIDUs int64
 	clockID   uint16
 	clockInit bool
+}
+
+// currentTime returns the client's clock, defaulting to time.Now.
+func (c *Client) currentTime() time.Time {
+	if c != nil && c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // Description holds the group host's DID and group handle domains.
@@ -311,7 +320,7 @@ func (c *Client) AdmitMember(ctx context.Context, user spaces.Account, groupDID,
 	}{
 		Type:      membershipType,
 		Roles:     []string{roleMember},
-		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		CreatedAt: c.currentTime().Format(time.RFC3339),
 	}
 	body := struct {
 		Repo       string `json:"repo"`
@@ -412,7 +421,7 @@ func (c *Client) serviceAuth(ctx context.Context, user spaces.Account, lxm strin
 	query := url.Values{
 		"aud": {desc.DID},
 		"lxm": {lxm},
-		"exp": {strconv.FormatInt(time.Now().Add(serviceAuthLifetime).Unix(), 10)},
+		"exp": {strconv.FormatInt(c.currentTime().Add(serviceAuthLifetime).Unix(), 10)},
 	}
 	var out struct {
 		Token string `json:"token"`
@@ -647,7 +656,7 @@ func (c *Client) nextTID() (string, error) {
 		c.clockID = binary.BigEndian.Uint16(buf[:]) & 0x3ff
 		c.clockInit = true
 	}
-	us := time.Now().UTC().UnixMicro()
+	us := c.currentTime().UnixMicro()
 	if us <= c.lastTIDUs {
 		us = c.lastTIDUs + 1
 	}

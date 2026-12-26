@@ -241,10 +241,12 @@ func (f *fakeHost) only(t *testing.T, path string) hostRequest {
 
 // --- helpers ---
 
+var testNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
 func newClient(t *testing.T, hostURL string) (*Client, *fakeSpaces) {
 	t.Helper()
 	fake := &fakeSpaces{respond: respondServiceAuth}
-	return &Client{HTTP: testHTTPClient(t), Spaces: fake, Host: hostURL}, fake
+	return &Client{HTTP: testHTTPClient(t), Spaces: fake, Host: hostURL, now: func() time.Time { return testNow }}, fake
 }
 
 func respondServiceAuth(call xrpcCall) (string, error) {
@@ -564,8 +566,8 @@ func TestCreateGroupUsesServiceAuthAndApprovalPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("service auth exp = %q: %v", auth.Query.Get("exp"), err)
 	}
-	if until := time.Until(time.Unix(exp, 0)); until <= 0 || until > 2*time.Minute {
-		t.Errorf("service auth exp is %v from now, want about a minute", until)
+	if want := testNow.Add(serviceAuthLifetime).Unix(); exp != want {
+		t.Errorf("service auth exp = %d, want %d", exp, want)
 	}
 
 	create := xrpc.one(t, nsidCreateGroupCall)
@@ -948,7 +950,6 @@ func TestAdmitMemberPutRecordShape(t *testing.T) {
 	client, xrpc := newClient(t, host.url)
 	xrpc.respond = respondScript(map[string]string{nsidPutRecordCall: `{}`})
 
-	before := time.Now().Add(-time.Minute)
 	if err := client.AdmitMember(context.Background(), userAccount(), testGroupDID, testMemberDID); err != nil {
 		t.Fatalf("AdmitMember: %v", err)
 	}
@@ -992,12 +993,8 @@ func TestAdmitMemberPutRecordShape(t *testing.T) {
 	if !ok {
 		t.Fatalf("createdAt = %v", record["createdAt"])
 	}
-	createdAt, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		t.Fatalf("createdAt = %q: %v", raw, err)
-	}
-	if createdAt.Before(before) || createdAt.After(time.Now().Add(time.Minute)) {
-		t.Errorf("createdAt = %v, want the current time", createdAt)
+	if want := testNow.Format(time.RFC3339); raw != want {
+		t.Errorf("createdAt = %q, want %q", raw, want)
 	}
 	assertRevoked(t, host, testGroupJWT)
 }

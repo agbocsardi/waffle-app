@@ -453,7 +453,7 @@ func TestRound3PushReadStateMalformedAndConcurrentMonotonic(t *testing.T) {
 	raw, _ := json.Marshal(malformed)
 	s.putRecord(personal, alice, CollectionReadState, key, raw)
 	s.mu.Unlock()
-	if err := engine.PushReadState(ctx, s.account(alice, srv), dm.ID, "", time.Now()); err == nil {
+	if err := engine.PushReadState(ctx, s.account(alice, srv), dm.ID, "", time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)); err == nil {
 		t.Fatal("PushReadState overwrote malformed existing readState")
 	}
 	recs := s.records[recKey(personal, alice, CollectionReadState)]

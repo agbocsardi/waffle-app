@@ -130,14 +130,9 @@ func NewOAuthClientWithScope(clientID, redirectURI, scope string) (*OAuthClient,
 	return &OAuthClient{
 		clientID:    clientID,
 		redirectURI: redirectURI,
-		oauth: &oauth.Client{
-			HTTP:       httpClient,
-			ResolveDID: resolver.PDSEndpoint,
-			Config:     config,
-			// Handle resolution goes to the device's nameservers when the app
-			// reported them (SetDNSServers), never to a resolver of our own.
-			LookupTXT: lookupTXT,
-		},
+		// Handle resolution goes to the device's nameservers when the app
+		// reported them (SetDNSServers), never to a resolver of our own.
+		oauth: oauth.NewClient(httpClient, resolver.PDSEndpoint, config, lookupTXT, nil),
 	}, nil
 }
 

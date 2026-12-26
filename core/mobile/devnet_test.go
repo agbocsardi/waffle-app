@@ -262,6 +262,11 @@ func devNetworkHandler(w http.ResponseWriter, r *http.Request) {
 
 // --- test PKI and a loopback CONNECT proxy ----------------------------------
 
+var (
+	devCertNotBefore = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	devCertNotAfter  = time.Date(2040, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
 type devCA struct {
 	pem  []byte
 	cert *x509.Certificate
@@ -278,8 +283,8 @@ func newDevCA(t *testing.T) *devCA {
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: "waffle dev network CA"},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(time.Hour),
+		NotBefore:             devCertNotBefore,
+		NotAfter:              devCertNotAfter,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
 		BasicConstraintsValid: true,
 		IsCA:                  true,
@@ -310,8 +315,8 @@ func (ca *devCA) leaf(t *testing.T, hosts ...string) tls.Certificate {
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: hosts[0]},
 		DNSNames:     hosts,
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(time.Hour),
+		NotBefore:    devCertNotBefore,
+		NotAfter:     devCertNotAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}

@@ -167,6 +167,10 @@ func newWaffleClientWithCoordinator(coord *SessionCoordinator, ownsCoord bool, c
 	}, nil
 }
 
+func (r *remoteClient) now() time.Time {
+	return r.coord.currentTime()
+}
+
 func (r *remoteClient) updateSession(expectedRefreshToken string, next *Session) (bool, error) {
 	if r == nil || r.coord == nil {
 		return false, errors.New("mobile: client has no signed-in session")
@@ -476,7 +480,7 @@ func (c *WaffleClient) CreateGroup(title string, daysMask int) (string, error) {
 			OwnerDID:   ownerDID,
 			MemberDIDs: []string{r.account.DID},
 			Days:       weekdaysFromMask(int64(daysMask)),
-			Since:      time.Now().UTC(),
+			Since:      r.now().UTC(),
 		}
 		return c.store.UpsertConversation(r.account.DID, conv, snapshot.Person{DID: r.account.DID})
 	})
@@ -1088,7 +1092,7 @@ func (c *WaffleClient) cachePublishedVideo(conversationID string, video snapshot
 		Kind:       waffle.KindGroup,
 		OwnerDID:   owner,
 		MemberDIDs: members,
-		Since:      time.Now().UTC(),
+		Since:      c.remote.now().UTC(),
 	}
 	return c.store.AddVideoEnsuringConversation(fallback, video, true)
 }

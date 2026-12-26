@@ -24,6 +24,12 @@ import (
 	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 )
 
+// mobileTestNow is the fixed clock all mobile tests run on; production
+// coordinators default to time.Now and tests override them with this seam.
+var mobileTestNow = time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+func mobileTestClock() time.Time { return mobileTestNow }
+
 const (
 	testDID           = "did:plc:alice123"
 	testNativeClient  = "https://ios.waffle.app/oauth/client-metadata.json"
@@ -231,14 +237,10 @@ func (f *fixture) client(t *testing.T) *OAuthClient {
 	return &OAuthClient{
 		clientID:    testNativeClient,
 		redirectURI: testRedirectURI,
-		oauth: &oauth.Client{
-			HTTP:       testHTTPClient(),
-			ResolveDID: func(context.Context, string) (string, error) { return f.pds.URL, nil },
-			Config: oauth.ClientConfig{
-				NativeClientID:    testNativeClient,
-				NativeRedirectURI: testRedirectURI,
-			},
-		},
+		oauth: oauth.NewClient(testHTTPClient(), func(context.Context, string) (string, error) { return f.pds.URL, nil }, oauth.ClientConfig{
+			NativeClientID:    testNativeClient,
+			NativeRedirectURI: testRedirectURI,
+		}, nil, mobileTestClock),
 	}
 }
 
@@ -380,8 +382,8 @@ func TestCompleteLogin(t *testing.T) {
 	if session.DPoPNonce != "nonce-2" {
 		t.Fatalf("session DPoP nonce = %q, want the one the server handed out", session.DPoPNonce)
 	}
-	if session.ExpiresAtUnix <= time.Now().Unix() {
-		t.Fatalf("session expiry = %d, want in the future", session.ExpiresAtUnix)
+	if want := mobileTestNow.Add(time.Hour).Unix(); session.ExpiresAtUnix != want {
+		t.Fatalf("session expiry = %d, want %d", session.ExpiresAtUnix, want)
 	}
 
 	_, tokens, proofs := f.recorded()
@@ -489,8 +491,8 @@ func TestRefreshRotatesSession(t *testing.T) {
 	if refreshed.Scope != testScope {
 		t.Fatalf("refreshed scope = %q", refreshed.Scope)
 	}
-	if refreshed.ExpiresAtUnix <= time.Now().Unix() {
-		t.Fatalf("refreshed expiry = %d", refreshed.ExpiresAtUnix)
+	if want := mobileTestNow.Add(30 * time.Minute).Unix(); refreshed.ExpiresAtUnix != want {
+		t.Fatalf("refreshed expiry = %d, want %d", refreshed.ExpiresAtUnix, want)
 	}
 
 	_, tokens, proofs := f.recorded()

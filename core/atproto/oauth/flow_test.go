@@ -19,6 +19,8 @@ import (
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
 )
 
+var oauthTestNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
 const (
 	testDID      = "did:plc:alice123"
 	testClientID = "http://localhost?redirect_uri=http%3A%2F%2F127.0.0.1%3A8080%2Foauth%2Fcallback&scope=atproto+transition%3Ageneric"
@@ -98,6 +100,7 @@ func newFixture(t *testing.T) *fixture {
 		HTTP:       testHTTPClient(),
 		ResolveDID: func(context.Context, string) (string, error) { return f.pdsOrigin(), nil },
 		Config:     ClientConfig{LoopbackAddr: "127.0.0.1:8080"},
+		Now:        func() time.Time { return oauthTestNow },
 	}
 	return f
 }
@@ -490,8 +493,8 @@ func TestExchange(t *testing.T) {
 	if tokens.DPoPKey != result.DPoPKey {
 		t.Fatal("token set did not keep the login DPoP key")
 	}
-	if remaining := time.Until(tokens.ExpiresAt); remaining < 59*time.Minute || remaining > 61*time.Minute {
-		t.Fatalf("expiry in %v, want about an hour", remaining)
+	if want := oauthTestNow.Add(time.Hour); !tokens.ExpiresAt.Equal(want) {
+		t.Fatalf("expiry = %v, want %v", tokens.ExpiresAt, want)
 	}
 
 	calls := f.tokenCalls()
