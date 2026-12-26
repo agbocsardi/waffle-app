@@ -6,9 +6,8 @@
 // mobile OAuth client, and hands the caller per-account sessions, coordinators
 // and WaffleClients. Setup and Close reconcile deterministic account state
 // through the PDS APIs; Close revokes both grants and returns cleanup errors.
-// Its HTTP clients run through the test-only two-way wire shim in
-// snowglobe_shim_test.go, so live tests prove SHIMMED wire behavior only, not
-// production wire conformance.
+// Its HTTP clients use the production transport, so live tests exercise the
+// production wire format end to end.
 
 package mobile
 
@@ -161,7 +160,7 @@ func NewSnowglobeFixture(t *testing.T) *SnowglobeFixture {
 		t.Fatalf("Snowglobe fixture needs two different PDSes, both are %q", pdsA)
 	}
 
-	httpClient, err := newSnowglobeShimHTTPClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile}, pdsA, pdsB)
+	httpClient, err := transport.NewClient(transport.Options{ProxyURL: proxyURL, CAFile: caFile})
 	if err != nil {
 		t.Fatalf("transport.NewClient: %v", err)
 	}
@@ -236,7 +235,7 @@ func snowglobeFixturePDSSetting(primary, alias, fallback string) string {
 // points over a Snowglobe-only loopback public client. Loopback clients let a
 // local fixture request the spaces-alpha permission scope without changing the
 // production native client metadata.
-func newSnowglobeFixtureOAuthClient(scope string, pdsOrigins ...string) (*OAuthClient, error) {
+func newSnowglobeFixtureOAuthClient(scope string) (*OAuthClient, error) {
 	config := oauth.ClientConfig{LoopbackAddr: snowglobeFixtureLoopbackAddr, Scope: scope}
 	doc, err := config.MetadataDocument()
 	if err != nil {
@@ -253,7 +252,7 @@ func newSnowglobeFixtureOAuthClient(scope string, pdsOrigins ...string) (*OAuthC
 		return nil, errors.New("mobile: loopback client metadata is incomplete")
 	}
 	opts, plcURL := devNetworkConfig()
-	httpClient, err := newSnowglobeShimHTTPClient(opts, pdsOrigins...)
+	httpClient, err := syncHTTPClientBuilder(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +283,7 @@ func snowglobeFixtureCredentials(t *testing.T, prefix string) (identifier, passw
 func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pdsURL string) *SnowglobeAccount {
 	f.t.Helper()
 
-	oauthClient, err := newSnowglobeFixtureOAuthClient(snowglobeFixtureScope(), f.PDSA, f.PDSB)
+	oauthClient, err := newSnowglobeFixtureOAuthClient(snowglobeFixtureScope())
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s OAuth client: %v", name, err)
 	}
@@ -329,7 +328,7 @@ func (f *SnowglobeFixture) signInAccount(name, prefix, identifier, password, pds
 		f.t.Fatalf("snowglobe fixture: %s session DID = %q, want %s_DID %q", name, session.DID, prefix, want)
 	}
 
-	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, snowglobeShimBuilder(f.PDSA, f.PDSB))
+	coord, err := newSessionCoordinatorWithBuilder(session, signer, nil, syncHTTPClientBuilder)
 	if err != nil {
 		f.t.Fatalf("snowglobe fixture: %s NewSessionCoordinator: %v", name, err)
 	}
@@ -377,9 +376,34 @@ func (f *SnowglobeFixture) EnsurePersonalSpace(ctx context.Context, account *Sno
 // normalizeGroupHost validates a strict HTTPS bare-origin atgrp host URL
 // (no userinfo, path other than "/", query, or fragment), normalizes case and
 // default ports, and rejects an origin that overlaps either fixture PDS
-// origin. A group host sharing a PDS origin cannot be shimmed safely: the
-// transport cannot tell group-host com.atproto calls from PDS calls on the
+// origin. A group host sharing a PDS origin is ambiguous to reconcile/scrape:
+// the fixture cannot tell group-host com.atproto calls from PDS calls on the
 // same origin.
+
+func snowglobeFixtureOriginString(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host
+}
+
 func (f *SnowglobeFixture) normalizeGroupHost(hostURL string) (string, error) {
 	raw := strings.TrimSpace(hostURL)
 	if raw == "" {
@@ -401,12 +425,12 @@ func (f *SnowglobeFixture) normalizeGroupHost(hostURL string) (string, error) {
 	case parsed.Path != "" && parsed.Path != "/":
 		return "", fmt.Errorf("group host %q must be a bare origin without a path", hostURL)
 	}
-	normalized := snowglobeShimOriginString(raw)
+	normalized := snowglobeFixtureOriginString(raw)
 	if normalized == "" {
 		return "", fmt.Errorf("invalid group host URL %q", hostURL)
 	}
 	for _, pds := range []string{f.PDSA, f.PDSB} {
-		if pdsNormalized := snowglobeShimOriginString(pds); pdsNormalized != "" && normalized == pdsNormalized {
+		if pdsNormalized := snowglobeFixtureOriginString(pds); pdsNormalized != "" && normalized == pdsNormalized {
 			return "", fmt.Errorf("group host %q overlaps fixture PDS origin %q; point group host at a distinct origin", hostURL, pds)
 		}
 	}
@@ -945,13 +969,6 @@ func (f *SnowglobeFixture) listSpaceRecords(ctx context.Context, acct spaces.Acc
 }
 
 func snowglobeFixtureRecordPath(uri string) (collection, rkey string) {
-	if rest, ok := strings.CutPrefix(uri, "at:space/"); ok {
-		parts := strings.Split(rest, "/")
-		if len(parts) >= 5 {
-			return parts[len(parts)-2], parts[len(parts)-1]
-		}
-		return "", ""
-	}
 	if rest, ok := strings.CutPrefix(uri, "at://"); ok {
 		parts := strings.Split(rest, "/")
 		if len(parts) < 3 {
@@ -972,19 +989,13 @@ func snowglobeFixtureCanonicalSpace(spaceURI string) string {
 	if rest, ok := strings.CutPrefix(spaceURI, "at://"); ok {
 		parts := strings.Split(rest, "/")
 		if len(parts) == 4 && parts[1] == "space" && parts[0] != "" && parts[2] != "" && parts[3] != "" {
-			return "at:space/" + parts[0] + "/" + parts[2] + "/" + parts[3]
+			return "at://" + parts[0] + "/space/" + parts[2] + "/" + parts[3]
 		}
 	}
 	return spaceURI
 }
 
 func snowglobeFixtureSpaceOwner(spaceURI string) string {
-	if rest, ok := strings.CutPrefix(spaceURI, "at:space/"); ok {
-		parts := strings.Split(rest, "/")
-		if len(parts) >= 3 && strings.HasPrefix(parts[0], "did:") {
-			return parts[0]
-		}
-	}
 	if rest, ok := strings.CutPrefix(spaceURI, "at://"); ok {
 		parts := strings.Split(rest, "/")
 		if len(parts) >= 4 && parts[1] == "space" && strings.HasPrefix(parts[0], "did:") {
@@ -1027,7 +1038,7 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 	const fixtureTimestamp = "2026-12-25T12:00:00Z"
 	settings := waffle.SettingsRecord{
 		Type:      waffle.CollectionSettings,
-		Title:     "Shim bookmark round-trip",
+		Title:     "Fixture bookmark round-trip",
 		Days:      []int{3},
 		UpdatedAt: fixtureTimestamp,
 	}
@@ -1051,10 +1062,10 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 	if err := bookmark.Validate(); err != nil {
 		t.Fatalf("fixture bookmark record: %v", err)
 	}
-	if _, err := f.Spaces.PutRecord(ctx, aliceAccount, personalSpace, waffle.CollectionBookmark, "shimbookmark", bookmark); err != nil {
+	if _, err := f.Spaces.PutRecord(ctx, aliceAccount, personalSpace, waffle.CollectionBookmark, "fixturebookmark", bookmark); err != nil {
 		t.Fatalf("write fixture bookmark record: %v", err)
 	}
-	f.TrackRecord(f.Alice, personalSpace, waffle.CollectionBookmark, "shimbookmark")
+	f.TrackRecord(f.Alice, personalSpace, waffle.CollectionBookmark, "fixturebookmark")
 
 	if err := f.Alice.Client.Sync(); err != nil {
 		t.Fatalf("alice WaffleClient.Sync after bookmark write: %v", err)
@@ -1068,7 +1079,7 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 		}
 	}
 	if !foundBookmark {
-		t.Fatalf("bookmark round-trip through two-way wire shim failed: conversation %s missing after Sync", spaceURI)
+		t.Fatalf("bookmark round-trip through production transport failed: conversation %s missing after Sync", spaceURI)
 	}
 
 	groupOpsProved := 0
@@ -1108,7 +1119,7 @@ func TestSnowglobeTwoAccountFixture(t *testing.T) {
 		groupOpsProved++
 	}
 
-	t.Logf("fixture ready: alice %s on %s, bob %s on %s; bookmark round-trip ok; group ops via shim hosts=%d", f.Alice.DID, f.PDSA, f.Bob.DID, f.PDSB, groupOpsProved)
+	t.Logf("fixture ready: alice %s on %s, bob %s on %s; bookmark round-trip ok; group ops via atgrp hosts=%d", f.Alice.DID, f.PDSA, f.Bob.DID, f.PDSB, groupOpsProved)
 
 	revoked := []struct {
 		name   string

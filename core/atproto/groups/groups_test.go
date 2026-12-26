@@ -50,7 +50,7 @@ const (
 )
 
 func membersSpace() string {
-	return "at:space/" + testGroupDID + "/org.atgrp.members/self"
+	return "at://" + testGroupDID + "/space/org.atgrp.members/self"
 }
 
 func userAccount() spaces.Account {
@@ -532,7 +532,7 @@ func TestCreateGroupUsesServiceAuthAndApprovalPolicy(t *testing.T) {
 	host := newGroupHost(t, nil)
 	client, xrpc := newClient(t, host.url)
 	xrpc.respond = respondScript(map[string]string{
-		nsidCreateGroupCall: `{"did":"did:plc:newgroup","members":"at:space/did:plc:newgroup/org.atgrp.members/self","meta":"at:space/did:plc:newgroup/org.atgrp.meta/self"}`,
+		nsidCreateGroupCall: `{"did":"did:plc:newgroup","members":"at://did:plc:newgroup/space/org.atgrp.members/self","meta":"at://did:plc:newgroup/space/org.atgrp.meta/self"}`,
 	})
 
 	group, err := client.CreateGroup(context.Background(), userAccount(), "waffle", "Waffle Group")
@@ -542,10 +542,10 @@ func TestCreateGroupUsesServiceAuthAndApprovalPolicy(t *testing.T) {
 	if group.DID != "did:plc:newgroup" {
 		t.Errorf("did = %q", group.DID)
 	}
-	if group.MembersSpace != "at:space/did:plc:newgroup/org.atgrp.members/self" {
+	if group.MembersSpace != "at://did:plc:newgroup/space/org.atgrp.members/self" {
 		t.Errorf("members space = %q", group.MembersSpace)
 	}
-	if group.MetaSpace != "at:space/did:plc:newgroup/org.atgrp.meta/self" {
+	if group.MetaSpace != "at://did:plc:newgroup/space/org.atgrp.meta/self" {
 		t.Errorf("meta space = %q", group.MetaSpace)
 	}
 
@@ -690,7 +690,7 @@ func TestGroupAuthNonceRetryOnce(t *testing.T) {
 		if call.NSID == nsidCreateSpaceCall {
 			body := bodyMap(t, call.Body)
 			skey, _ := body["skey"].(string)
-			requestedSpace = "at:space/" + testGroupDID + "/" + testSpaceType + "/" + skey
+			requestedSpace = "at://" + testGroupDID + "/space/" + testSpaceType + "/" + skey
 			return fmt.Sprintf(`{"space":%q}`, requestedSpace), nil
 		}
 		return "", fmt.Errorf("unexpected nsid %q", call.NSID)
@@ -703,10 +703,10 @@ func TestGroupAuthNonceRetryOnce(t *testing.T) {
 	if uri != requestedSpace {
 		t.Errorf("space = %q, want %q", uri, requestedSpace)
 	}
-	if !strings.HasPrefix(uri, "at:space/"+testGroupDID+"/"+testSpaceType+"/") {
+	if !strings.HasPrefix(uri, "at://"+testGroupDID+"/space/"+testSpaceType+"/") {
 		t.Errorf("space = %q, unexpected prefix", uri)
 	}
-	skey := strings.TrimPrefix(uri, "at:space/"+testGroupDID+"/"+testSpaceType+"/")
+	skey := strings.TrimPrefix(uri, "at://"+testGroupDID+"/space/"+testSpaceType+"/")
 	if !isValidTID(skey) {
 		t.Errorf("skey = %q, want valid 13-char TID", skey)
 	}
@@ -760,7 +760,7 @@ func TestGroupAuthSecondChallengeFails(t *testing.T) {
 }
 
 func TestCreateSpaceSendsPolicyValidatesURIAndRevokes(t *testing.T) {
-	prefix := "at:space/" + testGroupDID + "/" + testSpaceType + "/"
+	prefix := "at://" + testGroupDID + "/space/" + testSpaceType + "/"
 
 	t.Run("success", func(t *testing.T) {
 		host := newGroupHost(t, nil)
@@ -831,7 +831,7 @@ func TestCreateSpaceSendsPolicyValidatesURIAndRevokes(t *testing.T) {
 		host := newGroupHost(t, nil)
 		client, xrpc := newClient(t, host.url)
 		xrpc.respond = respondScript(map[string]string{
-			nsidCreateSpaceCall: `{"space":"at:space/did:plc:other/org.example.videos/self"}`,
+			nsidCreateSpaceCall: `{"space":"at://did:plc:other/space/org.example.videos/self"}`,
 		})
 		if _, err := client.CreateSpace(context.Background(), userAccount(), testGroupDID, testSpaceType); err == nil {
 			t.Fatal("expected a mismatched space URI to be rejected")
@@ -1067,7 +1067,7 @@ func TestLeaveGroup(t *testing.T) {
 }
 
 func TestGetGroup(t *testing.T) {
-	const payload = `{"did":"did:plc:group","handle":"waffle.groups.example.com","displayName":"Waffle","memberCount":3,"viewerRoles":["member","admin"],"spaces":["at:space/did:plc:group/org.example.videos/self"]}`
+	const payload = `{"did":"did:plc:group","handle":"waffle.groups.example.com","displayName":"Waffle","memberCount":3,"viewerRoles":["member","admin"],"spaces":["at://did:plc:group/space/org.example.videos/self"]}`
 	host := newGroupHost(t, nil)
 	client, xrpc := newClient(t, host.url)
 	xrpc.respond = respondScript(map[string]string{nsidGetGroupCall: payload})
@@ -1085,7 +1085,7 @@ func TestGetGroup(t *testing.T) {
 	if len(info.ViewerRoles) != 2 || info.ViewerRoles[0] != "member" || info.ViewerRoles[1] != "admin" {
 		t.Errorf("viewer roles = %v", info.ViewerRoles)
 	}
-	if len(info.Spaces) != 1 || info.Spaces[0] != "at:space/did:plc:group/org.example.videos/self" {
+	if len(info.Spaces) != 1 || info.Spaces[0] != "at://did:plc:group/space/org.example.videos/self" {
 		t.Errorf("spaces = %v", info.Spaces)
 	}
 

@@ -20,7 +20,7 @@ import (
 func setupSyncConversation(t *testing.T, f *syncTestPDS, viewer, peer string) (personal, conv string) {
 	t.Helper()
 	personal = waffle.PersonalSpaceURI(viewer)
-	conv = "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
+	conv = "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
 	f.personalURI = personal
 	f.personalReady = true
 	f.members[conv] = []spaces.Member{
@@ -172,7 +172,7 @@ func TestSyncHydratesProfiles(t *testing.T) {
 	peerC := f.registerDID("carol")
 	peerD := f.registerDID("dave")
 	personal := waffle.PersonalSpaceURI(viewer)
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
 	f.personalURI = personal
 	f.personalReady = true
 	f.members[conv] = []spaces.Member{

@@ -83,7 +83,7 @@ func TestPrepareEncryptedAndFullLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/3k7x2ab3cd4ef"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 	author := "did:plc:alice"
 	recipient, kp := testRecipient(t, author)
 	initPlain := []byte("ftyp+moov-init-data")
@@ -186,7 +186,7 @@ func TestPrepareEncryptedAndFullLifecycle(t *testing.T) {
 			if current.State != StatePublishing {
 				t.Fatalf("state during record step = %q, want publishing", current.State)
 			}
-			done, err := q.CompleteStep(job.ID, 200, []byte(`{"uri":"at:space/x","cid":"cid-1"}`))
+			done, err := q.CompleteStep(job.ID, 200, []byte(`{"uri":"at://x/space","cid":"cid-1"}`))
 			if err != nil {
 				t.Fatalf("CompleteStep record: %v", err)
 			}
@@ -247,7 +247,7 @@ func TestQueuePersistenceResumesMidUpload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/resume"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/resume"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -338,7 +338,7 @@ func TestPrepareEncryptedRejectsUnsafeStagingAndInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	recipient, _ := testRecipient(t, "did:plc:alice")
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/unsafe"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/unsafe"
 	author := "did:plc:alice"
 
 	valid := func(t *testing.T) string {
@@ -473,7 +473,7 @@ func TestCompleteStepReceiptMismatchDoesNotAdvance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/receipt"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/receipt"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -555,7 +555,7 @@ func TestCompleteStepNonceTransientAndPermanentErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/retry"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/retry"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -655,7 +655,7 @@ func TestCancelRemovesJobAndStagedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/cancel"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/cancel"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -704,7 +704,7 @@ func TestCompleteStepAtIdempotentDuplicateAndOutOfOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/stepat"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/stepat"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -762,7 +762,7 @@ func TestCompleteStepAtIdempotentDuplicateAndOutOfOrder(t *testing.T) {
 	if got.State != StatePublishing || got.LastError != "" {
 		t.Fatalf("state after Retry = %+v, want publishing", got)
 	}
-	if done, err := q.CompleteStepAt(job.ID, step1.Index, 200, []byte(`{"uri":"at:space/rec","cid":"bafyreirecord"}`)); err != nil || !done {
+	if done, err := q.CompleteStepAt(job.ID, step1.Index, 200, []byte(`{"uri":"at://rec/space","cid":"bafyreirecord"}`)); err != nil || !done {
 		t.Fatalf("valid record receipt = (%v, %v), want (true, nil)", done, err)
 	}
 }
@@ -773,7 +773,7 @@ func TestRetryFailedJobAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/retry"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/retry"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{4000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -810,7 +810,7 @@ func TestRetryFailedJobAcrossRestart(t *testing.T) {
 		if s.Kind == StepKindBlob {
 			body = blobReceipt(t, s.ExpectedRef)
 		} else {
-			body = []byte(`{"uri":"at:space/rec","cid":"bafyreirecord"}`)
+			body = []byte(`{"uri":"at://rec/space","cid":"bafyreirecord"}`)
 		}
 		done, err := reopened.CompleteStepAt(job.ID, s.Index, 200, body)
 		if err != nil {
@@ -835,7 +835,7 @@ func TestTwoQueueInstancesOverSameDirCoherence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/twoinst"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/twoinst"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{4000})
 
@@ -857,7 +857,7 @@ func TestTwoQueueInstancesOverSameDirCoherence(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("worker NextStep: %v, %v", ok, err)
 		}
-		body := []byte(`{"uri":"at:space/rec","cid":"bafyreirecord"}`)
+		body := []byte(`{"uri":"at://rec/space","cid":"bafyreirecord"}`)
 		if s.Kind == StepKindBlob {
 			body = blobReceipt(t, s.ExpectedRef)
 		}
@@ -889,7 +889,7 @@ func TestCompleteStepAuthRejectionBoundedRefreshAndRetry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		conv := "at:space/did:plc:owner/app.sippy.temp.conversation/auth"
+		conv := "at://did:plc:owner/space/app.sippy.temp.conversation/auth"
 		recipient, _ := testRecipient(t, "did:plc:alice")
 		staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 		job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})
@@ -953,7 +953,7 @@ func TestCompleteStepAuthRejectionBoundedRefreshAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv := "at:space/did:plc:owner/app.sippy.temp.conversation/auth2"
+	conv := "at://did:plc:owner/space/app.sippy.temp.conversation/auth2"
 	recipient, _ := testRecipient(t, "did:plc:alice")
 	staging := writeStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{5000})
 	job, err := q.PrepareEncrypted(conv, "did:plc:alice", staging, 0, 0, nil, []groupkeys.Recipient{recipient})

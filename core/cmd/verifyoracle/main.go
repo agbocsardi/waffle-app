@@ -22,7 +22,7 @@ const (
 	baseUnix      = int64(1766000000)
 	keyPoolSize   = 64
 	fullCryptoMax = 20 // run full real ML-KEM-768 + X25519 wrap/unwrap on seeds 0..20
-	spaceURI      = "at:space/did:plc:group0/app.sippy.temp.conversation/3k7x2ab3cd4ef"
+	spaceURI      = "at://did:plc:group0/space/app.sippy.temp.conversation/3k7x2ab3cd4ef"
 )
 
 var userDIDs = [numUsers]string{

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -108,7 +109,7 @@ func permissionDeniedWrap(err error) error {
 }
 
 func personalSpaceURI(did string) string {
-	return "at:space/" + did + "/" + SpaceTypePersonal + "/" + rkeySelf
+	return "at://" + did + "/space/" + SpaceTypePersonal + "/" + rkeySelf
 }
 
 func validSpaceKey(key string) bool {
@@ -128,16 +129,9 @@ func validSpaceKey(key string) bool {
 	return true
 }
 
-// parseConversationSpace extracts the owner DID and space key from either
-// at:space/<owner>/<type>/<key> or at://<owner>/space/<type>/<key>.
+// parseConversationSpace extracts the owner DID and space key from
+// at://<owner>/space/<type>/<key>.
 func parseConversationSpace(uri string) (owner, key string, ok bool) {
-	if strings.HasPrefix(uri, "at:space/") {
-		parts := strings.Split(strings.TrimPrefix(uri, "at:space/"), "/")
-		if len(parts) == 3 && IsValidDID(parts[0]) && parts[1] == SpaceType && validSpaceKey(parts[2]) {
-			return parts[0], parts[2], true
-		}
-		return "", "", false
-	}
 	if strings.HasPrefix(uri, "at://") {
 		parts := strings.Split(strings.TrimPrefix(uri, "at://"), "/")
 		if len(parts) == 4 && IsValidDID(parts[0]) && parts[1] == "space" && parts[2] == SpaceType && validSpaceKey(parts[3]) {
@@ -151,11 +145,11 @@ func parseConversationSpace(uri string) (owner, key string, ok bool) {
 func PersonalSpaceURI(did string) string { return personalSpaceURI(did) }
 
 func canonicalConversationSpace(ownerDID, spaceKey string) string {
-	return "at:space/" + ownerDID + "/" + SpaceType + "/" + spaceKey
+	return "at://" + ownerDID + "/space/" + SpaceType + "/" + spaceKey
 }
 
 // CanonicalConversationSpace parses uri and returns its canonical
-// "at:space/<owner>/<type>/<key>" form, reporting false when uri is invalid.
+// "at://<owner>/space/<type>/<key>" form, reporting false when uri is invalid.
 func CanonicalConversationSpace(uri string) (string, bool) {
 	owner, key, ok := parseConversationSpace(uri)
 	if !ok {
@@ -421,7 +415,7 @@ func (e *SyncEngine) listAllMembersStrict(ctx context.Context, owner spaces.Acco
 // listAtgrpMembersStrict reads the authoritative membership list from an atgrp
 // group's org.atgrp.members space.
 func (e *SyncEngine) listAtgrpMembersStrict(ctx context.Context, actor spaces.Account, groupDID string) ([]string, error) {
-	membersSpace := "at:space/" + groupDID + "/" + atgrpMembersSpaceType + "/" + rkeySelf
+	membersSpace := "at://" + groupDID + "/space/" + atgrpMembersSpaceType + "/" + rkeySelf
 	cred, err := e.PDS.GetSpaceCredential(ctx, actor, membersSpace, e.Signer)
 	if err != nil {
 		return nil, fmt.Errorf("waffle: group members credential: %w", err)
@@ -461,55 +455,69 @@ func atgrpRoleFromViewerRoles(roles []string) Role {
 	return ""
 }
 
-// lookupAtgrp determines whether ownerDID is an atgrp group and returns the
-// authoritative group client plus GroupInfo. When no group client is configured
-// it resolves the owner DID's PDS/group-host origin and probes getGroup there;
-// a plain PDS that does not know the group answers not-found and yields
-// isGroup=false. Transport/server failures fail closed with an explicit error
-// instead of silently degrading an atgrp group to user-owned membership rules.
+// SameHostOrigin reports whether a and b are valid bare HTTPS origins that
+// refer to the same host and port (treating explicit :443 as default).
+func SameHostOrigin(a, b string) bool {
+	ha, pa, okA := parseHTTPSOrigin(a)
+	hb, pb, okB := parseHTTPSOrigin(b)
+	return okA && okB && ha == hb && pa == pb
+}
+
+func parseHTTPSOrigin(raw string) (host, port string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", "", false
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.Hostname() == "" {
+		return "", "", false
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return "", "", false
+	}
+	port = u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return strings.ToLower(u.Hostname()), port, true
+}
+
+// isGroupNotFound reports whether err from a genuine group lookup means the
+// owner is not a group (HTTP 404 or HTTP 501 only). Auth failures (e.g. 400
+// InvalidToken, 401) and upstream 5xx errors are never treated as non-group.
 func isGroupNotFound(err error) bool {
 	var xerr *spaces.XRPCError
 	if !errors.As(err, &xerr) {
 		return false
 	}
-	// Any 404 from the authoritative host means the owner is not a group
-	// (GroupNotFound) or is a plain PDS that does not implement the atgrp
-	// endpoints (e.g. XRPCNotSupported / NotFound). 501 is the generic
-	// not-implemented shape. Other failures are host authority errors.
-	if xerr.Status == http.StatusNotFound || xerr.Status == http.StatusNotImplemented {
-		return true
-	}
-	return false
+	return xerr.Status == http.StatusNotFound || xerr.Status == http.StatusNotImplemented
 }
 
+// lookupAtgrp determines whether ownerDID is an atgrp group on the explicitly
+// configured group host. When no group host is configured, or when ownerDID
+// resolves to a different host, it returns isGroup=false with zero org.atgrp
+// calls so the caller uses plain simplespace rules. On a genuine group lookup
+// against the matching configured host, only 404 and 501 are treated as
+// non-group; auth failures (400 InvalidToken, 401), 403, and 5xx propagate.
 func (e *SyncEngine) lookupAtgrp(ctx context.Context, actor spaces.Account, ownerDID string) (*groups.Client, groups.GroupInfo, bool, error) {
-	if e.Groups != nil {
-		info, err := e.Groups.GetGroup(ctx, actor, ownerDID)
-		if err == nil {
-			return e.Groups, info, true, nil
-		}
-		if isGroupNotFound(err) {
-			return e.Groups, groups.GroupInfo{}, false, nil
-		}
-		if errors.Is(err, spaces.ErrForbidden) {
-			return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: get group %s: %w", ErrPermissionDenied, ownerDID, err)
-		}
-		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: get group %s: %w", ErrGroupHostRequired, ownerDID, err)
+	if e.Groups == nil || strings.TrimSpace(e.Groups.Host) == "" {
+		return nil, groups.GroupInfo{}, false, nil
 	}
 	if e.PDS == nil || e.PDS.Resolve == nil {
 		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: cannot resolve group host for %s", ErrGroupHostRequired, ownerDID)
 	}
 	origin, err := e.PDS.Resolve(ctx, ownerDID)
 	if err != nil {
-		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: resolve group host %s: %v", ErrGroupHostRequired, ownerDID, err)
+		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: resolve group host %s: %w", ErrGroupHostRequired, ownerDID, err)
 	}
-	probe := &groups.Client{HTTP: e.PDS.HTTP, Spaces: e.PDS, Host: origin}
-	info, err := probe.GetGroup(ctx, actor, ownerDID)
+	if !SameHostOrigin(origin, e.Groups.Host) {
+		return nil, groups.GroupInfo{}, false, nil
+	}
+	info, err := e.Groups.GetGroup(ctx, actor, ownerDID)
 	if err == nil {
-		return probe, info, true, nil
+		return e.Groups, info, true, nil
 	}
 	if isGroupNotFound(err) {
-		return probe, groups.GroupInfo{}, false, nil
+		return e.Groups, groups.GroupInfo{}, false, nil
 	}
 	if errors.Is(err, spaces.ErrForbidden) {
 		return nil, groups.GroupInfo{}, false, fmt.Errorf("%w: get group %s: %w", ErrPermissionDenied, ownerDID, err)
@@ -977,7 +985,7 @@ func (e *SyncEngine) resolveSpaceAuthority(ctx context.Context, actor spaces.Acc
 	if !IsValidDID(actor.DID) {
 		return spaceAuthority{}, errors.New("waffle: invalid actor DID")
 	}
-	if ownerDID != actor.DID && e.Groups == nil && e.PDS.Resolve == nil {
+	if ownerDID != actor.DID && e.Groups != nil && strings.TrimSpace(e.Groups.Host) != "" && e.PDS.Resolve == nil {
 		return spaceAuthority{}, fmt.Errorf("%w: cannot resolve group host for %s", ErrGroupHostRequired, ownerDID)
 	}
 
@@ -988,8 +996,8 @@ func (e *SyncEngine) resolveSpaceAuthority(ctx context.Context, actor spaces.Acc
 	}
 
 	// Case 1: atgrp-owned group space (group DID != actor DID). Unless the
-	// actor's personal bookmark explicitly marks a direct 1:1, resolve the
-	// authoritative group authority (configured host or the owner DID's host).
+	// actor's personal bookmark explicitly marks a direct 1:1, probe the
+	// explicitly configured group host when the owner DID resolves to it.
 	if ownerDID != actor.DID && !(hasBookmark && bookmark.Kind == KindDirect) {
 		groupClient, info, isGroup, err := e.lookupAtgrp(ctx, actor, ownerDID)
 		if err != nil {
@@ -1833,7 +1841,7 @@ func (e *SyncEngine) LeaveConversation(ctx context.Context, actor spaces.Account
 	if !IsValidDID(actor.DID) {
 		return errors.New("waffle: LeaveConversation needs a valid actor DID")
 	}
-	if ownerDID != actor.DID && e.Groups == nil && e.PDS.Resolve == nil {
+	if ownerDID != actor.DID && e.Groups != nil && strings.TrimSpace(e.Groups.Host) != "" && e.PDS.Resolve == nil {
 		return fmt.Errorf("%w: cannot resolve group host for %s", ErrGroupHostRequired, ownerDID)
 	}
 	_ = bookmarkRKey // The bookmark key is looked up by space; caller-supplied keys are never trusted.
@@ -2049,7 +2057,7 @@ func (e *SyncEngine) ActiveMemberKeys(ctx context.Context, viewer spaces.Account
 		return nil, fmt.Errorf("waffle: invalid conversation space URI %q", space)
 	}
 	space = canonicalConversationSpace(owner, spaceKey)
-	if owner != viewer.DID && e.Groups == nil && e.PDS.Resolve == nil {
+	if owner != viewer.DID && e.Groups != nil && strings.TrimSpace(e.Groups.Host) != "" && e.PDS.Resolve == nil {
 		return nil, fmt.Errorf("%w: cannot resolve group host for %s", ErrGroupHostRequired, owner)
 	}
 	_, _, bookmark, hasBookmark, berr := e.findPersonalBookmark(ctx, viewer, space)

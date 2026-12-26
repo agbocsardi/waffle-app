@@ -55,7 +55,7 @@ func TestRound3LeaveAtgrpCacheFailureRetryReconciles(t *testing.T) {
 			f, srv := newSyncTestPDS(t)
 			viewer := f.registerDID("viewer")
 			groupDID := f.registerDID("group")
-			conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xgrp000001"
+			conv := "at://" + groupDID + "/space/" + waffle.SpaceType + "/3k7xgrp000001"
 			personal := waffle.PersonalSpaceURI(viewer)
 			f.personalURI = personal
 			f.personalReady = false
@@ -68,6 +68,9 @@ func TestRound3LeaveAtgrpCacheFailureRetryReconciles(t *testing.T) {
 			session := round3Session(viewer, srv.URL, "tok:"+viewer, time.Hour)
 			client := newRound3WaffleClient(t, srv, session, newPlatformSigner(t), nil, cacheDir)
 			defer client.Close()
+			if err := client.SetGroupHost(srv.URL); err != nil {
+				t.Fatalf("SetGroupHost: %v", err)
+			}
 
 			accepted, err := client.Accept(conv)
 			if err != nil {
@@ -114,7 +117,7 @@ func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	groupDID := f.registerDID("group")
-	conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xgrp000002"
+	conv := "at://" + groupDID + "/space/" + waffle.SpaceType + "/3k7xgrp000002"
 	f.personalURI = waffle.PersonalSpaceURI(viewer)
 	f.personalReady = false
 	f.mu.Lock()
@@ -124,6 +127,9 @@ func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
 	cacheDir := t.TempDir()
 	client := newRound3WaffleClient(t, srv, round3Session(viewer, srv.URL, "tok:"+viewer, time.Hour), newPlatformSigner(t), nil, cacheDir)
 	defer client.Close()
+	if err := client.SetGroupHost(srv.URL); err != nil {
+		t.Fatalf("SetGroupHost: %v", err)
+	}
 	if _, err := client.Accept(conv); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
@@ -155,7 +161,7 @@ func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
 func TestRound3CreateGroupCacheFailureRetryNoDuplicate(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xgrpcreate1"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xgrpcreate1"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = false
@@ -212,7 +218,7 @@ func TestRound3RemoveWithdrawCacheFailureRetryReconciles(t *testing.T) {
 			f, srv := newSyncTestPDS(t)
 			viewer := f.registerDID("viewer")
 			peer := f.registerDID("peer")
-			conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+			conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 			personal := waffle.PersonalSpaceURI(viewer)
 			f.personalURI = personal
 			f.personalReady = true
@@ -293,7 +299,7 @@ func TestRound3CanonicalMobileLifecycle(t *testing.T) {
 	peer := f.registerDID("peer")
 	third := f.registerDID("third")
 	fourth := f.registerDID("fourth")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	alt := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
@@ -712,15 +718,15 @@ func TestRound3Upload401InvalidTokenBoundedRefreshAndReauth(t *testing.T) {
 	})
 }
 
-// Finding 6 (upload path): PrepareSend resolves an atgrp group host even when
-// SetGroupHost was never called and includes authoritative members' keys.
-func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
+// Finding 6 (upload path): PrepareSend discovers authoritative group members'
+// keys when SetGroupHost matches the group owner DID's resolved host.
+func TestRound3PrepareSendResolvesMatchingConfiguredGroupHost(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
 	groupDID := f.registerDID("group")
-	conv := "at:space/" + groupDID + "/" + waffle.SpaceType + "/3k7xupgrp0001"
-	membersSpace := "at:space/" + groupDID + "/org.atgrp.members/self"
+	conv := "at://" + groupDID + "/space/" + waffle.SpaceType + "/3k7xupgrp0001"
+	membersSpace := "at://" + groupDID + "/space/org.atgrp.members/self"
 	f.personalURI = waffle.PersonalSpaceURI(viewer)
 	f.personalReady = true
 
@@ -755,10 +761,13 @@ func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
 	}
 	mgr.coord.now = mobileTestClock
 	defer mgr.Close()
+	if err := mgr.SetGroupHost(srv.URL); err != nil {
+		t.Fatalf("SetGroupHost: %v", err)
+	}
 	// No keyring attached: success proves the remote member's key was discovered.
 	jobID, err := mgr.PrepareSend(conv, writeUploadStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{6000}), 0, 0, nil)
 	if err != nil {
-		t.Fatalf("PrepareSend without configured group host: %v", err)
+		t.Fatalf("PrepareSend with matching configured group host: %v", err)
 	}
 	if jobID == "" || mgr.PendingUploads().Len() != 1 {
 		t.Fatalf("prepare result job=%q pending=%d", jobID, mgr.PendingUploads().Len())
@@ -771,7 +780,7 @@ func TestRound3ConcurrentMobilePushReadStateMonotonic(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = true
@@ -859,7 +868,7 @@ func TestRound3SyncLifecycleOrderingSerialized(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xlife000001"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xlife000001"
 	personal := waffle.PersonalSpaceURI(viewer)
 	f.personalURI = personal
 	f.personalReady = true
@@ -940,7 +949,7 @@ func TestRound3PrepareSendForeground401BoundedRefreshAndReauth(t *testing.T) {
 			f, srv := newSyncTestPDS(t)
 			viewer := f.registerDID("viewer")
 			peer := f.registerDID("peer")
-			conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7xup0000001"
+			conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7xup0000001"
 			f.mu.Lock()
 			f.members[conv] = []spaces.Member{
 				{DID: viewer, Read: true, Write: true},

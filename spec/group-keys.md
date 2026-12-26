@@ -98,7 +98,7 @@ info = "sippy-wrap-v1\x00"
      ‖ keyId
 ```
 
-(All components UTF-8 bytes; `spaceURI` is the canonical `at:space/...` URI.)
+(All components UTF-8 bytes; `spaceURI` is the canonical `at://<owner>/space/<type>/<key>` URI.)
 
 ### Wrap (sender)
 

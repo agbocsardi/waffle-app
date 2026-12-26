@@ -342,7 +342,7 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		out := make([]map[string]any, 0, len(recs))
 		for _, rec := range recs {
 			out = append(out, map[string]any{
-				"uri":        fmt.Sprintf("at:space/%s/%s", repo, rec.RKey),
+				"uri":        fmt.Sprintf("at://%s/space/%s", repo, rec.RKey),
 				"cid":        rec.CID,
 				"collection": rec.Collection,
 				"rkey":       rec.RKey,
@@ -399,7 +399,7 @@ func (f *uploadTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 		f.addRecord(req.Space, req.Repo, req.Collection, req.RKey, req.Record)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"uri": fmt.Sprintf("at:space/%s/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
+			"uri": fmt.Sprintf("at://%s/space/%s/%s/%s", req.Space, req.Repo, req.Collection, req.RKey),
 			"cid": "cid-" + req.RKey,
 		})
 	case "/xrpc/com.atproto.repo.getRecord":
@@ -461,7 +461,7 @@ func newUploadFixture(t *testing.T, expiresIn time.Duration) *uploadFixture {
 	pds, srv := newUploadTestPDS(t)
 	viewer := pds.registerDID("viewer")
 	peer := pds.registerDID("peer")
-	conv := "at:space/" + viewer + "/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
+	conv := "at://" + viewer + "/space/" + waffle.SpaceType + "/3k7x2ab3cd4ef"
 	pds.setMembers(conv, []spaces.Member{
 		{DID: viewer, Read: true, Write: true},
 		{DID: peer, Read: true, Write: true},

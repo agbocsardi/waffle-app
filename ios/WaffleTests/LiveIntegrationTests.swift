@@ -165,7 +165,7 @@ struct LiveIntegrationTests {
         await #expect(throws: CoreError.self) {
             _ = try await core.addDemoLocalWaffle(
                 viewerDID: did,
-                conversationID: "at:space/did:plc:x/app.sippy.temp.conversation/123",
+                conversationID: "at://did:plc:x/space/app.sippy.temp.conversation/123",
                 localPath: "/tmp/test.mp4",
                 now: .now,
                 tz: "UTC",

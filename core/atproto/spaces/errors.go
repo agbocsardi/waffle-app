@@ -18,6 +18,8 @@ var (
 	ErrForbidden = errors.New("forbidden")
 	// ErrNotFound means the space, record or blob does not exist.
 	ErrNotFound = errors.New("not found")
+	// ErrUnavailable means the PDS or space service is temporarily unavailable.
+	ErrUnavailable = errors.New("service unavailable")
 )
 
 var forbiddenNames = map[string]struct{}{
@@ -65,6 +67,8 @@ func (e *XRPCError) Is(target error) bool {
 		return e.Status == http.StatusForbidden || forbidden
 	case ErrNotFound:
 		return e.Status == http.StatusNotFound || notFound
+	case ErrUnavailable:
+		return e.Status == http.StatusBadGateway || e.Status == http.StatusServiceUnavailable || e.Status == http.StatusGatewayTimeout
 	}
 	return false
 }

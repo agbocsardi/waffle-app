@@ -18,7 +18,7 @@ func TestCreatePersonalSpace(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotBody)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"space":"at:space/did:plc:alice/app.sippy.temp.personal/self"}`)
+		_, _ = io.WriteString(w, `{"space":"at://did:plc:alice/space/app.sippy.temp.personal/self"}`)
 	}))
 	defer server.Close()
 
@@ -28,7 +28,7 @@ func TestCreatePersonalSpace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreatePersonalSpace: %v", err)
 	}
-	if uri != "at:space/did:plc:alice/app.sippy.temp.personal/self" {
+	if uri != "at://did:plc:alice/space/app.sippy.temp.personal/self" {
 		t.Fatalf("uri = %q", uri)
 	}
 	if gotMethod != http.MethodPost || gotPath != "/xrpc/com.atproto.space.createSpace" {
@@ -51,14 +51,14 @@ func TestPutRecordInSpace(t *testing.T) {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &gotBody)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"uri":"at:space/did:plc:alice/app.sippy.temp.personal/self/did:plc:alice/app.sippy.temp.readState/3k7x","cid":"bafyreiabc"}`)
+		_, _ = io.WriteString(w, `{"uri":"at://did:plc:alice/space/app.sippy.temp.personal/self/did:plc:alice/app.sippy.temp.readState/3k7x","cid":"bafyreiabc"}`)
 	}))
 	defer server.Close()
 
 	client := &Client{HTTP: server.Client()}
 	acct := Account{DID: "did:plc:alice", PDS: server.URL, AccessJWT: "tok"}
 	ref, err := client.PutRecord(context.Background(), acct,
-		"at:space/did:plc:alice/app.sippy.temp.personal/self",
+		"at://did:plc:alice/space/app.sippy.temp.personal/self",
 		"app.sippy.temp.readState", "3k7x",
 		map[string]any{"$type": "app.sippy.temp.readState", "lastSeenAt": "2026-12-17T18:00:00Z"},
 	)
@@ -74,7 +74,7 @@ func TestPutRecordInSpace(t *testing.T) {
 	if gotBody["repo"] != "did:plc:alice" || gotBody["rkey"] != "3k7x" || gotBody["collection"] != "app.sippy.temp.readState" {
 		t.Fatalf("body = %v", gotBody)
 	}
-	if _, err := client.PutRecord(context.Background(), acct, "at:space/x/y/z", "col", "", map[string]any{}); err == nil {
+	if _, err := client.PutRecord(context.Background(), acct, "at://x/space/y/z", "col", "", map[string]any{}); err == nil {
 		t.Fatal("PutRecord accepted empty rkey")
 	}
 }

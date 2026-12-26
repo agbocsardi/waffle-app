@@ -98,7 +98,7 @@ Names shown under `app.sippy.temp.*` until the production domain is bought.
   `com.atproto.personalspace.policy` (readable only by the account owner).
 - Collections syncing across iOS, Android, web, and alt clients:
   - `app.sippy.temp.bookmark` (`key: "tid"`): cold membership record — `space`
-    (required `at:space/...` URI), `joinedAt` (required datetime), and optional
+    (required `at://.../space/...` URI), `joinedAt` (required datetime), and optional
     prefs (`muted`, `archived`, default `false`).
   - `app.sippy.temp.readState` (`key: "tid"`): hot unread cursor sharing the
     same `rkey` as its `bookmark` — `lastSeenAt` (required datetime). Orphaned

@@ -42,7 +42,8 @@ const (
 	nsidPutRecord      = "com.atproto.space.putRecord"
 	nsidDeleteRecord   = "com.atproto.space.deleteRecord"
 
-	spaceURIPrefix       = "at:space/"
+	spaceURIPrefix       = "at://"
+	spaceURISegment      = "space"
 	membersSpaceType     = "org.atgrp.members"
 	membershipCollection = "org.atgrp.membership"
 	membershipType       = "org.atgrp.membership"
@@ -613,29 +614,22 @@ func hostOrigin(raw string) (string, error) {
 	return "https://" + u.Host, nil
 }
 
-// spaceURI builds at:space/<owner>/<type>/<key>.
+// spaceURI builds at://<owner>/space/<type>/<key>.
 func spaceURI(ownerDID, spaceType, key string) string {
-	return spaceURIPrefix + ownerDID + "/" + spaceType + "/" + key
+	return spaceURIPrefix + ownerDID + "/" + spaceURISegment + "/" + spaceType + "/" + key
 }
 
-// canonicalGroupSpaceURI accepts both at:space/<owner>/<type>/<key> and
-// at://<owner>/space/<type>/<key> spellings and returns the canonical form.
+// canonicalGroupSpaceURI validates at://<owner>/space/<type>/<key> and returns
+// its canonical form.
 func canonicalGroupSpaceURI(raw string) (string, bool) {
-	if strings.HasPrefix(raw, spaceURIPrefix) {
-		parts := strings.Split(strings.TrimPrefix(raw, spaceURIPrefix), "/")
-		if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
-			return "", false
-		}
-		return spaceURI(parts[0], parts[1], parts[2]), true
+	if !strings.HasPrefix(raw, spaceURIPrefix) {
+		return "", false
 	}
-	if strings.HasPrefix(raw, "at://") {
-		parts := strings.Split(strings.TrimPrefix(raw, "at://"), "/")
-		if len(parts) != 4 || parts[0] == "" || parts[1] != "space" || parts[2] == "" || parts[3] == "" {
-			return "", false
-		}
-		return spaceURI(parts[0], parts[2], parts[3]), true
+	parts := strings.Split(strings.TrimPrefix(raw, spaceURIPrefix), "/")
+	if len(parts) != 4 || parts[0] == "" || parts[1] != spaceURISegment || parts[2] == "" || parts[3] == "" {
+		return "", false
 	}
-	return "", false
+	return spaceURI(parts[0], parts[2], parts[3]), true
 }
 
 const (
