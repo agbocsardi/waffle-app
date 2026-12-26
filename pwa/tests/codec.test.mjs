@@ -29,7 +29,6 @@ for (const [engine, force] of [
       const data = await page.evaluate(
         async ({ source, force }) => {
           const { call, encode } = await import('/core.js')
-          const start = performance.now()
           const file = new Blob([Uint8Array.from(atob(source), (c) => c.charCodeAt(0))], {
             type: 'video/mp4',
           })
@@ -40,7 +39,6 @@ for (const [engine, force] of [
             force,
             true,
           )
-          const encoded = performance.now()
           if (!force) {
             const copied = await encode(
               new Blob(parts),
@@ -64,7 +62,6 @@ for (const [engine, force] of [
           const plain = []
           for (const [i, part] of sealed.entries())
             plain.push(await call('open', { record, key, index: i - 1 }, part))
-          const opened = performance.now()
           const movie = await new Promise((resolve) => {
             const r = new FileReader()
             r.onload = () => resolve(r.result.split(',')[1])
@@ -75,8 +72,6 @@ for (const [engine, force] of [
             sizes: plain.map((p) => p.length),
             software,
             durations,
-            encodeMs: Math.round(encoded - start),
-            cryptoAndLoadMs: Math.round(opened - encoded),
           }
         },
         { source: readFileSync('../fixtures/videos/demo/anna.mp4', 'base64'), force },

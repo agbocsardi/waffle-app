@@ -46,18 +46,15 @@ async function played(page, after = 0) {
 for (const engine of [chromium, webkit]) {
   test(engine.name() + ' plays and seeks in the native encrypted fixture', async (t) => {
     const { page } = await open(t, engine)
-    const start = Date.now()
     await page.click('#demo')
     assert.equal(await page.locator('video').evaluate((v) => v.controls), true)
     await played(page)
-    const first = Date.now()
     for (const pos of [29, 3, 14]) {
       await page.locator('video').evaluate((v, p) => {
         v.currentTime = p
       }, pos)
       await played(page, pos + 0.1)
     }
-    console.log({ firstMs: first - start, threeSeeksMs: Date.now() - first })
     await page.click('#back')
   })
 }
@@ -425,15 +422,13 @@ test('product guidelines: Open Graph tags, handle typeahead, and encrypted capti
   // 3. Encrypted captions rendered during playback and toggleable
   await page.addInitScript(() => {
     window.SpeechRecognition = class {
-      start() {
-        setTimeout(() => {
-          this.onresult?.({
-            resultIndex: 0,
-            results: [{ isFinal: true, 0: { transcript: 'coffee is ready on the table' } }],
-          })
-        }, 400)
+      start() {}
+      stop() {
+        this.onresult?.({
+          resultIndex: 0,
+          results: [{ isFinal: true, 0: { transcript: 'coffee is ready on the table' } }],
+        })
       }
-      stop() {}
     }
   })
   await page.reload()
