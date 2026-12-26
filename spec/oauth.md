@@ -72,7 +72,7 @@ iOS, custom-scheme callback:
   "redirect_uris": ["app.waffle.ios:/oauth/callback"],
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],
-  "scope": "atproto transition:generic",
+  "scope": "atproto include:app.sippy.temp.authBasic blob:application/octet-stream",
   "token_endpoint_auth_method": "none",
   "application_type": "native",
   "dpop_bound_access_tokens": true
@@ -92,7 +92,7 @@ variant keeps one origin for both platforms:
   "dpop_bound_access_tokens": true,
   "grant_types": ["authorization_code", "refresh_token"],
   "response_types": ["code"],
-  "scope": "atproto transition:generic"
+  "scope": "atproto include:app.sippy.temp.authBasic blob:application/octet-stream"
 }
 ```
 
@@ -107,7 +107,7 @@ Field requirements [OAuth §Client ID Metadata Document]:
 | `redirect_uris` | one, see §3 | at least one required |
 | `grant_types` | `authorization_code`, `refresh_token` | refresh is declared only if used, and Waffle uses it |
 | `response_types` | `["code"]` | only the authorization-code grant exists |
-| `scope` | `atproto transition:generic` (dev) or `atproto include:<ns>.authBasic blob:application/octet-stream` (prod) | `atproto` is required; `transition:generic` is used only until `_lexicon` DNS records are published on the production domain, then replaced via `oauth.ScopeForPermissionSet` [OAuth §Authorization Scopes] |
+| `scope` | `atproto include:<ns>.authBasic blob:application/octet-stream` (current draft NSID: `app.sippy.temp.authBasic`) | `atproto` is required; `include:` selects the permission set, and blob uploads need a separate `blob:` scope because permission sets cannot contain blob permissions. `transition:generic` grants no Spaces permissions [OAuth §Authorization Scopes, §Transitional Scopes; Permissions §Space]. The authorization server rejects a PAR whose scope is not declared here or whose permission-set/space lexicons cannot be resolved, so the hosted metadata and app config change together |
 | `client_name`, `client_uri` | optional, `client_uri` must share the `client_id` hostname | may be hidden by servers for untrusted clients [OAuth §Security Considerations] |
 | `jwks`, `jwks_uri`, `token_endpoint_auth_signing_alg` | absent | confidential-client only; `none` is never valid as a signing alg |
 

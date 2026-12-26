@@ -427,6 +427,13 @@ func TestStartFailures(t *testing.T) {
 			want: "invalid_request",
 		},
 		{
+			name: "server rejects the scope",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_scope", "error_description": "scope not declared"})
+			},
+			want: "invalid_scope",
+		},
+		{
 			name: "missing request_uri",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, http.StatusCreated, map[string]any{"expires_in": 60})

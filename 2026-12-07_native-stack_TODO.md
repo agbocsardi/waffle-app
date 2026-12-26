@@ -27,7 +27,7 @@
 - [x] Draft lexicons under `app.waffle.temp.*` (`lexicons/`, `spec/lexicon.md`), lint-clean
 - [x] Lexicon open questions settled (`spec/lexicon.md`): unified `conversation` (`tid`) + `personal` (`literal:self`) spaces, shared latest-wins `settings`, E2EE-only stable `video`, open PQ `key` union, encrypted `metadata` transcript blob, dropped `reaction` from v1, optional public `declaration` + `memberKey` (only real-device size confirmation & PDS blob GC remain)
 - [x] Port `core/waffle` to the `temp` video shape (media union)
-- [ ] Switch apps to the permission-set scope
+- [x] Switch apps to the permission-set scope (`include:app.sippy.temp.authBasic` + `blob:`)
 - [x] Wire iOS sign-in: Secure Enclave DPoP key, ASWebAuthenticationSession + `io.github.agbocsardi` scheme, Keychain session
 - [ ] Buy production domain (marque.at), move metadata + app links, iOS universal link (needs paid Apple account)
 - [x] Port conversation/feed/invite rules into `core/waffle` + `spec/conversations.md`

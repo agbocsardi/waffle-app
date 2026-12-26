@@ -79,7 +79,7 @@ actor AuthService {
             return client
         }
         var error: NSError?
-        guard let created = MobileNewOAuthClient(OAuthConfig.clientID, OAuthConfig.redirectURI, &error) else {
+        guard let created = MobileNewOAuthClientWithScope(OAuthConfig.clientID, OAuthConfig.redirectURI, OAuthConfig.scope, &error) else {
             throw AuthError.failed(error?.localizedDescription ?? "Could not create the OAuth client.")
         }
         client = created

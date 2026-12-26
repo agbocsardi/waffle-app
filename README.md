@@ -39,12 +39,12 @@ Sign-in is the AT Protocol OAuth flow of `spec/oauth.md`: a Custom Tab to the
 account's PDS, an app-link callback into `MainActivity`, and an encrypted session
 next to a per-login DPoP key in AndroidKeyStore.
 
-`android/app/src/main/java/app/waffle/android/auth/OAuthConfig.kt` holds the two
-OAuth strings (client metadata URL and redirect), and the app-link intent filter
-in `AndroidManifest.xml` repeats the redirect's host and path. Both must match
-`https://agbocsardi.github.io/waffle/oauth/android/client-metadata.json` and its
-redirect; moving to the production domain is one edit there plus the hosted
-files.
+`android/app/src/main/java/app/waffle/android/auth/OAuthConfig.kt` holds the three
+OAuth values (client metadata URL, redirect and scope), and the app-link intent
+filter in `AndroidManifest.xml` repeats the redirect's host and path. All three
+must match `https://agbocsardi.github.io/waffle/oauth/android/client-metadata.json`
+(as `client_id`, `redirect_uris` and `scope`); moving to the production domain
+is one edit there plus the hosted files.
 
 On an emulator or device, check that Android verified the callback link (it
 needs network and the debug keystore's key in
