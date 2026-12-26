@@ -33,6 +33,14 @@ struct ConversationView: View {
         .background(Theme.paper)
         .navigationTitle(conversation.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                ShareLink(item: conversation.id) {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Share invite")
+            }
+        }
         .task(id: conversation.id) {
             guard await store.refreshDetail(conversation.id) else {
                 status = store.details[conversation.id] == nil
