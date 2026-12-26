@@ -68,6 +68,9 @@ func TestRound3LeaveAtgrpCacheFailureRetryReconciles(t *testing.T) {
 			session := round3Session(viewer, srv.URL, "tok:"+viewer, time.Hour)
 			client := newRound3WaffleClient(t, srv, session, newPlatformSigner(t), nil, cacheDir)
 			defer client.Close()
+			if err := client.SetGroupHost(srv.URL); err != nil {
+				t.Fatalf("SetGroupHost: %v", err)
+			}
 
 			accepted, err := client.Accept(conv)
 			if err != nil {
@@ -124,6 +127,9 @@ func TestRound3LeaveDoesNotReconcileWhileStillMember(t *testing.T) {
 	cacheDir := t.TempDir()
 	client := newRound3WaffleClient(t, srv, round3Session(viewer, srv.URL, "tok:"+viewer, time.Hour), newPlatformSigner(t), nil, cacheDir)
 	defer client.Close()
+	if err := client.SetGroupHost(srv.URL); err != nil {
+		t.Fatalf("SetGroupHost: %v", err)
+	}
 	if _, err := client.Accept(conv); err != nil {
 		t.Fatalf("Accept: %v", err)
 	}
@@ -712,9 +718,9 @@ func TestRound3Upload401InvalidTokenBoundedRefreshAndReauth(t *testing.T) {
 	})
 }
 
-// Finding 6 (upload path): PrepareSend resolves an atgrp group host even when
-// SetGroupHost was never called and includes authoritative members' keys.
-func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
+// Finding 6 (upload path): PrepareSend discovers authoritative group members'
+// keys when SetGroupHost matches the group owner DID's resolved host.
+func TestRound3PrepareSendResolvesMatchingConfiguredGroupHost(t *testing.T) {
 	f, srv := newSyncTestPDS(t)
 	viewer := f.registerDID("viewer")
 	peer := f.registerDID("peer")
@@ -755,10 +761,13 @@ func TestRound3PrepareSendResolvesGroupHostWithoutConfiguredHost(t *testing.T) {
 	}
 	mgr.coord.now = mobileTestClock
 	defer mgr.Close()
+	if err := mgr.SetGroupHost(srv.URL); err != nil {
+		t.Fatalf("SetGroupHost: %v", err)
+	}
 	// No keyring attached: success proves the remote member's key was discovered.
 	jobID, err := mgr.PrepareSend(conv, writeUploadStaging(t, []byte("init"), [][]byte{[]byte("seg0")}, []int64{6000}), 0, 0, nil)
 	if err != nil {
-		t.Fatalf("PrepareSend without configured group host: %v", err)
+		t.Fatalf("PrepareSend with matching configured group host: %v", err)
 	}
 	if jobID == "" || mgr.PendingUploads().Len() != 1 {
 		t.Fatalf("prepare result job=%q pending=%d", jobID, mgr.PendingUploads().Len())

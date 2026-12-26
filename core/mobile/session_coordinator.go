@@ -90,20 +90,25 @@ func (sc *SessionCoordinator) groupClient(host string) *groups.Client {
 	return &groups.Client{HTTP: sc.httpClient, Spaces: sc.pds, Host: host}
 }
 
-// groupClientFor builds an atgrp client for configuredHost, or resolves the
-// owner's host when configuredHost is empty.
+// groupClientFor builds an atgrp client for configuredHost only when
+// configuredHost is set and ownerDID resolves to that host. It returns
+// (nil, nil) when no group host is configured or ownerDID belongs to another
+// host, so callers make zero org.atgrp calls against plain PDSes.
 func (sc *SessionCoordinator) groupClientFor(ctx context.Context, configuredHost, ownerDID string) (*groups.Client, error) {
-	if configuredHost != "" {
-		return sc.groupClient(configuredHost), nil
+	if configuredHost == "" {
+		return nil, nil
 	}
 	if sc.pds == nil || sc.pds.Resolve == nil {
 		return nil, waffle.ErrGroupHostRequired
 	}
 	origin, err := sc.pds.Resolve(ctx, ownerDID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", waffle.ErrGroupHostRequired, err)
+		return nil, fmt.Errorf("%w: %w", waffle.ErrGroupHostRequired, err)
 	}
-	return sc.groupClient(origin), nil
+	if !waffle.SameHostOrigin(origin, configuredHost) {
+		return nil, nil
+	}
+	return sc.groupClient(configuredHost), nil
 }
 
 // syncEngine builds a sync engine over the coordinator's space client and,

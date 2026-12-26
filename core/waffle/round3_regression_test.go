@@ -300,9 +300,9 @@ func TestRound3CanonicalizationAcrossLifecycleAndAAD(t *testing.T) {
 }
 
 // Findings 5, 6, 11: declaration fetch failures fail closed; atgrp authority is
-// resolved from the owner DID without a configured group host; genuinely
-// unavailable authority returns ErrGroupHostRequired; forbidden maps to
-// ErrPermissionDenied.
+// resolved when an explicitly configured group host matches the owner DID's
+// resolved host; unresolvable authority with a configured host returns
+// ErrGroupHostRequired; forbidden maps to ErrPermissionDenied.
 func TestRound3ActiveMemberKeysAuthorityAndFailClosed(t *testing.T) {
 	s, srv := newStatefulTestServer(t)
 	ctx := context.Background()
@@ -369,34 +369,35 @@ func TestRound3ActiveMemberKeysAuthorityAndFailClosed(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// Lazy engine without Groups still resolves authoritative group roles/members.
-	lazy := NewSyncEngine(pds, nil, testSpaceSigner(t))
-	if _, err := lazy.RenameConversation(ctx, s.account(alice, srv), atgrpSpace, "Resolved", nil); err != nil {
-		t.Fatalf("owner Rename without configured host: %v", err)
+	// Configured group host matching owner DID resolves authoritative group
+	// roles/members (including carol beyond partial hints).
+	if _, err := engine.RenameConversation(ctx, s.account(alice, srv), atgrpSpace, "Resolved", nil); err != nil {
+		t.Fatalf("owner Rename with matching configured host: %v", err)
 	}
-	if err := lazy.InviteMember(ctx, s.account(alice, srv), atgrpSpace, "did:plc:dave"); err != nil {
-		t.Fatalf("owner Invite without configured host: %v", err)
+	if err := engine.InviteMember(ctx, s.account(alice, srv), atgrpSpace, "did:plc:dave"); err != nil {
+		t.Fatalf("owner Invite with matching configured host: %v", err)
 	}
 	// Only a partial hint is supplied; authoritative group membership must still
 	// include carol's key.
-	keys, err = lazy.ActiveMemberKeys(ctx, s.account(alice, srv), atgrpSpace, []string{alice, bob})
+	keys, err = engine.ActiveMemberKeys(ctx, s.account(alice, srv), atgrpSpace, []string{alice, bob})
 	if err != nil {
-		t.Fatalf("lazy ActiveMemberKeys: %v", err)
+		t.Fatalf("configured-host ActiveMemberKeys: %v", err)
 	}
 	byDID := map[string]bool{}
 	for _, k := range keys {
 		byDID[k.DID] = true
 	}
 	if !byDID[bob] || !byDID[carol] {
-		t.Fatalf("lazy ActiveMemberKeys = %+v, want bob+carol authoritative members", keys)
+		t.Fatalf("configured-host ActiveMemberKeys = %+v, want bob+carol authoritative members", keys)
 	}
-	// Member accept works through lazy group authority too.
-	if _, err := lazy.AcceptInvitation(ctx, s.account(bob, srv), atgrpSpace); err != nil {
-		t.Fatalf("member Accept without configured host: %v", err)
+	// Member accept works through matching configured group authority too.
+	if _, err := engine.AcceptInvitation(ctx, s.account(bob, srv), atgrpSpace); err != nil {
+		t.Fatalf("member Accept with matching configured host: %v", err)
 	}
-	// No resolver means the group host cannot be resolved: explicit actionable error.
+	// Configured group host without a DID resolver cannot verify host match:
+	// explicit actionable error.
 	noResolvePDS := &spaces.Client{HTTP: srv.Client()}
-	unavailable := NewSyncEngine(noResolvePDS, nil, testSpaceSigner(t))
+	unavailable := NewSyncEngine(noResolvePDS, grpClient, testSpaceSigner(t))
 	if _, err := unavailable.ActiveMemberKeys(ctx, s.account(alice, srv), atgrpSpace, nil); !errors.Is(err, ErrGroupHostRequired) {
 		t.Fatalf("unavailable ActiveMemberKeys err = %v, want ErrGroupHostRequired", err)
 	}
@@ -407,10 +408,10 @@ func TestRound3ActiveMemberKeysAuthorityAndFailClosed(t *testing.T) {
 	s.mu.Lock()
 	s.getGroupForbidden = true
 	s.mu.Unlock()
-	if _, err := lazy.RenameConversation(ctx, s.account(alice, srv), atgrpSpace, "X", nil); !errors.Is(err, ErrPermissionDenied) {
+	if _, err := engine.RenameConversation(ctx, s.account(alice, srv), atgrpSpace, "X", nil); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("forbidden Rename err = %v, want ErrPermissionDenied", err)
 	}
-	if _, err := lazy.ActiveMemberKeys(ctx, s.account(alice, srv), atgrpSpace, nil); !errors.Is(err, ErrPermissionDenied) {
+	if _, err := engine.ActiveMemberKeys(ctx, s.account(alice, srv), atgrpSpace, nil); !errors.Is(err, ErrPermissionDenied) {
 		t.Fatalf("forbidden ActiveMemberKeys err = %v, want ErrPermissionDenied", err)
 	}
 	s.mu.Lock()

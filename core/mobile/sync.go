@@ -896,26 +896,35 @@ func (c *WaffleClient) Leave(conversationID string) error {
 			if !(errors.Is(err, waffle.ErrPermissionDenied) && validSpace && cachedConv != nil && ownerDID != r.account.DID) {
 				return err
 			}
-			// Verify we are not an atgrp owner/admin before reconciling. A
-			// forbidden or not-found lookup means the viewer is no longer a
-			// member (or the group is gone), so the stale cache entry is safe
-			// to drop; other lookup errors fail closed.
+			// Verify we are not an atgrp owner/admin before reconciling. When
+			// no group host is configured or ownerDID resolves to another host,
+			// the space is a plain simplespace (and ownerDID != viewer already
+			// proves the viewer is not the owner), so no org.atgrp call is made.
+			// On a matching configured group host, a forbidden or 404/501 lookup
+			// means the viewer is no longer a member (or the group is gone);
+			// other lookup errors fail closed.
 			grp, gerr := r.groupClientFor(ctx, ownerDID)
 			if gerr != nil {
 				return err
 			}
-			info, gerr := grp.GetGroup(ctx, r.account, ownerDID)
-			if gerr == nil {
-				// Any active role means the remote leave/removal did not
-				// actually complete; only an empty role list is the
-				// retry-after-remote-success state safe to reconcile.
-				for _, role := range info.ViewerRoles {
-					if strings.TrimSpace(role) != "" {
+			if grp != nil {
+				info, gerr := grp.GetGroup(ctx, r.account, ownerDID)
+				if gerr == nil {
+					// Any active role means the remote leave/removal did not
+					// actually complete; only an empty role list is the
+					// retry-after-remote-success state safe to reconcile.
+					for _, role := range info.ViewerRoles {
+						if strings.TrimSpace(role) != "" {
+							return err
+						}
+					}
+				} else {
+					var xerr *spaces.XRPCError
+					notFound := errors.As(gerr, &xerr) && (xerr.Status == http.StatusNotFound || xerr.Status == http.StatusNotImplemented)
+					if !errors.Is(gerr, spaces.ErrForbidden) && !notFound {
 						return err
 					}
 				}
-			} else if !errors.Is(gerr, spaces.ErrForbidden) && !errors.Is(gerr, spaces.ErrNotFound) {
-				return err
 			}
 		}
 		return c.store.RemoveConversation(conversationID)

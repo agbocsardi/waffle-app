@@ -311,18 +311,24 @@ canonicalize a space URI returned by `CreateSpace` before validating it.
   are ignored in favor of the bookmark matched by canonical space. An atgrp
   Leave retry after a local cache write failure reconciles the stale cache
   entry only after confirming the viewer has no active role left (empty role
-  list, or a 403/404 group lookup); an owner, admin, or member role preserves
-  the local conversation.
+  list, or a 403/404/501 group lookup on the matching configured group host);
+  an owner, admin, or member role preserves the local conversation. When no
+  group host is configured or the owner DID resolves to another host, no
+  `org.atgrp` call is made.
   (`simplespace` `removeMember` is owner-only, so leaving removes the
   conversation from the viewer's account across their devices.)
-- Atgrp group-owned conversations resolve authority from the configured group
-  host or, when none is configured, from the owner DID's resolved host. Plain
-  PDS group probes that answer not-found or unsupported-method (including
-  `GroupNotFound`, `XRPCNotSupported`, generic 404/501) use user-owned
-  simplespace rules; an unreachable/unresolvable group host returns an
-  explicit `ErrGroupHostRequired` (`IsGroupHostRequired`), never a user-owned
-  fallback. Forbidden group/space credential errors wrap `ErrPermissionDenied`;
-  atgrp authority resolution and `Accept` fail closed on credential or settings
+- Atgrp group-owned conversations only probe an explicitly configured group
+  host (`SetGroupHost`), and only when the owner DID resolves to that host.
+  When no group host is configured, or when the owner DID resolves to a
+  different host (such as a plain user PDS), the client uses user-owned
+  simplespace rules with zero `org.atgrp` calls. On a genuine group lookup
+  against the matching configured group host, only HTTP `404` and `501` are
+  treated as non-group (falling back to user-owned simplespace rules); auth
+  failures (`400 InvalidToken`, `401`), forbidden responses (`403`, wrapped in
+  `ErrPermissionDenied`), upstream `5xx` responses, and DID-resolution failures
+  fail closed and propagate (`ErrGroupHostRequired` / `IsGroupHostRequired`
+  wrapping the underlying error) rather than downgrading into "not a group".
+  Atgrp authority resolution and `Accept` fail closed on credential or settings
   read errors instead of faking access. `Sync` skips one forbidden group
   authority rather than aborting other bookmarks. For user-owned simplespace
   groups, non-owner membership discovery remains limited to known/cached
@@ -331,7 +337,8 @@ canonicalize a space URI returned by `CreateSpace` before validating it.
 - `ActiveMemberKeys` fails closed on declaration fetch/validation errors
   (only an explicit not-found or a valid record with no usable key skips a
   member) and uses the authoritative group member list rather than partial
-  hints when an atgrp group host is resolvable.
+  hints when an explicitly configured atgrp group host matches the owner DID's
+  resolved host.
 
 **Protocol-blocked operations:** Serverless ATProto Spaces (`simplespace`) has
 no inbound invitation inbox or "spaces shared with me" discovery endpoint, and

@@ -51,6 +51,9 @@ type statefulTestServer struct {
 	createSpaceAtURI    bool
 	getGroupForbidden   bool
 	getGroup500         bool
+	getGroupCalls       int
+	getGroupStatus      int
+	getGroupErrorName   string
 	groupNotFoundName   string
 	denySpaceCredential map[string]bool
 	atgrpCreateSpaceAlt bool
@@ -159,6 +162,9 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		caller := s.tokenDID(r)
 		gid := r.URL.Query().Get("group")
 		s.mu.Lock()
+		s.getGroupCalls++
+		forcedStatus := s.getGroupStatus
+		forcedErrName := s.getGroupErrorName
 		forbidden := s.getGroupForbidden
 		fail500 := s.getGroup500
 		notFoundName := s.groupNotFoundName
@@ -169,6 +175,14 @@ func (s *statefulTestServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		sp := append([]string(nil), s.atgrpSpaces[gid]...)
 		s.mu.Unlock()
+		if forcedStatus != 0 {
+			body := map[string]any{}
+			if forcedErrName != "" {
+				body["error"] = forcedErrName
+			}
+			write(forcedStatus, body)
+			return
+		}
 		if forbidden {
 			write(http.StatusForbidden, map[string]any{"error": "Forbidden"})
 			return

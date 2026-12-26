@@ -64,6 +64,9 @@ type syncTestPDS struct {
 	rejectRefresh     bool
 	refreshTokenUsed  string
 	createdRecordBody []byte
+	getGroupCalls     int
+	getGroupStatus    int
+	getGroupErrorName string
 
 	didFor  func(string) string
 	pathFor func(string) string
@@ -252,6 +255,9 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		caller := f.tokenDID(r)
 		gid := r.URL.Query().Get("group")
 		f.mu.Lock()
+		f.getGroupCalls++
+		forcedStatus := f.getGroupStatus
+		forcedErrName := f.getGroupErrorName
 		rolesByUser, ok := f.groupRoles[gid]
 		var roles []string
 		if ok {
@@ -259,6 +265,14 @@ func (f *syncTestPDS) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		forbiddenExmember := f.groupForbiddenExmember
 		f.mu.Unlock()
+		if forcedStatus != 0 {
+			body := map[string]any{}
+			if forcedErrName != "" {
+				body["error"] = forcedErrName
+			}
+			writeJSONResp(forcedStatus, body)
+			return
+		}
 		if !ok {
 			writeJSONResp(http.StatusNotFound, map[string]any{"error": "GroupNotFound"})
 			return
