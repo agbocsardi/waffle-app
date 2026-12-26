@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"tangled.org/agbocsardi.com/sippy/core/atproto/dpop"
-	"tangled.org/agbocsardi.com/sippy/core/atproto/groups"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/httpsig"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/oauth"
 	"tangled.org/agbocsardi.com/sippy/core/atproto/spaces"
@@ -301,15 +300,7 @@ func (m *UploadManager) PrepareSend(conversationID, stagingDir string, aspectW, 
 	)
 	err := m.coord.retrySpaces(ctx, m.listener, func(current spaces.Account) error {
 		acct = current
-		var grpClient *groups.Client
-		if groupHost != "" {
-			grpClient = &groups.Client{
-				HTTP:   m.coord.httpClient,
-				Spaces: m.coord.pds,
-				Host:   groupHost,
-			}
-		}
-		engine := waffle.NewSyncEngine(m.coord.pds, grpClient, m.spaceSigner)
+		engine := m.coord.syncEngine(groupHost, m.spaceSigner)
 		var kerr error
 		recipients, kerr = engine.ActiveMemberKeys(ctx, current, conversationID, m.cachedMemberHints(conversationID, current.DID))
 		return kerr
@@ -459,7 +450,7 @@ func (m *UploadManager) UploadRequest(uploadID string) (*HTTPRequest, error) {
 	default:
 		return nil, fmt.Errorf("mobile: upload %q has unknown step kind %q", uploadID, step.Kind)
 	}
-	proof, err := m.coord.prover.Proof(http.MethodPost, endpoint, m.coord.prover.Nonce(origin), accessToken)
+	proof, err := m.coord.dpopProof(http.MethodPost, endpoint, origin, accessToken)
 	if err != nil {
 		return nil, fmt.Errorf("mobile: build upload DPoP proof: %w", err)
 	}

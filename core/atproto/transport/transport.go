@@ -92,10 +92,10 @@ func newClient(opts Options, h hooks) (*http.Client, error) {
 		IdleConnTimeout:       idleConnTimeout,
 	}
 
-	router := &routingTransport{direct: direct}
+	var proxy http.RoundTripper
 	if proxyURL != nil {
 		proxyDialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
-		router.proxy = &http.Transport{
+		proxy = &http.Transport{
 			Proxy:                 http.ProxyURL(proxyURL),
 			DialContext:           proxyDialer.DialContext,
 			TLSClientConfig:       &tls.Config{RootCAs: caPool, MinVersion: tls.VersionTLS12},
@@ -106,7 +106,7 @@ func newClient(opts Options, h hooks) (*http.Client, error) {
 	}
 
 	return &http.Client{
-		Transport: router,
+		Transport: newRoutingTransport(direct, proxy),
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -180,6 +180,12 @@ func trustCAPEM(pemBytes []byte, label string) (*x509.CertPool, error) {
 type routingTransport struct {
 	direct http.RoundTripper
 	proxy  http.RoundTripper // nil when no proxy is configured
+}
+
+func newRoutingTransport(direct, proxy http.RoundTripper) *routingTransport {
+	t := &routingTransport{direct: direct}
+	t.proxy = proxy
+	return t
 }
 
 func (t *routingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
