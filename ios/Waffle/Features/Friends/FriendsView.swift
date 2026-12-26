@@ -6,6 +6,7 @@ struct FriendsView: View {
     @Binding var tab: AppTab
     @Environment(WaffleStore.self) private var store
     @State private var showInvite = false
+    @State private var openedConversation: Conversation?
 
     var body: some View {
         NavigationStack {
@@ -43,6 +44,9 @@ struct FriendsView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.Today.paper)
             .navigationTitle("Friends")
+            .navigationDestination(item: $openedConversation) { conversation in
+                ConversationView(conversation: conversation, tab: $tab)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -55,7 +59,9 @@ struct FriendsView: View {
             }
         }
         .sheet(isPresented: $showInvite) {
-            InviteSheet()
+            InviteSheet { conversation in
+                openedConversation = conversation
+            }
         }
     }
 

@@ -236,6 +236,55 @@ actor WaffleCore {
         guard myGen == openGeneration else { throw CancellationError() }
     }
 
+    /// Starts or reuses the single 1:1 conversation through the core's
+    /// authoritative `StartDirect` deduplication and returns its view plus a
+    /// fresh cache snapshot.
+    func startDirect(
+        viewerDID: String,
+        handleOrDID: String,
+        now: Date,
+        tz: String,
+        detailIDs: [String]
+    ) async throws -> ConversationInvitationResult {
+        try requireViewer(viewerDID)
+        let myGen = openGeneration
+        guard case .live = mode, let client else {
+            throw CoreError.unavailable("a direct conversation")
+        }
+        let raw = try await runCoreBlocking(UncheckedBox {
+            try client.startDirect(handleOrDID)
+        })
+        guard myGen == openGeneration else { throw CancellationError() }
+        try requireViewer(viewerDID)
+        let conversation = conversation(raw, client)
+        let snap = try snapshot(viewerDID: viewerDID, now: now, tz: tz, detailIDs: detailIDs)
+        return ConversationInvitationResult(conversation: conversation, snapshot: snap)
+    }
+
+    /// Accepts an out-of-band conversation invitation through the core's
+    /// `Accept` (which verifies real space access before bookmarking it).
+    func accept(
+        viewerDID: String,
+        conversationID: String,
+        now: Date,
+        tz: String,
+        detailIDs: [String]
+    ) async throws -> ConversationInvitationResult {
+        try requireViewer(viewerDID)
+        let myGen = openGeneration
+        guard case .live = mode, let client else {
+            throw CoreError.unavailable("the invitation")
+        }
+        let raw = try await runCoreBlocking(UncheckedBox {
+            try client.accept(conversationID)
+        })
+        guard myGen == openGeneration else { throw CancellationError() }
+        try requireViewer(viewerDID)
+        let conversation = conversation(raw, client)
+        let snap = try snapshot(viewerDID: viewerDID, now: now, tz: tz, detailIDs: detailIDs)
+        return ConversationInvitationResult(conversation: conversation, snapshot: snap)
+    }
+
     /// Syncs the active live account with its PDS and bookmarked conversation
     /// spaces, then reads a fresh snapshot.
     func sync(
@@ -679,6 +728,7 @@ final class WaffleStore {
     private let groupHost: String?
     private let errorClassifier: CoreErrorClassifier
     private let keyBackendFactory: @Sendable (String, WaffleCore) -> any AccountKeyBackend
+    private let conversationBackend: any ConversationInvitationBackend
 
     private(set) var isDemoMode = false
     private(set) var isSyncing = false
@@ -743,15 +793,18 @@ final class WaffleStore {
         errorClassifier: CoreErrorClassifier = .live,
         keyBackendFactory: @escaping @Sendable (String, WaffleCore) -> any AccountKeyBackend = { did, core in
             CoreAccountKeyBackend(core: core, viewerDID: did)
-        }
+        },
+        conversationBackend: (any ConversationInvitationBackend)? = nil
     ) {
         self.preferences = preferences
         self.rootCacheDir = rootCacheDir
-        self.core = WaffleCore(rootCacheDir: rootCacheDir)
+        let core = WaffleCore(rootCacheDir: rootCacheDir)
+        self.core = core
         self.reminderScheduler = reminderScheduler
         self.groupHost = groupHost
         self.errorClassifier = errorClassifier
         self.keyBackendFactory = keyBackendFactory
+        self.conversationBackend = conversationBackend ?? CoreConversationInvitationBackend(core: core)
     }
 
     private var zone: TimeZone { preferences.effectiveTimeZone }
@@ -1349,6 +1402,93 @@ final class WaffleStore {
             await reload()
         } else {
             await sync()
+        }
+    }
+
+    // MARK: - Starting and accepting conversations
+
+    /// Starts or opens the single 1:1 conversation for `handleOrDID` through
+    /// the core's `StartDirect`, then reflects the core snapshot and returns the
+    /// conversation it opened. The app never creates a parallel conversation
+    /// entry, so a repeat start reopens the core's existing 1:1.
+    func startDirect(handleOrDID: String) async -> ConversationOpenOutcome {
+        guard let handle = ConversationInviteInput.handleOrDID(handleOrDID) else {
+            return .failed(ConversationInviteInput.handleHint)
+        }
+        guard !isDemoMode, isLiveOpen, !viewerDID.isEmpty else {
+            return .failed("Sign in to start a conversation.")
+        }
+        let viewer = viewerDID
+        let myGen = lifecycleGeneration
+        let now = Date.now
+        let tz = zone.identifier
+        let detailIDs = Array(details.keys)
+        do {
+            let result = try await conversationBackend.startDirect(
+                viewerDID: viewer,
+                handleOrDID: handle,
+                now: now,
+                tz: tz,
+                detailIDs: detailIDs
+            )
+            guard myGen == lifecycleGeneration, viewer == viewerDID else {
+                return .failed("Account changed while starting the conversation.")
+            }
+            apply(result.snapshot, for: viewer)
+            return .opened(result.conversation)
+        } catch is CancellationError {
+            return .failed("Starting the conversation was cancelled.")
+        } catch {
+            guard myGen == lifecycleGeneration, viewer == viewerDID else {
+                return .failed("Account changed while starting the conversation.")
+            }
+            if errorClassifier.isReauthRequired(error) {
+                await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+                return .failed(AuthError.reauthRequired.localizedDescription)
+            }
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    /// Accepts an out-of-band conversation invitation through the core's
+    /// `Accept`, then reflects the core snapshot and returns the conversation.
+    /// Errors (including permission denied) are shown verbatim.
+    func acceptInvitation(_ raw: String) async -> ConversationOpenOutcome {
+        guard let conversationID = ConversationInviteInput.conversationURI(raw) else {
+            return .failed(ConversationInviteInput.linkHint)
+        }
+        guard !isDemoMode, isLiveOpen, !viewerDID.isEmpty else {
+            return .failed("Sign in to accept an invitation.")
+        }
+        let viewer = viewerDID
+        let myGen = lifecycleGeneration
+        let now = Date.now
+        let tz = zone.identifier
+        let detailIDs = Array(details.keys)
+        do {
+            let result = try await conversationBackend.accept(
+                viewerDID: viewer,
+                conversationID: conversationID,
+                now: now,
+                tz: tz,
+                detailIDs: detailIDs
+            )
+            guard myGen == lifecycleGeneration, viewer == viewerDID else {
+                return .failed("Account changed while accepting the invitation.")
+            }
+            apply(result.snapshot, for: viewer)
+            return .opened(result.conversation)
+        } catch is CancellationError {
+            return .failed("Accepting the invitation was cancelled.")
+        } catch {
+            guard myGen == lifecycleGeneration, viewer == viewerDID else {
+                return .failed("Account changed while accepting the invitation.")
+            }
+            if errorClassifier.isReauthRequired(error) {
+                await onReauthRequired?(AuthError.reauthRequired.localizedDescription)
+                return .failed(AuthError.reauthRequired.localizedDescription)
+            }
+            return .failed(error.localizedDescription)
         }
     }
 

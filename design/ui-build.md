@@ -119,10 +119,14 @@ The Today pilot uses paper, moss actions and a labeled honey New badge in both a
    thumbnail opens the Player for that conversation's unseen waffles.
 6. **Friends**: one row per conversation (avatar or stacked avatars, name,
    "Wednesdays · N weeks" / "Wed & Sun · 5 people", latest thumbnail). A "+"
-   button opens an "Invite by handle" sheet whose button is disabled with
-   "Coming soon".
+   button opens an "Invite" sheet: start a 1:1 by handle or DID through the
+   core's `StartDirect` (reopening the existing conversation when there is
+   one), or paste a shared conversation invite link and accept it through the
+   core's `Accept`. Busy state and errors stay inline; success opens the
+   returned conversation.
 7. **Conversation** (push from Friends): header avatar, name, "Every Wednesday"
-   (plus "· 5:41 pm in Hong Kong" for a direct peer in another zone). Rounds,
+   (plus "· 5:41 pm in Hong Kong" for a direct peer in another zone). A share
+   action hands out the conversation space URI as the invite link. Rounds,
    newest first, labelled "This week" or the date. Direct: theirs and mine side
    by side; mine is a dashed "Your turn" tile (tap to record) when due and
    missing. Group: a row of everyone's waffles for that round. Tapping a waffle
@@ -184,5 +188,5 @@ Media (round 1b):
 
 ## Out of scope
 
-Upload, encryption, the core API, notifications, invites, group management,
-the logo, final copy.
+Upload, encryption, the core API, notifications, group management, the logo,
+final copy.
