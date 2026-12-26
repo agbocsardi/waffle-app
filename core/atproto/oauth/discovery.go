@@ -474,7 +474,7 @@ func (c *Client) validate() error {
 	if c.ResolveDID == nil {
 		return fmt.Errorf("oauth: DID resolver is required: %w", ErrInvalidInput)
 	}
-	if _, _, err := c.Config.endpoints(); err != nil {
+	if _, _, err := configEndpoints(c.Config); err != nil {
 		return err
 	}
 	return nil

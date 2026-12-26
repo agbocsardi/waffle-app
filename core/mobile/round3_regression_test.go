@@ -8,6 +8,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/runtimecfg"
 	"testing"
 	"time"
 
@@ -21,11 +22,11 @@ import (
 
 func newRound3WaffleClient(t *testing.T, srv *httptest.Server, session *Session, signer DPoPSigner, listener Listener, cacheDir string) *WaffleClient {
 	t.Helper()
-	prev := syncHTTPClientBuilder
-	syncHTTPClientBuilder = func(transport.Options) (*http.Client, error) {
+	prev := runtimecfg.SyncClientBuilder
+	runtimecfg.SyncClientBuilder = func(transport.Options) (*http.Client, error) {
 		return srv.Client(), nil
 	}
-	t.Cleanup(func() { syncHTTPClientBuilder = prev })
+	t.Cleanup(func() { runtimecfg.SyncClientBuilder = prev })
 	client, err := NewWaffleClient(session, signer, cacheDir, listener)
 	if err != nil {
 		t.Fatalf("NewWaffleClient: %v", err)

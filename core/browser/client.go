@@ -91,7 +91,7 @@ func NewWithScope(origin, scope string) (*Client, error) {
 	return &Client{auth: auth, pds: spaces.Client{HTTP: h, Resolve: resolver.PDSEndpoint}, clientID: meta.ID, redirect: meta.Redirects[0]}, nil
 }
 
-func (c *Client) Metadata() ([]byte, error) { return c.auth.Config.MetadataDocument() }
+func (c *Client) Metadata() ([]byte, error) { return c.auth.MetadataDocument() }
 
 type Login struct {
 	URL     string

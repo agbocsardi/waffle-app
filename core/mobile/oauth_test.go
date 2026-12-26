@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"tangled.org/agbocsardi.com/sippy/core/mobile/internal/netcfg"
 	"testing"
 	"time"
 
@@ -896,4 +897,37 @@ func TestParseCallbackAcceptsBothRedirectForms(t *testing.T) {
 	if _, err := oauth.ParseCallback("https://agbocsardi.github.io/waffle/oauth/android/callback/extra?code=c&state=s", "https://agbocsardi.github.io/waffle/oauth/android/callback"); err == nil {
 		t.Fatal("parseCallback accepted a longer path")
 	}
+}
+
+func TestNewOAuthClientResolvesTXTThroughTheDeviceResolver(t *testing.T) {
+	t.Cleanup(func() { clearDNSServers(t) })
+
+	client, err := NewOAuthClient(testNativeClient, testRedirectURI)
+	if err != nil {
+		t.Fatalf("NewOAuthClient: %v", err)
+	}
+	if client.oauth.LookupTXT == nil {
+		t.Fatal("the OAuth client does not resolve TXT through the app's DNS servers")
+	}
+
+	var called bool
+	netcfg.SetTXT(func(context.Context, string) ([]string, error) {
+		called = true
+		return nil, errors.New("no record")
+	})
+	if _, err := client.oauth.LookupTXT(context.Background(), "_atproto.bsky.app"); err == nil {
+		t.Fatal("the client did not report the resolver's error")
+	}
+	if !called {
+		t.Fatal("the client ignored the configured resolver")
+	}
+}
+
+func clearDNSServers(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if err := SetDNSServers(""); err != nil {
+			t.Fatalf("clear DNS servers: %v", err)
+		}
+	})
 }

@@ -23,6 +23,7 @@ import (
 	"tangled.org/agbocsardi.com/sippy/core/groupkeys"
 	"tangled.org/agbocsardi.com/sippy/core/media"
 	"tangled.org/agbocsardi.com/sippy/core/snapshot"
+	"tangled.org/agbocsardi.com/sippy/core/waffle/records"
 )
 
 const (
@@ -112,33 +113,10 @@ func personalSpaceURI(did string) string {
 	return "at://" + did + "/space/" + SpaceTypePersonal + "/" + rkeySelf
 }
 
-func validSpaceKey(key string) bool {
-	if len(key) == 0 || len(key) > 512 || key == "." || key == ".." {
-		return false
-	}
-	for i := 0; i < len(key); i++ {
-		c := key[i]
-		ok := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '.' || c == '-' || c == '_' || c == '~' || c == ':'
-		if !ok {
-			return false
-		}
-	}
-	return true
-}
-
 // parseConversationSpace extracts the owner DID and space key from
 // at://<owner>/space/<type>/<key>.
 func parseConversationSpace(uri string) (owner, key string, ok bool) {
-	if strings.HasPrefix(uri, "at://") {
-		parts := strings.Split(strings.TrimPrefix(uri, "at://"), "/")
-		if len(parts) == 4 && IsValidDID(parts[0]) && parts[1] == "space" && parts[2] == SpaceType && validSpaceKey(parts[3]) {
-			return parts[0], parts[3], true
-		}
-	}
-	return "", "", false
+	return records.ParseConversationSpace(uri)
 }
 
 // PersonalSpaceURI returns the canonical personal-space URI for did.
@@ -800,8 +778,8 @@ func validateDownloadBlobRef(ref spaces.BlobRef) error {
 	if err := blob.ValidateCID(ref.Ref.Link); err != nil {
 		return fmt.Errorf("waffle: blob reference: %w", err)
 	}
-	if ref.Size <= 0 || ref.Size > maxSegmentBytes {
-		return fmt.Errorf("waffle: blob size %d is outside (0, %d]", ref.Size, maxSegmentBytes)
+	if ref.Size <= 0 || ref.Size > records.MaxSegmentBytes {
+		return fmt.Errorf("waffle: blob size %d is outside (0, %d]", ref.Size, records.MaxSegmentBytes)
 	}
 	return nil
 }

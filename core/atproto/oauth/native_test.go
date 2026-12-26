@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 )
@@ -73,7 +74,7 @@ func TestMetadataNativeClient(t *testing.T) {
 		}
 	}
 
-	clientID, redirectURI, err := nativeConfig().endpoints()
+	clientID, redirectURI, err := configEndpoints(nativeConfig())
 	if err != nil {
 		t.Fatalf("endpoints: %v", err)
 	}
@@ -188,7 +189,7 @@ func TestMetadataNativeRejectsBadConfig(t *testing.T) {
 			if _, err := test.cfg.MetadataDocument(); !errors.Is(err, ErrInvalidInput) {
 				t.Fatalf("MetadataDocument error = %v, want ErrInvalidInput", err)
 			}
-			if _, _, err := test.cfg.endpoints(); !errors.Is(err, ErrInvalidInput) {
+			if _, _, err := configEndpoints(test.cfg); !errors.Is(err, ErrInvalidInput) {
 				t.Fatalf("endpoints error = %v, want ErrInvalidInput", err)
 			}
 		})
@@ -254,7 +255,7 @@ func TestNativeReverseDomainScheme(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.clientID+" -> "+test.redirect, func(t *testing.T) {
 			cfg := ClientConfig{NativeClientID: test.clientID, NativeRedirectURI: test.redirect}
-			_, redirectURI, err := cfg.endpoints()
+			_, redirectURI, err := configEndpoints(cfg)
 			if test.wantOK {
 				if err != nil || redirectURI != test.redirect {
 					t.Fatalf("endpoints = %q, %v, want %q", redirectURI, err, test.redirect)
@@ -283,4 +284,17 @@ func TestNativeClientRejectsKeyBeforeAnyRequest(t *testing.T) {
 	if got := f.parAttempts.Load(); got != 0 {
 		t.Fatalf("PAR attempts = %d, want none", got)
 	}
+}
+
+func decodeMetadata(t *testing.T, cfg ClientConfig) map[string]any {
+	t.Helper()
+	body, err := cfg.MetadataDocument()
+	if err != nil {
+		t.Fatalf("MetadataDocument: %v", err)
+	}
+	doc := map[string]any{}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("decode metadata: %v", err)
+	}
+	return doc
 }

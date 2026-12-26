@@ -3,10 +3,12 @@ package oauth
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,10 +24,24 @@ import (
 var oauthTestNow = time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 
 const (
-	testDID      = "did:plc:alice123"
-	testClientID = "http://localhost?redirect_uri=http%3A%2F%2F127.0.0.1%3A8080%2Foauth%2Fcallback&scope=atproto+transition%3Ageneric"
-	testScope    = "atproto transition:generic"
+	testDID             = "did:plc:alice123"
+	testClientID        = "http://localhost?redirect_uri=http%3A%2F%2F127.0.0.1%3A8080%2Foauth%2Fcallback&scope=atproto+transition%3Ageneric"
+	testScope           = "atproto transition:generic"
+	testPublicClientURL = "https://waffle.example.com"
+	testClientIDPublic  = testPublicClientURL + "/oauth/client-metadata.json"
+	defaultClientName   = "Sippy"
 )
+
+// testClientKey is a deterministic P-256 identity key (private scalar 1) used
+// by the metadata/confidential-client tests.
+func testClientKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	curve := elliptic.P256()
+	return &ecdsa.PrivateKey{
+		PublicKey: ecdsa.PublicKey{Curve: curve, X: curve.Params().Gx, Y: curve.Params().Gy},
+		D:         big.NewInt(1),
+	}
+}
 
 // call is one recorded request to a fixture endpoint.
 type call struct {
@@ -1008,5 +1024,53 @@ func TestNonceRetryMintsFreshAssertion(t *testing.T) {
 	}
 	if jtiFirst, jtiSecond := jwtSegment(t, first, 1)["jti"], jwtSegment(t, second, 1)["jti"]; jtiFirst == jtiSecond {
 		t.Fatalf("both attempts carry jti %v", jtiFirst)
+	}
+}
+
+const clientAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+
+func jwtSegment(t *testing.T, token string, index int) map[string]any {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token has %d segments, want 3: %q", len(parts), token)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[index])
+	if err != nil {
+		t.Fatalf("decode segment %d: %v", index, err)
+	}
+	decoded := map[string]any{}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("decode segment %d JSON: %v", index, err)
+	}
+	return decoded
+}
+
+func jwtHeader(t *testing.T, token string) map[string]any {
+	t.Helper()
+	return jwtSegment(t, token, 0)
+}
+
+func verifyES256(t *testing.T, token string, key *ecdsa.PrivateKey) {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token has %d segments, want 3", len(parts))
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	if len(signature) != 64 {
+		t.Fatalf("signature is %d bytes, want 64", len(signature))
+	}
+	r := new(big.Int).SetBytes(signature[:32])
+	s := new(big.Int).SetBytes(signature[32:])
+	if s.Cmp(new(big.Int).Rsh(elliptic.P256().Params().N, 1)) > 0 {
+		t.Fatal("signature is not low-S")
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if !ecdsa.Verify(&key.PublicKey, digest[:], r, s) {
+		t.Fatal("token signature does not verify against the client key")
 	}
 }
